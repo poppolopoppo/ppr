@@ -2442,7 +2442,7 @@ descriptor = "earlier.toml"
         ImGui::Render();
     };
 
-    PPR_UNIT_TEST (performance_panel_displays_latest_retired_gpu_frame) {
+    PPR_UNIT_TEST (performance_panel_displays_newest_live_gpu_breakdown) {
         ImGuiContext *const context = ImGui::CreateContext();
         PPR_DEFER {
             ImGui::DestroyContext(context);
@@ -2460,9 +2460,9 @@ descriptor = "earlier.toml"
         ::pP::ui::PerformanceWidget performance;
         performance.setMode(::pP::ui::EPerformanceMode::compact);
 
-        const auto publish_main = [&](const u64 frame) {
+        const auto publish_main = [&](const u64 frame, const ::pP::ui::EFramePicture picture) {
             performance.observeFrameInterval(frame, 16.0f);
-            performance.noteFrameExecution(frame, ::pP::ui::EFramePicture::live);
+            performance.noteFrameExecution(frame, picture);
             performance.observeProfileScopes(
                 frame, publishedProfile({
                            publishedScope("main.total", "Main Tick", "main", "", 0u, 1.0f),
@@ -2480,9 +2480,9 @@ descriptor = "earlier.toml"
 
         // Frame 10 retired its GPU aggregate; frame 11 was posted later and
         // cannot have one yet. The detail view must stay on 10.
-        publish_main(10u);
+        publish_main(10u, ::pP::ui::EFramePicture::live);
         publish_gpu(10u, 1.0f);
-        publish_main(11u);
+        publish_main(11u, ::pP::ui::EFramePicture::live);
 
         const auto draw = [&](const char *const window_name) {
             ImGui::NewFrame();
@@ -2503,12 +2503,21 @@ descriptor = "earlier.toml"
         publish_gpu(11u, 1.2f);
         PPR_TEST_ASSERT(draw("PerformanceRetiredFrameB").contains("Frame #11"));
 
+        // A newer retained frame measures only Present; it must not replace the
+        // live frame's full A+B+C breakdown.
+        publish_main(12u, ::pP::ui::EFramePicture::retained);
+        performance.observeProfileScopes(
+            12u, publishedProfile({
+                     publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.2f),
+                 }));
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameC").contains("Frame #11"));
+
         // If the GPU lane stops entirely, the view may not freeze forever; it
-        // falls back to the newest presented frame after the lag bound.
-        for (u64 frame = 12u; frame <= 15u; ++frame) {
-            publish_main(frame);
+        // falls back to the newest presented frame after both bounds.
+        for (u64 frame = 13u; frame <= 28u; ++frame) {
+            publish_main(frame, ::pP::ui::EFramePicture::live);
         }
-        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameC").contains("Frame #15"));
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameD").contains("Frame #28"));
     };
 
     PPR_UNIT_TEST (performance_panel_details_tab_delegates_body_and_toolbar_tail) {
@@ -2887,7 +2896,7 @@ namespace pP::game::tests {
             detail::presentation::performance_panel_main_tick_reports_update_work_not_frame_cadence,
             detail::presentation::performance_panel_draws_aggregated_gpu_and_execution_history,
             detail::presentation::performance_panel_draws_raw_telemetry_table,
-            detail::presentation::performance_panel_displays_latest_retired_gpu_frame,
+            detail::presentation::performance_panel_displays_newest_live_gpu_breakdown,
             detail::presentation::performance_panel_details_tab_delegates_body_and_toolbar_tail,
             detail::presentation::performance_panel_accepts_a_new_lane_and_scope_without_naming_it,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,

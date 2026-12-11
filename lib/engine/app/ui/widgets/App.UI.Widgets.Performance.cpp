@@ -109,9 +109,11 @@ namespace pP::ui {
         inline constexpr std::string_view kRenderLaneId{"render"};
         inline constexpr std::string_view kGpuLaneId{"gpu"};
         inline constexpr std::string_view kRenderWaitScopeId{"render.wait"};
-        // The GPU aggregate retires after the frame is posted. Bound how far
-        // the detail view may trail the newest presented frame when the lane
-        // stops producing samples (for example, timing disabled at runtime).
+        // The GPU aggregate retires after the frame is posted. Prefer a live
+        // frame's full A+B+C breakdown over the newer retained frames that
+        // measure only Present. Both bounds stop the view freezing if timing
+        // stops; the live window is wider because retained frames are common.
+        inline constexpr std::size_t kMaxLiveDisplayLag = 16u;
         inline constexpr std::size_t kMaxDisplayLag = 3u;
 
         void addDashedLine(
@@ -399,6 +401,21 @@ namespace pP::ui {
         }
 
         const std::size_t newest = m_frame_executions.size() - 1u;
+
+        // A retained frame measures only Present. Showing its C-only row makes
+        // every Scene/Lighting pass read zero, so prefer the newest live frame
+        // with a full aggregate even when retained frames are newer.
+        const std::size_t live_limit = std::min(newest, kMaxLiveDisplayLag);
+        for (std::size_t back = 0u; back <= live_limit; ++back) {
+            const FrameExecutionRecord &record = m_frame_executions[newest - back];
+            if (record.m_picture == EFramePicture::live and laneValueFor(kGpuLaneId, record.m_frame)) {
+                return record.m_frame;
+            }
+        }
+
+        // No live A+B+C data in range: a retained frame still has useful
+        // Present timing, but keep the fallback short so repeated retained
+        // frames cannot pin the view indefinitely.
         const std::size_t limit = std::min(newest, kMaxDisplayLag);
         for (std::size_t back = 0u; back <= limit; ++back) {
             const FrameExecutionRecord &record = m_frame_executions[newest - back];

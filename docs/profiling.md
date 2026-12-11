@@ -173,13 +173,15 @@ widget.observeProfileScopes(frame_id, {.m_lanes = lanes, .m_scopes = scopes});
   one authoritative writer and derive the residual from that same source; do not
   publish a parent from two measurements. The panel must not encode domain
   arithmetic or know a scope's semantics.
-- The panel's current read-out uses the newest presented frame with a GPU
-  sample (within a short lag), or the selected spike. If the GPU lane stops
-  producing samples, the view falls back to the newest frame after that bound
-  instead of freezing. A missing sample is a gap, not a zero or a carried-forward
-  value. The compact status line is a curated summary of the `main`, `render`,
-  `gpu`, and `render.wait` roles; renaming those producer ids changes that line.
-  All scopes and other lanes remain generic.
+- The panel's current read-out prefers the newest **live** frame with a full
+  A+B+C sample, then a retained frame's Present-only sample, then the newest
+  frame. Retained frames measure only Present, so preferring them would hide
+  every Scene/Lighting row behind zeros. Both searches are bounded; if GPU
+  timing stops, the view falls back instead of freezing. A missing sample is a
+  gap, not a zero or a carried-forward value. The compact status line is a
+  curated summary of the `main`, `render`, `gpu`, and `render.wait` roles;
+  renaming those producer ids changes that line. All scopes and other lanes
+  remain generic.
 - Publish phases, not per-item work. Reuse the `hal::ProfileScope` boundary
   discipline above; a scope per draw, cell, or texture multiplies history and
   table cost without answering a different question.
