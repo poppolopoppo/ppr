@@ -2023,9 +2023,14 @@ namespace pP {
                 Editor, m_post_process->provisionFrame(device, grid.m_resolved, ab_completed, request.m_post));
 
             if (live) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Editor, m_triangle_pass->provisionSceneActors(
-                                device, checked_cast<u32>(request.m_triangle_stage.m_instances.size()), completed));
+                const std::error_code triangle_error = m_triangle_pass->provisionSceneActors(
+                    device, checked_cast<u32>(request.m_triangle_stage.m_instances.size()), completed);
+                if (triangle_error == std::errc::device_or_resource_busy) {
+                    // Capacity deferral: the caller drops this frame; do not
+                    // log the expected busy path as an error.
+                    return triangle_error;
+                }
+                PPR_RETURN_ERROR_ON_FAIL(Editor, triangle_error);
             }
         }
 

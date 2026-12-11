@@ -1379,7 +1379,13 @@ namespace pP {
             const FenceCompletionValue youngest = maxSlotValue(values);
             if (youngest != kFenceValueNone and youngest > completed) {
                 ++m_growth_wait_count;
-                PPR_RETURN_ERROR_ON_FAIL(TrianglePass, wait_for_fence(youngest));
+                const std::error_code wait_error = wait_for_fence(youngest);
+                if (wait_error == std::errc::device_or_resource_busy) {
+                    // Provisioning installs a non-blocking hook; busy is the
+                    // expected "drop this frame, grow later" answer, not an error.
+                    return wait_error;
+                }
+                PPR_RETURN_ERROR_ON_FAIL(TrianglePass, wait_error);
             }
         }
 
