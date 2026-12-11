@@ -1758,7 +1758,7 @@ namespace pP {
             const auto started = observationClock().now();
             PPR_DEFER {
                 result.m_execution_sample.emplace(
-                    RenderExecutionSample{frame_id, {}, observationClock().now() - started});
+                    RenderExecutionSample{frame_id, {}, observationClock().now() - started, result.m_gpu_wait});
             };
             inline_err = executeRenderWork_(request, result);
         } catch (const std::bad_alloc &) {

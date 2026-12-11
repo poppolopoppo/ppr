@@ -431,11 +431,22 @@ namespace pP {
 
         if (request.m_scene.m_background) {
             const CpuObservationScope cpu_draw{clock, cpu.m_grid_draw};
+            const auto timing = getRenderer().sceneGpuRange(EGpuSceneRange::background);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_pass);
+            PPR_DEFER {
+                timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+            };
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context));
         }
 
         {
             const CpuObservationScope cpu_draw{clock, cpu.m_triangle_draw};
+            const auto timing = getRenderer().sceneGpuRange(EGpuSceneRange::actors);
+            timing.begin(context.m_pass);
+            PPR_DEFER {
+                timing.end(context.m_pass, true);
+            };
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_triangle_pass->prepare(context.m_device, context.m_render_pipeline_key));
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_triangle_pass->renderSceneActors(
@@ -451,6 +462,12 @@ namespace pP {
             context.m_pass.pushDebugGroup("Scene.Materials", {});
             PPR_DEFER {
                 context.m_pass.popDebugGroup();
+            };
+            const auto timing = getRenderer().sceneGpuRange(EGpuSceneRange::terrain);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_pass);
+            PPR_DEFER {
+                timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
             };
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->renderGpuIndirect(
@@ -507,6 +524,12 @@ namespace pP {
             context.m_pass.pushDebugGroup("Scene.Materials", {});
             PPR_DEFER {
                 context.m_pass.popDebugGroup();
+            };
+            const auto timing = renderer.sceneGpuRange(EGpuSceneRange::transparency);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_pass);
+            PPR_DEFER {
+                timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
             };
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderTranslucent(context));
         }

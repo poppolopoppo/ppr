@@ -300,6 +300,9 @@ export namespace pP {
     struct RenderExecutionSample {
         u64 m_frame_id{};
         TimeSpan m_queue_delay{}, m_execution{};
+        // Exact time the lane spent blocked in frame-fence retirement while
+        // executing this frame (a subset of m_execution), or zero.
+        TimeSpan m_gpu_wait{};
     };
 
     // ------------------------------------------------------------------
@@ -399,6 +402,13 @@ export namespace pP {
         std::optional<RenderExecutionSample> m_execution_sample{};
         std::optional<ExecutionWork> m_execution_work{};
         RetiredGpuTimings m_gpu_timings{};
+        // Latest completed HRC lighting solve split (Source, Trace, Upsweep,
+        // Sky, Down, Draw, Bridge), borrowed from the grid pass this frame.
+        struct HrcTimingSample {
+            u64 m_submission{};
+            std::array<float, 7u> m_stages{};
+        };
+        std::optional<HrcTimingSample> m_hrc_timing{};
         std::optional<SlabWorkSample> m_slab_attempt{};
         std::array<SlabWorkSample, kSlabRetirementCapacity> m_retired_slabs{};
         u32 m_retired_slab_count{};
@@ -449,6 +459,9 @@ export namespace pP {
         // Active-presentation elapsed value this attempt consumed (echo of the
         // packet capture value, never a lane clock read).
         TimeSpan m_active_elapsed{};
+        // Exact frame-fence retirement wait accumulated while executing this
+        // frame (subset of the execution sample, zero when nothing blocked).
+        TimeSpan m_gpu_wait{};
         std::error_code m_error{};
         std::error_code m_surface_capture_error{};
         bool m_dropped{false};

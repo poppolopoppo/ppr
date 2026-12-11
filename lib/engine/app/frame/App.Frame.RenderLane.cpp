@@ -1557,8 +1557,8 @@ namespace pP {
                         PPR_DEFER {
                             result.m_execution_sample.emplace(
                                 RenderExecutionSample{
-                                    result.m_frame_id, started - holder->m_queued_at,
-                                    m_execution_clock.now() - started});
+                                    result.m_frame_id, started - holder->m_queued_at, m_execution_clock.now() - started,
+                                    result.m_gpu_wait});
                         };
                         result.m_error = (*executor)(*holder, result);
                     }

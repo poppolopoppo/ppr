@@ -1955,7 +1955,8 @@ namespace pP {
             m_services.insert_or_assign(rhi_service);
 
             auto renderer = std::make_unique<Renderer>(
-                SurfaceSettings{.m_vsync = m_presentation_vsync, .m_readback_enabled = m_surface_readback_enabled});
+                SurfaceSettings{.m_vsync = m_presentation_vsync, .m_readback_enabled = m_surface_readback_enabled},
+                &m_observation_clock);
             // Committed startup presentation settings cross the ownership
             // boundary by value. Later edits use the acknowledged transaction.
             if (m_render_lane_enabled and not m_domain.m_is_headless) {

@@ -315,8 +315,9 @@ namespace pP {
     // renderer lifecycle and submission
     // ------------------------------------------------------------------
 
-    Renderer::Renderer(const SurfaceSettings initial_settings)
+    Renderer::Renderer(const SurfaceSettings initial_settings, const ITimerClock *const clock)
         : m_initial_vsync(initial_settings.m_vsync), m_surface_readback_enabled(initial_settings.m_readback_enabled) {
+        m_clock = clock != nullptr ? clock : &ITimerClock::steady();
     }
 
     std::error_code Renderer::initialize(IRhiService &rhi_service) {
@@ -834,7 +835,10 @@ namespace pP {
         if (m_rhi_service.isValid() and not onRenderThread_()) [[unlikely]] {
             return std::make_error_code(std::errc::operation_not_permitted);
         }
-        return m_frame_fence.waitFor(value);
+        const TimePoint started = m_clock->now();
+        const std::error_code error = m_frame_fence.waitFor(value);
+        m_gpu_wait += m_clock->now() - started;
+        return error;
     }
 
     std::error_code Renderer::retireCompletedFrames() {
@@ -930,7 +934,10 @@ namespace pP {
 
         if (m_graphics_queue) {
             rhi::countFrameCompletionWait();
-            PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->waitOnHost());
+            const TimePoint started = m_clock->now();
+            const std::error_code error = make_error_code(m_graphics_queue->waitOnHost());
+            m_gpu_wait += m_clock->now() - started;
+            PPR_RETURN_ERROR_ON_FAIL(Renderer, error);
         }
         return default_value_v;
     }
@@ -1040,7 +1047,10 @@ namespace pP {
         };
         const FenceCompletionValue completed = m_frame_fence.completed();
         const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
-            return m_frame_fence.waitFor(value);
+            const TimePoint started = m_clock->now();
+            const std::error_code error = m_frame_fence.waitFor(value);
+            m_gpu_wait += m_clock->now() - started;
+            return error;
         };
         const auto surface_generation = timing ? timing->m_surface_generation : kSurfaceGenerationNone;
         const auto encoded = encodeRenderPass_(

@@ -89,10 +89,18 @@ export namespace pP {
         particle_prepare,
         solid_liquid,
         gas,
+        background,
+        actors,
+        terrain,
+        transparency,
         count
     };
 
     inline constexpr u32 kGpuSceneRangeCount{static_cast<u32>(EGpuSceneRange::count)};
+
+    // Pending timestamp-query slots. A/B/C need three simultaneous pairs, plus
+    // headroom for retirement lag before the next drain.
+    inline constexpr u32 kGpuQuerySlots{6u};
 
     // Borrowed only inside a synchronous scene encode callback. A canceled or
     // empty range has no duration, even if its begin timestamp was recorded.
@@ -132,10 +140,10 @@ export namespace pP {
     // At most two previous submissions plus A/B/C can resolve between
     // Editor drains. Unstamped submissions never enter this stream.
     struct RetiredGpuTimings {
-        std::array<GpuFrameTiming, 5u> m_samples{};
+        std::array<GpuFrameTiming, 2u * kGpuQuerySlots> m_samples{};
         // Snapshot paired with this drain. Pending query pairs may outlive
         // their fence; a completed fence alone cannot prove a measurement.
-        std::array<FenceCompletionValue, 2u> m_pending{};
+        std::array<FenceCompletionValue, kGpuQuerySlots> m_pending{};
         u32 m_count{};
         std::optional<bool> m_supported{};
     };
@@ -155,7 +163,16 @@ export namespace pP {
     public:
         // Initial vsync is used for new surfaces; geometry always comes from
         // the window snapshot (initial_settings.m_extent is not consumed).
-        explicit Renderer(SurfaceSettings initial_settings = {});
+        explicit Renderer(SurfaceSettings initial_settings = {}, const ITimerClock *clock = &ITimerClock::steady());
+
+        /// Time this render lane spent blocked in frame-fence retirement since
+        /// the last reset. Exact device wait, excludes platform present waits.
+        [[nodiscard]] TimeSpan gpuWaitThisFrame() const noexcept {
+            return m_gpu_wait;
+        }
+        void resetGpuWait() noexcept {
+            m_gpu_wait = {};
+        }
 
         // Lane-affine; requires an existing, exact nonzero generation. Never
         // creates a surface from a stale handle. Failure preserves the original
@@ -531,17 +548,17 @@ export namespace pP {
             std::optional<GpuStageIdentity> timing) noexcept;
         void collectGpuTimings_(FenceCompletionValue completed) noexcept;
         rhi::ComPtr<rhi::IQueryPool> m_gpu_queries{};
-        std::array<FenceCompletionValue, 2u> m_gpu_query_fences{};
-        std::array<std::optional<GpuStageIdentity>, 2u> m_gpu_query_stages{};
-        std::array<std::array<bool, kGpuSceneRangeCount>, 2u> m_gpu_query_ranges{};
+        std::array<FenceCompletionValue, kGpuQuerySlots> m_gpu_query_fences{};
+        std::array<std::optional<GpuStageIdentity>, kGpuQuerySlots> m_gpu_query_stages{};
+        std::array<std::array<bool, kGpuSceneRangeCount>, kGpuQuerySlots> m_gpu_query_ranges{};
         std::optional<u32> m_encoding_gpu_timing{};
-        std::array<std::string, 2u> m_gpu_query_labels{};
+        std::array<std::string, kGpuQuerySlots> m_gpu_query_labels{};
         RetiredGpuTimings m_retired_gpu_timings{};
         std::array<GpuFrameTiming, 8u> m_gpu_pass_timings{};
         u32 m_gpu_pass_count{};
         std::optional<GpuFrameTiming> m_last_gpu_timing{}, m_last_surface_gpu_timing{};
         double m_gpu_timestamp_frequency{};
-        std::array<bool, 2u> m_gpu_query_surface_frames{};
+        std::array<bool, kGpuQuerySlots> m_gpu_query_surface_frames{};
         bool m_gpu_timing_enabled{};
         rhi::ComPtr<rhi::ICommandQueue> m_graphics_queue{};
         std::array<rhi::ComPtr<rhi::ICommandEncoder>, 3u> m_frame_encoders{};
@@ -549,6 +566,10 @@ export namespace pP {
         // The one app-owned monotonic fence: one signalled value per frame
         // SUBMIT, never an internal queue ID.
         FrameFence m_frame_fence{};
+        // Explicit observation clock injected at the application boundary and
+        // the exact fence-retirement time accumulated for the current frame.
+        const ITimerClock *m_clock{};
+        TimeSpan m_gpu_wait{};
         // Two frame credits bounding submitted-but-uncompleted frames.
         // Single CPU lane, so admission never blocks the platform pump:
         // the Editor probes eligibility BEFORE building its packet (a full

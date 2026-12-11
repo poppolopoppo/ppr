@@ -45,6 +45,10 @@ namespace pP {
         }
 
         Renderer &renderer = getRenderer();
+        renderer.resetGpuWait();
+        PPR_DEFER {
+            result.m_gpu_wait = renderer.gpuWaitThisFrame();
+        };
         PPR_DEFER {
             renderer.finishFrameCommands();
         };
@@ -55,7 +59,9 @@ namespace pP {
         }
 
         const auto before_encode = request.m_observe_work ? frameWorkCounts_() : FrameWorkCounts{};
-        const ITimerClock *const clock = request.m_observe_grid ? &observationClock() : nullptr;
+        // Always time the render lane split: the Performance concurrency plot
+        // needs the sub-scopes even when grid observation is off.
+        const ITimerClock *const clock = &observationClock();
         RenderCpuObservations cpu{};
         RenderAttempt attempt{request, result, clock, cpu, result.m_surface_generation, injected, reject_scene};
         const auto &picture = **selected;
@@ -321,6 +327,14 @@ namespace pP {
 
         Renderer &renderer = getRenderer();
         result.m_gpu_timings = renderer.takeRetiredGpuTimings();
+        if (m_grid_pass) {
+            if (const auto hrc = m_grid_pass->lastWorldLightingHrcGpuTiming()) {
+                RenderFrameResult::HrcTimingSample sample{};
+                sample.m_submission = hrc->m_submission;
+                sample.m_stages = hrc->m_stages;
+                result.m_hrc_timing = sample;
+            }
+        }
         const auto frontier = renderer.retirementFrontier();
         for (auto &pending: m_pending_slab_work) {
             if (pending and pending->m_submission <= frontier) {
