@@ -235,6 +235,12 @@ export namespace pP {
         [[nodiscard]] u64 growthWaitCount() const noexcept {
             return m_growth_wait_count;
         }
+        /// Number of actor draw plans actually encoded. A range around
+        /// renderSceneActors reads this delta so an empty/early-return frame
+        /// does not publish a meaningless timestamp pair.
+        [[nodiscard]] u64 encodedPlanCount() const noexcept {
+            return m_encoded_plan_count;
+        }
         [[nodiscard]] std::array<FenceCompletionValue, 3u> slotCompletionValues() const noexcept {
             return m_payload_slot_values;
         }
@@ -449,6 +455,7 @@ export namespace pP {
         FenceCompletionValue m_last_submitted_value{kFenceValueNone};
 
         u64 m_growth_wait_count{0u};
+        u64 m_encoded_plan_count{0u};
 
         // Pass-owned GPU caches + the ONE shared sampler. m_shared_sampler is a
         // raw non-owning view lent to BindlessMaterialCache, so the teardown

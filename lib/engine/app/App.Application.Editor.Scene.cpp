@@ -442,10 +442,11 @@ namespace pP {
 
         {
             const CpuObservationScope cpu_draw{clock, cpu.m_triangle_draw};
+            const u64 before = m_triangle_pass->encodedPlanCount();
             const auto timing = getRenderer().sceneGpuRange(EGpuSceneRange::actors);
             timing.begin(context.m_pass);
             PPR_DEFER {
-                timing.end(context.m_pass, true);
+                timing.end(context.m_pass, m_triangle_pass->encodedPlanCount() != before);
             };
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_triangle_pass->prepare(context.m_device, context.m_render_pipeline_key));
             PPR_RETURN_ERROR_ON_FAIL(

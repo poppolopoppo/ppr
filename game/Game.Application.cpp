@@ -219,7 +219,8 @@ namespace demo {
 
         void scope(
             const std::string_view id, const std::string_view label, const std::string_view lane_id,
-            const std::string_view parent, const u32 order, const float milliseconds) noexcept {
+            const std::string_view parent, const u32 order, const float milliseconds,
+            const bool partitions_parent = true) noexcept {
             PPR_ASSERT(m_scope_count < m_scopes.size());
             if (m_scope_count == m_scopes.size()) {
                 return;
@@ -230,7 +231,8 @@ namespace demo {
                 .m_lane = lane_id,
                 .m_parent = parent,
                 .m_milliseconds = milliseconds,
-                .m_order = order};
+                .m_order = order,
+                .m_partitions_parent = partitions_parent};
         }
 
         [[nodiscard]] ui::ProfileFrame frame() const noexcept {
@@ -944,6 +946,7 @@ namespace demo {
         static constexpr std::size_t kSceneSubmissionFrameCapacity = 8u;
         std::array<SceneSubmissionFrame, kSceneSubmissionFrameCapacity> m_scene_submission_frames{};
         u32 m_scene_submission_frame_cursor{};
+        FenceCompletionValue m_last_published_hrc_submission{kFenceValueNone};
 
         // A live or retained frame's submitted GPU stages retire across editor
         // drains. Publish its aggregate only when every expected stage has a
@@ -961,10 +964,16 @@ namespace demo {
             u32 m_expected{};
             u32 m_retired{};
             bool m_active{};
-            bool m_has_hrc_timing{};
         };
         static constexpr std::size_t kPendingGpuFrameCapacity = 8u;
         std::array<PendingGpuFrame, kPendingGpuFrameCapacity> m_pending_gpu_frames{};
+
+        // Recent frames whose GPU aggregate was published. The HRC solve may
+        // arrive before or after that aggregate; this prevents orphaned
+        // Lighting children when the aggregate was never published at all.
+        static constexpr std::size_t kPublishedGpuFrameCapacity = 8u;
+        std::array<u64, kPublishedGpuFrameCapacity> m_published_gpu_frames{};
+        u32 m_published_gpu_frame_cursor{};
 
         [[nodiscard]] float laneExecuteMs_() const noexcept {
             return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
@@ -10897,6 +10906,12 @@ namespace demo {
                 if (result.m_settlement != FrameSettlement::kSubmitted or result.m_submission == kFenceValueNone) {
                     continue;
                 }
+                // A submit that got no query slot never produces a measurement.
+                // Publishing only the timed subset would misstate A+B+C, so the
+                // frame is a gap instead of a permanently stalled aggregate.
+                if (not result.m_timing_acquired) {
+                    return;
+                }
                 entry.m_stages[stage].m_expected = true;
                 entry.m_stages[stage].m_submission = result.m_submission;
                 ++entry.m_expected;
@@ -10955,17 +10970,17 @@ namespace demo {
             scopes.lane(kGpuLaneId, "GPU A+B+C", 2u);
             for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
                 if (entry.m_stages[stage].m_retired) {
-                    appendGpuStageScopes_(scopes, entry.m_stages[stage], stage, entry.m_has_hrc_timing);
+                    appendGpuStageScopes_(scopes, entry.m_stages[stage], stage);
                 }
             }
             if (scopes.m_scope_count != 0u) {
                 m_performance_widget.observeProfileScopes(entry.m_frame_id, scopes.frame());
             }
+            m_published_gpu_frames[m_published_gpu_frame_cursor++ % kPublishedGpuFrameCapacity] = entry.m_frame_id;
         }
 
         void appendGpuStageScopes_(
-            ProfileScopeBatch &scopes, const PendingGpuFrame::Stage &stage, const u32 index,
-            const bool has_hrc_timing) noexcept {
+            ProfileScopeBatch &scopes, const PendingGpuFrame::Stage &stage, const u32 index) noexcept {
             static constexpr std::array<std::string_view, kRenderStageCount> kStageIds{
                 "gpu.scene", "gpu.resolve", "gpu.present"};
             static constexpr std::array<const char *, kRenderStageCount> kStageLabels{"Scene", "Resolve", "Present"};
@@ -10987,11 +11002,6 @@ namespace demo {
                     continue;
                 }
                 covered += *milliseconds;
-                // An earlier HRC solve already published the detailed Lighting
-                // group for this frame; the stage A range must not replace it.
-                if (range == static_cast<u32>(EGpuSceneRange::lighting) and has_hrc_timing) {
-                    continue;
-                }
                 scopes.scope(
                     kSceneRangeIds[range], kSceneRangeLabels[range], kGpuLaneId, kStageIds[index], 10u + range,
                     *milliseconds);
@@ -11023,19 +11033,29 @@ namespace demo {
             return std::nullopt;
         }
 
+        [[nodiscard]] bool gpuAggregateKnown_(const u64 frame) const noexcept {
+            for (const PendingGpuFrame &entry: m_pending_gpu_frames) {
+                if (entry.m_active and entry.m_frame_id == frame) {
+                    return true;
+                }
+            }
+            const std::size_t known = std::min<std::size_t>(m_published_gpu_frame_cursor, kPublishedGpuFrameCapacity);
+            const auto recent = std::span{m_published_gpu_frames}.first(known);
+            return std::ranges::find(recent, frame) != recent.end();
+        }
+
         void publishLightingScopes_(const RenderFrameResult::HrcTimingSample &timing) noexcept {
-            const std::optional<u64> frame_id = frameForSceneSubmission_(timing.m_submission);
-            if (not frame_id) {
+            // The renderer exposes the newest completed solve sticky; publish
+            // each solve exactly once. Advance the marker even when the scene
+            // frame has already left the small submission ring.
+            if (timing.m_submission <= m_last_published_hrc_submission) {
                 return;
             }
+            m_last_published_hrc_submission = timing.m_submission;
 
-            // If the frame's aggregate is still waiting for B/C, remember that
-            // the detailed Lighting group already owns the lighting sample.
-            for (PendingGpuFrame &entry: m_pending_gpu_frames) {
-                if (entry.m_active and entry.m_frame_id == *frame_id) {
-                    entry.m_has_hrc_timing = true;
-                    break;
-                }
+            const std::optional<u64> frame_id = frameForSceneSubmission_(timing.m_submission);
+            if (not frame_id or not gpuAggregateKnown_(*frame_id)) {
+                return;
             }
 
             static constexpr std::array<std::string_view, 7u> kStageIds{
@@ -11045,13 +11065,11 @@ namespace demo {
             static constexpr std::array<const char *, 7u> kStageLabels{
                 "Source", "Trace", "Upsweep", "Sky", "Down", "Draw", "Bridge"};
 
+            // The stage-A lighting range owns the parent value; the HRC solve
+            // only breaks that interval down. Publishing a second parent value
+            // here would make Scene's children order-dependent.
             ProfileScopeBatch scopes;
             scopes.lane(kGpuLaneId, "GPU A+B+C", 2u);
-            float total = 0.0f;
-            for (const float milliseconds: timing.m_stages) {
-                total += milliseconds;
-            }
-            scopes.scope("gpu.scene.lighting", "Lighting", kGpuLaneId, "gpu.scene", 10u, total);
             for (std::size_t stage = 0u; stage < timing.m_stages.size(); ++stage) {
                 scopes.scope(
                     kStageIds[stage], kStageLabels[stage], kGpuLaneId, "gpu.scene.lighting",
@@ -11073,9 +11091,11 @@ namespace demo {
             ProfileScopeBatch scopes;
             scopes.lane(kRenderLaneId, "Render CPU", 1u);
             scopes.scope("render.execute", "Execute", kRenderLaneId, {}, 0u, laneExecuteMs_());
+            // The wait is already inside the CPU phase spans that block; it is
+            // a curated overlapping metric, not a partition of Execute.
             scopes.scope(
                 "render.wait", "Wait for GPU", kRenderLaneId, "render.execute", 1u,
-                milliseconds(m_last_execution->m_gpu_wait));
+                milliseconds(m_last_execution->m_gpu_wait), false);
             if (result.m_cpu_observations) {
                 const RenderCpuObservations &cpu = *result.m_cpu_observations;
                 static constexpr std::array<std::string_view, 7u> kPhaseIds{

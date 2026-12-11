@@ -2221,14 +2221,15 @@ descriptor = "earlier.toml"
 
     [[nodiscard]] ::pP::ui::ProfileScopeSample publishedScope(
         const char *const id, const char *const label, const char *const lane, const char *const parent,
-        const u32 order, const float milliseconds) noexcept {
+        const u32 order, const float milliseconds, const bool partitions_parent = true) noexcept {
         return {
             .m_id = id,
             .m_label = label,
             .m_lane = lane,
             .m_parent = parent,
             .m_milliseconds = milliseconds,
-            .m_order = order};
+            .m_order = order,
+            .m_partitions_parent = partitions_parent};
     }
 
     [[nodiscard]] ::pP::ui::ProfileFrame publishedProfile(
@@ -2274,7 +2275,7 @@ descriptor = "earlier.toml"
 
     PPR_UNIT_TEST (performance_panel_main_tick_reports_update_work_not_frame_cadence) {
         ::pP::ui::PerformanceWidget performance;
-        performance.observeFrameInterval(16.0f);
+        performance.observeFrameInterval(7u, 16.0f);
         const auto publish_tick = [&] {
             performance.observeProfileScopes(
                 7u, publishedProfile({
@@ -2319,7 +2320,9 @@ descriptor = "earlier.toml"
         ::pP::ui::PerformanceWidget performance;
         // Fill the full window so the history plot exercises every sample.
         for (u32 index = 0u; index < 300u; ++index) {
-            performance.observeFrameInterval(7u, 8.0f + static_cast<float>(index % 7u) * 0.25f);
+            const u64 frame = static_cast<u64>(index + 1u);
+            performance.observeFrameInterval(frame, 8.0f + static_cast<float>(index % 7u) * 0.25f);
+            performance.noteFrameExecution(frame, ::pP::ui::EFramePicture::live);
         }
         performance.noteFrameExecution(3u, ::pP::ui::EFramePicture::live);
         performance.observeProfileScopes(
@@ -2327,7 +2330,7 @@ descriptor = "earlier.toml"
                     publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
                     publishedScope("main.phase.ui", "UI observation", "main", "main.total", 1u, 0.2f),
                     publishedScope("render.execute", "Execute", "render", "", 0u, 3.0f),
-                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f),
+                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f, false),
                     publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.2f),
                     publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.5f),
                     publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.3f),
@@ -2380,7 +2383,7 @@ descriptor = "earlier.toml"
                     publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
                     publishedScope("main.phase.sim", "Sim/admit", "main", "main.total", 1u, 1.2f),
                     publishedScope("render.execute", "Execute", "render", "", 0u, 3.0f),
-                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f),
+                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f, false),
                     publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.0f),
                     publishedScope("gpu.scene.lighting", "Lighting", "gpu", "gpu.scene", 1u, 0.6f),
                     publishedScope("gpu.scene.lighting.source", "Source", "gpu", "gpu.scene.lighting", 2u, 0.4f),
@@ -2411,6 +2414,7 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(text.contains("- Source"));
         PPR_TEST_ASSERT(text.contains("- Bridge"));
         PPR_TEST_ASSERT(text.contains("Scene other"));
+        PPR_TEST_ASSERT(text.contains("Wait for GPU"));
 
         // The top plots must fit without scrollbars; the hierarchical table
         // body may scroll under the pinned toolbar.
@@ -2436,6 +2440,75 @@ descriptor = "earlier.toml"
         performance.drawContents();
         ImGui::End();
         ImGui::Render();
+    };
+
+    PPR_UNIT_TEST (performance_panel_displays_latest_retired_gpu_frame) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        ::pP::ui::PerformanceWidget performance;
+        performance.setMode(::pP::ui::EPerformanceMode::compact);
+
+        const auto publish_main = [&](const u64 frame) {
+            performance.observeFrameInterval(frame, 16.0f);
+            performance.noteFrameExecution(frame, ::pP::ui::EFramePicture::live);
+            performance.observeProfileScopes(
+                frame, publishedProfile({
+                           publishedScope("main.total", "Main Tick", "main", "", 0u, 1.0f),
+                           publishedScope("render.execute", "Execute", "render", "", 0u, 2.0f),
+                       }));
+        };
+        const auto publish_gpu = [&](const u64 frame, const float total) {
+            performance.observeProfileScopes(
+                frame, publishedProfile({
+                           publishedScope("gpu.scene", "Scene", "gpu", "", 0u, total),
+                           publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.2f),
+                           publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.1f),
+                       }));
+        };
+
+        // Frame 10 retired its GPU aggregate; frame 11 was posted later and
+        // cannot have one yet. The detail view must stay on 10.
+        publish_main(10u);
+        publish_gpu(10u, 1.0f);
+        publish_main(11u);
+
+        const auto draw = [&](const char *const window_name) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize(ImVec2{1000.0f, 700.0f}, ImGuiCond_Always);
+            ImGui::Begin(window_name);
+            ImGui::LogToBuffer();
+            performance.drawContents();
+            const std::string text{context->LogBuffer.c_str()};
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            return text;
+        };
+
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameA").contains("Frame #10"));
+
+        // Once 11's aggregate arrives, the detail view advances.
+        publish_gpu(11u, 1.2f);
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameB").contains("Frame #11"));
+
+        // If the GPU lane stops entirely, the view may not freeze forever; it
+        // falls back to the newest presented frame after the lag bound.
+        for (u64 frame = 12u; frame <= 15u; ++frame) {
+            publish_main(frame);
+        }
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameC").contains("Frame #15"));
     };
 
     PPR_UNIT_TEST (performance_panel_details_tab_delegates_body_and_toolbar_tail) {
@@ -2533,17 +2606,29 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(performance.scopeCount() == 2u);
         PPR_TEST_ASSERT(performance.scopeValue("audio.codec") == 1.1f);
 
-        performance.setMode(::pP::ui::EPerformanceMode::raw);
-        ImGui::NewFrame();
-        ImGui::SetNextWindowSize(ImVec2{1000.0f, 700.0f}, ImGuiCond_Always);
-        ImGui::Begin("PerformanceUnknownLane");
-        ImGui::LogToBuffer();
-        performance.drawContents();
-        const std::string text{context->LogBuffer.c_str()};
-        ImGui::LogFinish();
-        ImGui::End();
-        ImGui::Render();
+        const auto draw = [&](const char *const window_name) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize(ImVec2{1000.0f, 700.0f}, ImGuiCond_Always);
+            ImGui::Begin(window_name);
+            ImGui::LogToBuffer();
+            performance.drawContents();
+            const std::string text{context->LogBuffer.c_str()};
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            return text;
+        };
 
+        // The default compact view must grow a card for the unknown lane.
+        performance.setMode(::pP::ui::EPerformanceMode::compact);
+        const std::string compact = draw("PerformanceUnknownLaneCompact");
+        PPR_TEST_ASSERT(compact.contains("Audio Mix"));
+        // The p95 line is card-only; the history/waterfall legends do not
+        // print it, so this fails if the hardcoded cards come back.
+        PPR_TEST_ASSERT(compact.contains("p95  1.50"));
+
+        performance.setMode(::pP::ui::EPerformanceMode::raw);
+        const std::string text = draw("PerformanceUnknownLaneRaw");
         PPR_TEST_ASSERT(text.contains("Audio Mix"));
         PPR_TEST_ASSERT(text.contains("Codec"));
     };
@@ -2802,6 +2887,7 @@ namespace pP::game::tests {
             detail::presentation::performance_panel_main_tick_reports_update_work_not_frame_cadence,
             detail::presentation::performance_panel_draws_aggregated_gpu_and_execution_history,
             detail::presentation::performance_panel_draws_raw_telemetry_table,
+            detail::presentation::performance_panel_displays_latest_retired_gpu_frame,
             detail::presentation::performance_panel_details_tab_delegates_body_and_toolbar_tail,
             detail::presentation::performance_panel_accepts_a_new_lane_and_scope_without_naming_it,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,

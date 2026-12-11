@@ -332,6 +332,11 @@ export namespace pP {
         [[nodiscard]] FrameSettlement lastSubmitSettlement() const noexcept {
             return m_last_submit_settlement;
         }
+        // True when the most recent submit acquired a GPU timestamp pair. A
+        // submitted stage that got no query slot will never produce a timing.
+        [[nodiscard]] bool lastSubmitGpuTimed() const noexcept {
+            return m_last_submit_gpu_timed;
+        }
 
         // Tests-only deterministic backend-retirement driver: waits for the
         // fence value the lane has confirmed and submits an empty command
@@ -502,6 +507,7 @@ export namespace pP {
         // stops and the credit is held until proven idle (shutdown wait)
         // or confirmed loss (abandon). Every admission path calls this
         // exactly once, including rejections and failures.
+        [[nodiscard]] std::error_code waitForFrameFence_(FenceCompletionValue value) noexcept;
         void retireFrame_(FenceCompletionValue submitted_value, FrameSettlement settlement) noexcept;
 
         [[nodiscard]] std::error_code renderAndPresentImpl_(
@@ -587,6 +593,7 @@ export namespace pP {
         FenceCompletionValue m_retirement_frontier{kFenceValueNone};
         // Settlement of this submit call, for posting on the frame result.
         FrameSettlement m_last_submit_settlement{FrameSettlement::kRejected};
+        bool m_last_submit_gpu_timed{};
         // Submit-failure quarantine: a failed submit may have executed, so
         // admission stops and the failed frame's credit is held (never
         // reused, never returned early) until shutdown proves idle or

@@ -155,9 +155,13 @@ widget.observeProfileScopes(frame_id, {.m_lanes = lanes, .m_scopes = scopes});
   history; keep it fixed. `m_label` is display text and may change.
 - `m_lane` groups work that runs concurrently (a thread, queue, or stage).
   `m_order` orders lanes and sibling scopes; the panel assigns colors.
-- An empty `m_parent` makes the scope a lane root. Children subdivide their
-  parent's bar; any parent time not covered by children remains visible in the
-  parent color.
+- An empty `m_parent` makes the scope a lane root. Partitioning children
+  subdivide their parent's bar; any parent time not covered by children remains
+  visible in the parent color.
+- Set `m_partitions_parent = false` on a **child** that overlaps its parent
+  instead of partitioning it, such as a fence wait already included in CPU
+  phase spans. The table and statistics still show it, and the waterfall draws
+  it as a stripe without inflating the partition. Lane roots must partition.
 - Publish with the frame that produced the work. Repeated deliveries for one
   frame update that sample in place. A skipped frame leaves a gap rather than
   shifting another series.
@@ -165,9 +169,17 @@ widget.observeProfileScopes(frame_id, {.m_lanes = lanes, .m_scopes = scopes});
   render scopes when the result drains, and a frame's GPU scopes only when every
   submitted stage has retired. `m_id`, `m_label`, `m_lane`, and `m_parent` are
   borrowed for the call only; the panel copies them on first sight.
-- Derive group totals and residuals in the producer (`Lighting` from its stages,
-  `Scene other` from the unaccounted stage time). The panel must not encode
-  domain arithmetic or know a scope's semantics.
+- Derive group totals and residuals in the producer. Give each published value
+  one authoritative writer and derive the residual from that same source; do not
+  publish a parent from two measurements. The panel must not encode domain
+  arithmetic or know a scope's semantics.
+- The panel's current read-out uses the newest presented frame with a GPU
+  sample (within a short lag), or the selected spike. If the GPU lane stops
+  producing samples, the view falls back to the newest frame after that bound
+  instead of freezing. A missing sample is a gap, not a zero or a carried-forward
+  value. The compact status line is a curated summary of the `main`, `render`,
+  `gpu`, and `render.wait` roles; renaming those producer ids changes that line.
+  All scopes and other lanes remain generic.
 - Publish phases, not per-item work. Reuse the `hal::ProfileScope` boundary
   discipline above; a scope per draw, cell, or texture multiplies history and
   table cost without answering a different question.

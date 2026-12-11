@@ -1149,6 +1149,9 @@ namespace pP {
         for (const DrawGroup &group: plan.m_groups) {
             PPR_RETURN_ERROR_ON_FAIL(TrianglePass, encodeGroup_(draw_context, group, payload, scene_actors));
         }
+        if (not plan.m_groups.empty()) {
+            ++m_encoded_plan_count;
+        }
         return default_value_v;
     }
 

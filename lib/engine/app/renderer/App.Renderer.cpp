@@ -831,14 +831,18 @@ namespace pP {
         return value;
     }
 
-    std::error_code Renderer::waitForFenceValue(const FenceCompletionValue value) {
-        if (m_rhi_service.isValid() and not onRenderThread_()) [[unlikely]] {
-            return std::make_error_code(std::errc::operation_not_permitted);
-        }
+    std::error_code Renderer::waitForFrameFence_(const FenceCompletionValue value) noexcept {
         const TimePoint started = m_clock->now();
         const std::error_code error = m_frame_fence.waitFor(value);
         m_gpu_wait += m_clock->now() - started;
         return error;
+    }
+
+    std::error_code Renderer::waitForFenceValue(const FenceCompletionValue value) {
+        if (m_rhi_service.isValid() and not onRenderThread_()) [[unlikely]] {
+            return std::make_error_code(std::errc::operation_not_permitted);
+        }
+        return waitForFrameFence_(value);
     }
 
     std::error_code Renderer::retireCompletedFrames() {
@@ -1041,16 +1045,14 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(Renderer, takeFrameEncoder_(timing, encoder));
 
         const auto timing_slot = beginGpuTiming_(*encoder, false, description, timing);
+        m_last_submit_gpu_timed = timing_slot.has_value();
         m_encoding_gpu_timing = timing ? timing_slot : std::nullopt;
         PPR_DEFER {
             m_encoding_gpu_timing.reset();
         };
         const FenceCompletionValue completed = m_frame_fence.completed();
         const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
-            const TimePoint started = m_clock->now();
-            const std::error_code error = m_frame_fence.waitFor(value);
-            m_gpu_wait += m_clock->now() - started;
-            return error;
+            return waitForFrameFence_(value);
         };
         const auto surface_generation = timing ? timing->m_surface_generation : kSurfaceGenerationNone;
         const auto encoded = encodeRenderPass_(
@@ -1698,7 +1700,7 @@ namespace pP {
             const hal::ProfileScope scope_submit{"App.Renderer.Submit"};
             const FenceCompletionValue completed = m_frame_fence.completed();
             const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
-                return m_frame_fence.waitFor(value);
+                return waitForFrameFence_(value);
             };
             // An extent mismatch recorded first_err above, so this block is
             // skipped and the frame becomes present-only: no encode, no
@@ -1709,6 +1711,7 @@ namespace pP {
 
                 const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description, timing)
                                                        : std::nullopt;
+                m_last_submit_gpu_timed = timing_slot.has_value();
                 bool deferred = false;
                 for (const BuiltSurfacePass &built: built_passes) {
                     if (first_err) {

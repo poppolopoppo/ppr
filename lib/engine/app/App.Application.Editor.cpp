@@ -1468,6 +1468,7 @@ namespace pP {
             // scene writer even if B is rejected.
             stage.m_submission = after;
             stage.m_settlement = FrameSettlement::kSubmitted;
+            stage.m_timing_acquired = renderer.lastSubmitGpuTimed();
             m_grid_pass->notifyFrameSubmitted(after, out.m_scene_source == EFrameSceneSource::released_ab);
             m_triangle_pass->notifyFrameSubmitted(after);
             m_grid_pass->notifyWorldLightingSubmitted(after);
@@ -1517,6 +1518,7 @@ namespace pP {
             // once. A's commits above remain untouched.
             stage.m_submission = after;
             stage.m_settlement = FrameSettlement::kSubmitted;
+            stage.m_timing_acquired = renderer.lastSubmitGpuTimed();
             m_reconstruction->notifySubmitted(after, source.m_presentation_serial);
             m_triangle_pass->notifySceneActorsResolved();
 
@@ -1560,6 +1562,7 @@ namespace pP {
         if (fate == FrameSettlement::kSubmitted and after != kFenceValueNone and after > before) {
             stage.m_submission = after;
             stage.m_settlement = FrameSettlement::kSubmitted;
+            stage.m_timing_acquired = renderer.lastSubmitGpuTimed();
             if (auto *fence_aware = dynamic_cast<IFenceAwareUiService *>(m_ui_service.get())) {
                 fence_aware->notifyFrameSubmitted(after);
             }
@@ -2015,30 +2018,52 @@ namespace pP {
         const auto completed = renderer.completedFenceValue();
         const bool live = decision and std::holds_alternative<LiveAB>(*decision);
         const bool draw_scene = live or (decision and std::holds_alternative<ReleasedAB>(*decision));
+        // Capacity deferral is a normal "drop this frame and retry" answer.
+        // Propagate it without logging; selectRenderWork_ translates it into
+        // stage_capacity. Every other failure keeps the normal error path.
+        const auto return_deferral = [](const std::error_code error) -> bool {
+            return error == std::errc::device_or_resource_busy;
+        };
+
         if (draw_scene) {
             const auto ab_completed = m_test_ab_provision_frontier.value_or(completed);
-            PPR_RETURN_ERROR_ON_FAIL(
-                Editor, m_reconstruction->provisionFrame(device, grid, ab_completed, not request.m_msaa_upsampling));
-            PPR_RETURN_ERROR_ON_FAIL(
-                Editor, m_post_process->provisionFrame(device, grid.m_resolved, ab_completed, request.m_post));
+            const std::error_code reconstruction_error = m_reconstruction->provisionFrame(
+                device, grid, ab_completed, not request.m_msaa_upsampling);
+            if (return_deferral(reconstruction_error)) {
+                return reconstruction_error;
+            }
+            PPR_RETURN_ERROR_ON_FAIL(Editor, reconstruction_error);
+
+            const std::error_code post_error = m_post_process->provisionFrame(
+                device, grid.m_resolved, ab_completed, request.m_post);
+            if (return_deferral(post_error)) {
+                return post_error;
+            }
+            PPR_RETURN_ERROR_ON_FAIL(Editor, post_error);
 
             if (live) {
                 const std::error_code triangle_error = m_triangle_pass->provisionSceneActors(
                     device, checked_cast<u32>(request.m_triangle_stage.m_instances.size()), completed);
-                if (triangle_error == std::errc::device_or_resource_busy) {
-                    // Capacity deferral: the caller drops this frame; do not
-                    // log the expected busy path as an error.
+                if (return_deferral(triangle_error)) {
                     return triangle_error;
                 }
                 PPR_RETURN_ERROR_ON_FAIL(Editor, triangle_error);
             }
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            Editor, m_ui_service->provisionDetachedUiFrame(
-                        request.m_ui, device, completed, renderer.lastSubmittedFenceValue()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            Editor, renderer.provisionFrameCommands(request.m_packet->m_frame_id, draw_scene ? kRenderStageCount : 1u));
+        const std::error_code ui_error = m_ui_service->provisionDetachedUiFrame(
+            request.m_ui, device, completed, renderer.lastSubmittedFenceValue());
+        if (return_deferral(ui_error)) {
+            return ui_error;
+        }
+        PPR_RETURN_ERROR_ON_FAIL(Editor, ui_error);
+
+        const std::error_code commands_error = renderer.provisionFrameCommands(
+            request.m_packet->m_frame_id, draw_scene ? kRenderStageCount : 1u);
+        if (return_deferral(commands_error)) {
+            return commands_error;
+        }
+        PPR_RETURN_ERROR_ON_FAIL(Editor, commands_error);
         return {};
     }
 }

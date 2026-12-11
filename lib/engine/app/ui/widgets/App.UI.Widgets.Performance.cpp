@@ -103,6 +103,17 @@ namespace pP::ui {
         inline constexpr ImU32 kFrameColor = rgba(80u, 170u, 240u, 235u);
         inline constexpr ImU32 kBudgetColor = rgba(240u, 85u, 90u, 210u);
 
+        // Curated summary roles. Generic layout and traversal never consult
+        // these ids; only the compact cards, the status line, and the curated
+        // display-frame selection do.
+        inline constexpr std::string_view kRenderLaneId{"render"};
+        inline constexpr std::string_view kGpuLaneId{"gpu"};
+        inline constexpr std::string_view kRenderWaitScopeId{"render.wait"};
+        // The GPU aggregate retires after the frame is posted. Bound how far
+        // the detail view may trail the newest presented frame when the lane
+        // stops producing samples (for example, timing disabled at runtime).
+        inline constexpr std::size_t kMaxDisplayLag = 3u;
+
         void addDashedLine(
             ImDrawList *const list, const ImVec2 start, const ImVec2 end, const ImU32 color, const float dash = 4.0f,
             const float thickness = 1.0f) {
@@ -150,6 +161,9 @@ namespace pP::ui {
 
         [[nodiscard]] const char *classifyStatus(
             const float frame, const float render, const float wait, const float gpu) noexcept {
+            if (frame <= 0.0f and render <= 0.0f and gpu <= 0.0f) {
+                return "no data";
+            }
             if (wait > 0.30f * render and wait > 0.4f) {
                 return "wait-bound";
             }
@@ -206,13 +220,13 @@ namespace pP::ui {
         }
     }
 
-    bool PerformanceWidget::ScopeHistory::contains(const u64 frame) const noexcept {
-        for (const u64 sample: m_frames) {
-            if (sample == frame) {
-                return true;
+    std::optional<float> PerformanceWidget::ScopeHistory::valueIfPresent(const u64 frame) const noexcept {
+        for (std::size_t index = 0u; index < m_frames.size(); ++index) {
+            if (m_frames[index] == frame) {
+                return m_samples[index];
             }
         }
-        return false;
+        return std::nullopt;
     }
 
     float PerformanceWidget::ScopeHistory::valueFor(const u64 frame) const noexcept {
@@ -222,12 +236,6 @@ namespace pP::ui {
             }
         }
         return 0.0f;
-    }
-
-    void PerformanceWidget::observeFrameInterval(const float milliseconds) noexcept {
-        observeFrameInterval(
-            m_frame_executions.isEmpty() ? 0u : m_frame_executions[m_frame_executions.size() - 1u].m_frame,
-            milliseconds);
     }
 
     void PerformanceWidget::observeFrameInterval(const u64 frame, const float milliseconds) noexcept {
@@ -267,6 +275,7 @@ namespace pP::ui {
                 existing->m_parent = std::string{sample.m_parent};
             }
             existing->m_order = sample.m_order;
+            existing->m_partitions_parent = sample.m_partitions_parent;
             return existing;
         }
 
@@ -276,6 +285,7 @@ namespace pP::ui {
         entry.m_lane = std::string{sample.m_lane};
         entry.m_parent = std::string{sample.m_parent};
         entry.m_order = sample.m_order;
+        entry.m_partitions_parent = sample.m_partitions_parent;
         entry.m_color = kScopePalette[m_next_color++ % kScopePalette.size()];
         m_scopes.push_back(std::move(entry));
         return &m_scopes.back();
@@ -355,11 +365,14 @@ namespace pP::ui {
     }
 
     std::size_t PerformanceWidget::collectChildren(
-        const std::span<const ScopeEntry *> out, const std::string_view parent,
-        const std::string_view lane) const noexcept {
+        const std::span<const ScopeEntry *> out, const std::string_view parent, const std::string_view lane,
+        const bool partitioning_only) const noexcept {
         std::size_t count = 0u;
         for (const ScopeEntry &scope: m_scopes) {
-            if (scope.m_parent == parent and std::string_view{scope.m_lane} == lane and count < out.size()) {
+            if (scope.m_parent == parent and
+                std::string_view{scope.m_lane} == lane and
+                (not partitioning_only or scope.m_partitions_parent) and
+                count < out.size()) {
                 out[count++] = &scope;
             }
         }
@@ -369,31 +382,60 @@ namespace pP::ui {
         return count;
     }
 
-    float PerformanceWidget::laneTotalFor(const std::string_view lane, const u64 frame) const noexcept {
-        float total = 0.0f;
-        for (const ScopeEntry &scope: m_scopes) {
-            if (scope.m_lane == lane and scope.m_parent.empty()) {
-                total += scope.m_history.valueFor(frame);
+    u64 PerformanceWidget::displayedFrame() const noexcept {
+        if (m_frame_executions.isEmpty()) {
+            return 0u;
+        }
+        const std::size_t shown = std::min(kWindowSizes[m_window_choice], m_frame_executions.size());
+        const std::size_t first = m_frame_executions.size() - shown;
+        if (m_selected_frame) {
+            for (std::size_t index = first; index < m_frame_executions.size(); ++index) {
+                if (m_frame_executions[index].m_frame == *m_selected_frame) {
+                    return *m_selected_frame;
+                }
+            }
+            // The selected frame left the visible window; stop pinning it.
+            m_selected_frame.reset();
+        }
+
+        const std::size_t newest = m_frame_executions.size() - 1u;
+        const std::size_t limit = std::min(newest, kMaxDisplayLag);
+        for (std::size_t back = 0u; back <= limit; ++back) {
+            const FrameExecutionRecord &record = m_frame_executions[newest - back];
+            if (laneValueFor(kGpuLaneId, record.m_frame)) {
+                return record.m_frame;
             }
         }
-        return total;
+        return m_frame_executions[newest].m_frame;
     }
 
-    bool PerformanceWidget::laneHasFrame(const std::string_view lane, const u64 frame) const noexcept {
+    std::optional<float> PerformanceWidget::laneValueFor(const std::string_view lane, const u64 frame) const noexcept {
+        float total = 0.0f;
+        bool found = false;
         for (const ScopeEntry &scope: m_scopes) {
-            if (scope.m_lane == lane and scope.m_parent.empty() and scope.m_history.contains(frame)) {
-                return true;
+            if (scope.m_lane != lane or not scope.m_parent.empty()) {
+                continue;
+            }
+            if (const std::optional<float> value = scope.m_history.valueIfPresent(frame)) {
+                total += *value;
+                found = true;
             }
         }
-        return false;
+        return found ? std::optional<float>{total} : std::nullopt;
+    }
+
+    float PerformanceWidget::laneTotalFor(const std::string_view lane, const u64 frame) const noexcept {
+        return laneValueFor(lane, frame).value_or(0.0f);
     }
 
     TimingStatistics PerformanceWidget::laneStatistics(const std::string_view lane) const noexcept {
         std::array<float, kWindow> values{};
         std::size_t count = 0u;
         for (const FrameExecutionRecord &record: m_frame_executions) {
-            if (count < values.size() and laneHasFrame(lane, record.m_frame)) {
-                values[count++] = laneTotalFor(lane, record.m_frame);
+            if (count < values.size()) {
+                if (const std::optional<float> value = laneValueFor(lane, record.m_frame)) {
+                    values[count++] = *value;
+                }
             }
         }
         return count == 0u ? TimingStatistics{} : summarize(std::span{values}.first(count));
@@ -457,7 +499,7 @@ namespace pP::ui {
         const std::span<MetricRow> rows, std::size_t &count, const std::string_view parent, const u8 depth,
         const u64 frame, const std::string_view lane_id, const char *const category) const noexcept {
         std::array<const ScopeEntry *, 64u> children{};
-        const std::size_t child_count = collectChildren(children, parent, lane_id);
+        const std::size_t child_count = collectChildren(children, parent, lane_id, false);
         for (std::size_t index = 0u; index < child_count; ++index) {
             const ScopeEntry &scope = *children[index];
             if (count == rows.size()) {
@@ -618,11 +660,21 @@ namespace pP::ui {
         const std::size_t first = total - shown;
         const float threshold = m_frame.m_statistics.m_p95;
         const auto frameInterval = [&](const u64 frame) { return m_frame.valueFor(frame); };
+        i64 selected_index{-1};
+        if (m_selected_frame) {
+            for (std::size_t index = first; index < total; ++index) {
+                if (m_frame_executions[index].m_frame == *m_selected_frame) {
+                    selected_index = static_cast<i64>(index);
+                    break;
+                }
+            }
+        }
         if (ImGui::Button("\uf2ea Prev###perf_prev")) {
-            i64 start = m_selected_spike < 0 ? static_cast<i64>(total) - 1 : m_selected_spike;
+            const i64 start = selected_index < 0 ? static_cast<i64>(total) : selected_index;
             for (i64 index = start - 1; index >= static_cast<i64>(first); --index) {
-                if (frameInterval(m_frame_executions[static_cast<std::size_t>(index)].m_frame) > threshold) {
-                    m_selected_spike = index;
+                const u64 frame = m_frame_executions[static_cast<std::size_t>(index)].m_frame;
+                if (frameInterval(frame) > threshold) {
+                    m_selected_frame = frame;
                     break;
                 }
             }
@@ -630,10 +682,11 @@ namespace pP::ui {
         ImGui::SetItemTooltip("Previous spike");
         ImGui::SameLine();
         if (ImGui::Button("\uf2f9 Next###perf_next")) {
-            i64 start = m_selected_spike < 0 ? static_cast<i64>(first) - 1 : m_selected_spike;
+            const i64 start = selected_index < 0 ? static_cast<i64>(first) - 1 : selected_index;
             for (i64 index = start + 1; index < static_cast<i64>(total); ++index) {
-                if (frameInterval(m_frame_executions[static_cast<std::size_t>(index)].m_frame) > threshold) {
-                    m_selected_spike = index;
+                const u64 frame = m_frame_executions[static_cast<std::size_t>(index)].m_frame;
+                if (frameInterval(frame) > threshold) {
+                    m_selected_frame = frame;
                     break;
                 }
             }
@@ -645,12 +698,11 @@ namespace pP::ui {
             toolbar_tail(toolbar_context);
         }
 
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
+        const u64 frame_id = displayedFrame();
         const float frame = m_frame.valueFor(frame_id);
-        const float render = laneTotalFor("render", frame_id);
-        const float wait = scopeValueFor("render.wait", frame_id);
-        const float gpu = laneTotalFor("gpu", frame_id);
+        const float render = laneTotalFor(kRenderLaneId, frame_id);
+        const float wait = scopeValueFor(kRenderWaitScopeId, frame_id);
+        const float gpu = laneTotalFor(kGpuLaneId, frame_id);
         ImGui::TextColored(
             theme::kAccent.vec4(), "%d FPS - %s (CPU %5.2fms)", static_cast<int>(std::lround(framesPerSecond())),
             classifyStatus(frame, render, wait, gpu), static_cast<double>(render));
@@ -661,19 +713,13 @@ namespace pP::ui {
     }
 
     void PerformanceWidget::drawCompactHud(const float width) const {
-        const auto laneLabel = [&](const char *const id, const char *const fallback) -> const char * {
-            const LaneEntry *const lane = findLane(id);
-            return lane == nullptr ? fallback : lane->m_label.c_str();
-        };
-        const auto laneStats = [&](const char *const id) { return laneStatistics(id); };
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
-        const auto laneLast = [&](const char *const id) { return laneTotalFor(id, frame_id); };
+        const u64 frame_id = displayedFrame();
         const float frame = m_frame.valueFor(frame_id);
+        const int columns = 1 + static_cast<int>(m_lanes.size());
 
         char sub[64];
         if (ImGui::BeginTable(
-                "##perf_cards", 4,
+                "##perf_cards", columns,
                 ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg)) {
             ImGui::TableNextRow();
 
@@ -683,25 +729,21 @@ namespace pP::ui {
             std::snprintf(sub, sizeof(sub), "p95 %5.2f", static_cast<double>(m_frame.m_statistics.m_p95));
             ImGui::TextDisabled("%s", sub);
 
-            ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", laneLabel("main", "MAIN TICK"));
-            ImGui::Text("%5.2f ms", static_cast<double>(laneLast("main")));
-            std::snprintf(
-                sub, sizeof(sub), "%3.0f%% of budget", static_cast<double>(laneLast("main") / kBudgetMs * 100.0f));
-            ImGui::TextDisabled("%s", sub);
-
-            ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", laneLabel("render", "RENDER CPU"));
-            ImGui::Text("%5.2f ms", static_cast<double>(laneLast("render")));
-            ImGui::TextColored(
-                laneLast("render") > kBudgetMs ? theme::kError.vec4() : theme::kTextSecondary.vec4(), "%s",
-                laneLast("render") > kBudgetMs ? "HOT" : "OK");
-
-            ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", laneLabel("gpu", "GPU A+B+C"));
-            ImGui::Text("%5.2f ms", static_cast<double>(laneLast("gpu")));
-            std::snprintf(sub, sizeof(sub), "p95 %5.2f", static_cast<double>(laneStats("gpu").m_p95));
-            ImGui::TextDisabled("%s", sub);
+            // One card per published lane. Adding a lane adds a card; the
+            // compact summary has no lane-specific code.
+            for (const LaneEntry &lane: m_lanes) {
+                ImGui::TableNextColumn();
+                const float current = laneTotalFor(lane.m_id, frame_id);
+                const TimingStatistics statistics = laneStatistics(lane.m_id);
+                ImGui::TextDisabled("%s", lane.m_label.c_str());
+                ImGui::TextColored(
+                    current > kBudgetMs ? theme::kError.vec4() : theme::kTextSecondary.vec4(), "%5.2f ms",
+                    static_cast<double>(current));
+                std::snprintf(
+                    sub, sizeof(sub), "p95 %5.2f (%3.0f%%)", static_cast<double>(statistics.m_p95),
+                    static_cast<double>(statistics.m_p95 / kBudgetMs * 100.0f));
+                ImGui::TextDisabled("%s", sub);
+            }
 
             ImGui::EndTable();
         }
@@ -821,36 +863,54 @@ namespace pP::ui {
             list, ImVec2{plot_left, average_y}, ImVec2{plot_right, average_y},
             ImGui::GetColorU32(theme::kAccent.vec4(0.70f)), 5.0f, 1.0f);
 
-        const auto draw_series = [&](const std::array<float, kWindow> &values, const ImU32 color,
-                                     const float thickness) {
+        // A missing sample is a gap, not a zero dip. Draw a polyline per
+        // contiguous run so an asynchronous lane simply ends where its data
+        // ends instead of dropping to the axis every frame.
+        const auto draw_series = [&](const auto &value_for, const ImU32 color, const float thickness) {
             std::array<ImVec2, kWindow> points{};
             int count = 0;
+            const auto flush = [&] {
+                if (count > 1) {
+                    list->AddPolyline(points.data(), count, color, thickness, 0);
+                }
+                count = 0;
+            };
             for (std::size_t index = 0u; index < shown; ++index) {
-                points[static_cast<std::size_t>(count++)] = ImVec2{x_for(index), y_for(values[index])};
+                const std::optional<float> value = value_for(index);
+                if (not value) {
+                    flush();
+                    continue;
+                }
+                points[static_cast<std::size_t>(count++)] = ImVec2{x_for(index), y_for(*value)};
             }
-            if (count > 1) {
-                list->AddPolyline(points.data(), count, color, thickness, 0);
-            }
+            flush();
         };
-        draw_series(frame_values, kFrameColor, 1.6f);
-        for (const LaneEntry &lane: m_lanes) {
-            std::array<ImVec2, kWindow> points{};
-            int count = 0;
-            for (std::size_t index = 0u; index < shown; ++index) {
+        draw_series(
+            [&](const std::size_t index) -> std::optional<float> {
                 const FrameExecutionRecord &record = m_frame_executions[first + index];
-                points[static_cast<std::size_t>(count++)] = ImVec2{
-                    x_for(index), y_for(laneTotalFor(lane.m_id, record.m_frame))};
-            }
-            if (count > 1) {
-                list->AddPolyline(points.data(), count, static_cast<ImU32>(lane.m_color), 1.3f, 0);
-            }
+                return m_frame.valueIfPresent(record.m_frame);
+            },
+            kFrameColor, 1.6f);
+        for (const LaneEntry &lane: m_lanes) {
+            const ImU32 color = static_cast<ImU32>(lane.m_color);
+            draw_series(
+                [&](const std::size_t index) -> std::optional<float> {
+                    const FrameExecutionRecord &record = m_frame_executions[first + index];
+                    return laneValueFor(lane.m_id, record.m_frame);
+                },
+                color, 1.3f);
         }
 
-        if (m_selected_spike >= static_cast<i64>(first) and m_selected_spike < static_cast<i64>(total)) {
-            const float fraction = static_cast<float>(static_cast<std::size_t>(m_selected_spike) - first) /
-                                   static_cast<float>(shown);
-            const float x = plot_left + fraction * (plot_right - plot_left);
-            list->AddLine(ImVec2{x, plot_top}, ImVec2{x, plot_bottom}, kBudgetColor, 1.5f);
+        if (m_selected_frame) {
+            for (std::size_t index = first; index < total; ++index) {
+                if (m_frame_executions[index].m_frame != *m_selected_frame) {
+                    continue;
+                }
+                const float fraction = static_cast<float>(index - first) / static_cast<float>(shown);
+                const float x = plot_left + fraction * (plot_right - plot_left);
+                list->AddLine(ImVec2{x, plot_top}, ImVec2{x, plot_bottom}, kBudgetColor, 1.5f);
+                break;
+            }
         }
 
         constexpr float strip_height = 14.0f;
@@ -890,8 +950,7 @@ namespace pP::ui {
     }
 
     void PerformanceWidget::drawWaterfall(const float width, const bool header) const {
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
+        const u64 frame_id = displayedFrame();
         float axis_max = kBudgetMs;
         for (const LaneEntry &lane: m_lanes) {
             axis_max = std::max(axis_max, laneTotalFor(lane.m_id, frame_id));
@@ -963,11 +1022,28 @@ namespace pP::ui {
             }
         };
 
+        // Overlapping samples (a fence wait already counted inside CPU phase
+        // spans) do not subdivide the parent; they draw as a thin stripe so
+        // their magnitude stays visible without inflating the partition.
+        const auto stripe = [&](const float y, const float start, const float length, const ImU32 color,
+                                const char *const label, const float milliseconds) {
+            if (length <= 0.0f) {
+                return;
+            }
+            const float left = x_for(start);
+            const float right = x_for(start + length);
+            list->AddRectFilled(ImVec2{left, y + bar_height - 4.0f}, ImVec2{right, y + bar_height}, color, 1.0f);
+            if (label != nullptr and hit_count < hits.size()) {
+                hits[hit_count++] = {
+                    ImVec2{left, y + bar_height - 4.0f}, ImVec2{right, y + bar_height}, label, milliseconds};
+            }
+        };
+
         // One lane row per published lane. Lanes are concurrent, so every row
         // starts at zero. Top-level scopes lay out sequentially; a scope with
-        // children is subdivided by its published children, and the parent's
-        // own color remains visible for any residual. No thread or scope name
-        // is known to the panel.
+        // partitioning children is subdivided by them, and the parent's own
+        // color remains visible for any residual. No thread or scope name is
+        // known to the panel.
         float row = 0.0f;
         for (const LaneEntry &lane: m_lanes) {
             const float total = laneTotalFor(lane.m_id, frame_id);
@@ -980,29 +1056,46 @@ namespace pP::ui {
             const auto draw_scope = [&](const auto &self, const ScopeEntry &scope, const float start,
                                         const float value) -> void {
                 std::array<const ScopeEntry *, 64u> children{};
-                const std::size_t child_count = collectChildren(children, scope.m_id, lane.m_id);
+                const std::size_t child_count = collectChildren(children, scope.m_id, lane.m_id, false);
                 float child_sum = 0.0f;
+                std::size_t partition_count = 0u;
                 for (std::size_t index = 0u; index < child_count; ++index) {
-                    child_sum += scopeValueFor(children[index]->m_id, frame_id);
+                    if (children[index]->m_partitions_parent) {
+                        child_sum += scopeValueFor(children[index]->m_id, frame_id);
+                        ++partition_count;
+                    }
                 }
-                if (child_count == 0u or child_sum <= 0.0f) {
+                if (partition_count == 0u or child_sum <= 0.0f) {
                     segment(y, start, value, scope.m_color, scope.m_label.c_str(), value);
-                    return;
+                } else {
+                    segment(y, start, value, scope.m_color, nullptr, value, false);
+                    const float factor = value > 0.0f and child_sum > value ? value / child_sum : 1.0f;
+                    float child_cursor = start;
+                    for (std::size_t index = 0u; index < child_count; ++index) {
+                        const ScopeEntry &child = *children[index];
+                        if (not child.m_partitions_parent) {
+                            continue;
+                        }
+                        const float child_value = scopeValueFor(child.m_id, frame_id) * factor;
+                        self(self, child, child_cursor, child_value);
+                        child_cursor += child_value;
+                    }
                 }
 
-                segment(y, start, value, scope.m_color, nullptr, value, false);
-                const float factor = value > 0.0f and child_sum > value ? value / child_sum : 1.0f;
-                float child_cursor = start;
                 for (std::size_t index = 0u; index < child_count; ++index) {
                     const ScopeEntry &child = *children[index];
-                    const float child_value = scopeValueFor(child.m_id, frame_id) * factor;
-                    self(self, child, child_cursor, child_value);
-                    child_cursor += child_value;
+                    if (child.m_partitions_parent) {
+                        continue;
+                    }
+                    const float child_value = scopeValueFor(child.m_id, frame_id);
+                    stripe(
+                        y, start, std::min(child_value, value > 0.0f ? value : child_value), child.m_color,
+                        child.m_label.c_str(), child_value);
                 }
             };
 
             std::array<const ScopeEntry *, 64u> roots{};
-            const std::size_t root_count = collectChildren(roots, std::string_view{}, lane.m_id);
+            const std::size_t root_count = collectChildren(roots, std::string_view{}, lane.m_id, true);
             float cursor = 0.0f;
             for (std::size_t index = 0u; index < root_count; ++index) {
                 const ScopeEntry &scope = *roots[index];
@@ -1049,8 +1142,7 @@ namespace pP::ui {
     }
 
     void PerformanceWidget::drawRootCause(const float width) const {
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
+        const u64 frame_id = displayedFrame();
         std::array<MetricRow, 96u> rows{};
         const std::size_t count = collectMetricRows(rows, frame_id);
         const MetricRow *worst = nullptr;
@@ -1138,8 +1230,7 @@ namespace pP::ui {
         }
 
         std::array<MetricRow, 96u> rows{};
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
+        const u64 frame_id = displayedFrame();
         const std::size_t count = collectMetricRows(rows, frame_id);
         const std::string needle{trimLeadingSpaces(m_filter.data())};
 
@@ -1216,8 +1307,7 @@ namespace pP::ui {
     }
 
     bool PerformanceWidget::exportTelemetryCsv() const {
-        const u64 frame_id = m_frame_executions.isEmpty() ? 0u
-                                                          : m_frame_executions[m_frame_executions.size() - 1u].m_frame;
+        const u64 frame_id = displayedFrame();
         std::array<MetricRow, 96u> rows{};
         const std::size_t count = collectMetricRows(rows, frame_id);
 

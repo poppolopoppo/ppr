@@ -85,6 +85,11 @@ export namespace pP::ui {
         std::string_view m_parent{};
         float m_milliseconds{};
         u32 m_order{};
+        /// False for a sample that overlaps its parent instead of partitioning
+        /// it (for example a fence wait already included in CPU phase spans).
+        /// Such a scope still appears in the table and statistics, but it does
+        /// not subdivide the parent bar.
+        bool m_partitions_parent{true};
     };
 
     /// One ordered thread/lane. A new lane appears by publishing it; the panel
@@ -130,7 +135,6 @@ export namespace pP::ui {
 
         PerformanceWidget();
 
-        void observeFrameInterval(float milliseconds) noexcept;
         void observeFrameInterval(u64 frame, float milliseconds) noexcept;
         void observeProfileScopes(u64 frame, const ProfileFrame &profile) noexcept;
         void noteFrameExecution(u64 frame, EFramePicture picture, EFrameReason reason = EFrameReason::none) noexcept;
@@ -177,7 +181,7 @@ export namespace pP::ui {
             u32 m_until_refresh{};
 
             void observe(u64 frame, float milliseconds) noexcept;
-            [[nodiscard]] bool contains(u64 frame) const noexcept;
+            [[nodiscard]] std::optional<float> valueIfPresent(u64 frame) const noexcept;
             [[nodiscard]] float valueFor(u64 frame) const noexcept;
         };
 
@@ -188,6 +192,7 @@ export namespace pP::ui {
             std::string m_parent{};
             u32 m_order{};
             u32 m_color{};
+            bool m_partitions_parent{true};
             float m_last{};
             ScopeHistory m_history{};
         };
@@ -217,13 +222,15 @@ export namespace pP::ui {
         void sortLanes() noexcept;
         [[nodiscard]] const LaneEntry *findLane(std::string_view id) const noexcept;
         [[nodiscard]] std::size_t collectChildren(
-            std::span<const ScopeEntry *> out, std::string_view parent, std::string_view lane) const noexcept;
+            std::span<const ScopeEntry *> out, std::string_view parent, std::string_view lane,
+            bool partitioning_only) const noexcept;
+        [[nodiscard]] u64 displayedFrame() const noexcept;
         [[nodiscard]] std::size_t collectMetricRows(std::span<MetricRow> rows, u64 frame) const noexcept;
         void appendScopeRows(
             std::span<MetricRow> rows, std::size_t &count, std::string_view parent, u8 depth, u64 frame,
             std::string_view lane_id, const char *category) const noexcept;
+        [[nodiscard]] std::optional<float> laneValueFor(std::string_view lane, u64 frame) const noexcept;
         [[nodiscard]] float laneTotalFor(std::string_view lane, u64 frame) const noexcept;
-        [[nodiscard]] bool laneHasFrame(std::string_view lane, u64 frame) const noexcept;
         [[nodiscard]] TimingStatistics laneStatistics(std::string_view lane) const noexcept;
         [[nodiscard]] float lastScopeValue(std::string_view id) const noexcept;
         [[nodiscard]] float scopeValueFor(std::string_view id, u64 frame) const noexcept;
@@ -252,7 +259,7 @@ export namespace pP::ui {
         mutable bool m_export_ok{};
         mutable std::array<char, 64> m_filter{};
         mutable i32 m_table_tab{};
-        mutable i64 m_selected_spike{-1};
+        mutable std::optional<u64> m_selected_frame{};
         mutable std::size_t m_window_choice{1u};
     };
 }

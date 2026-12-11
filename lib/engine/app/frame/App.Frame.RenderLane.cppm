@@ -324,19 +324,24 @@ export namespace pP {
     // success, so an attempted-but-unaccepted stage is distinguishable from a
     // stage the frame never reached.
     //
-    // Layout: u64 (8) + std::error_code (16) + FrameSettlement (1) = 32 bytes
-    // with natural alignment 8. The trailing 7 bytes are unavoidable padding
-    // after the enum; they keep the array stride at 32 without packing.
+    // Layout: u64 (8) + std::error_code (16) + FrameSettlement (1) +
+    // bool (1) = 32 bytes with natural alignment 8. The trailing 6 bytes are
+    // unavoidable padding after the flags; they keep the array stride at 32
+    // without packing.
     struct RenderStageResult {
         FenceCompletionValue m_submission{kFenceValueNone};
         std::error_code m_error{};
         FrameSettlement m_settlement{FrameSettlement::kRejected};
+        // True only when this submit acquired a GPU timestamp pair. A stage
+        // submitted without a query slot will never retire a measurement.
+        bool m_timing_acquired{false};
     };
 
     static_assert(sizeof(RenderStageResult) == 32u and alignof(RenderStageResult) == 8u);
     static_assert(PPR_OFFSETOF(RenderStageResult, m_submission) == 0u);
     static_assert(PPR_OFFSETOF(RenderStageResult, m_error) == 8u);
     static_assert(PPR_OFFSETOF(RenderStageResult, m_settlement) == 24u);
+    static_assert(PPR_OFFSETOF(RenderStageResult, m_timing_acquired) == 25u);
     static_assert(std::is_standard_layout_v<RenderStageResult> and std::is_trivially_copyable_v<RenderStageResult>);
 
     // The frame's aggregate accepted value: the latest accepted stage. A
