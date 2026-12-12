@@ -801,15 +801,31 @@ set_tests_properties(engine.tests.app.world_lighting_scalar_model_gpu_validation
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material
     FILTER "app/world_lighting_material/,app/world_lighting_material_cohort/"
+    EXCLUDE "app/world_lighting_material/particle_coverage_frozen_row_harness"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
     LABELS unit engine app gpu_device
 )
 
+# Frozen-row particle-coverage harness (Task 3A): renders Task 1 .pprbasin
+# snapshots through the particle_coverage record at both pinned scales and
+# prints the per-family decode table for the Task 3B gate. Diagnostic only:
+# it asserts decode sanity and synthetic lattices, never a family verdict.
+# Requires the snapshots from particle_basin_void_diagnostic in the working
+# directory; absent snapshots fail loudly with the generating command.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME particle_coverage_harness
+    ARGS --run-test app/world_lighting_material/particle_coverage_frozen_row_harness --watchdog-timeout 0
+    RESOURCE_LOCK gpu
+    TIMEOUT 900
+    LABELS unit engine app gpu_device diagnostic
+)
+
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material_gpu_validation
     FILTER "app/world_lighting_material/,app/world_lighting_material_cohort_full/"
+    EXCLUDE "app/world_lighting_material/particle_coverage_frozen_row_harness"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600

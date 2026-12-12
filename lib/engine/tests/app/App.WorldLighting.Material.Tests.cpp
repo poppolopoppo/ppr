@@ -15,6 +15,7 @@ import engine.image;
 import engine.math;
 import engine.rhi;
 import engine.shader;
+import engine.matter;
 
 #include "pP/TestImageMipFixture.h"
 
@@ -10976,6 +10977,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<image::ImageAsset> m_images{};
         std::optional<std::array<float, 3u>> m_radiance{};
         std::optional<PresentationGrid> m_layer_grid{};
+        // Rectangular raster height; zero means square (m_raster).
+        u32 m_raster_height{};
+        // Diagnostic staging for coverage-record cohorts; the default
+        // textured/0 pair is the ordinary path every existing cohort uses.
+        EGridDiagnosticMode m_diagnostic_mode{EGridDiagnosticMode::textured};
+        u64 m_diagnostic_revision{};
         GridRenderTuning m_tuning{};
 
         // Subpixel camera translation in raster pixels (+x right, +y down).
@@ -11010,6 +11017,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<float> m_composite{}; // premultiplied RGBA per composite pixel
         std::vector<std::array<float, 4u>> m_layer_crop{};
         u32 m_raster{};
+        // Composite height (equals m_raster for every square cohort) and the
+        // crop origin the padded layer raster was read back with.
+        u32 m_height{};
+        int2 m_crop_origin{0, 0};
         u32 m_class_mask{};
         float m_pixel_world{};
         // The smoothing scale the frame actually used: its own raster samples per
@@ -11029,8 +11040,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::IDevice &device, const GridPass::ParticleSurfaceTargetsForTest &targets, rhi::ITexture &composite,
         const DensityCohortSpec &spec, const int2 crop_origin = int2{0, 0}) {
         const u32 raster = composite.getDesc().size.width;
+        const u32 height = composite.getDesc().size.height;
         DensityFrameResult result{};
         result.m_raster = raster;
+        result.m_height = height;
+        result.m_crop_origin = crop_origin;
         result.m_class_mask = targets.m_class_mask;
         result.m_pixel_world = targets.m_pixel_world;
         result.m_samples_per_cell = targets.m_samples_per_cell;
@@ -11042,8 +11056,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             targets.m_filtered_normal != nullptr);
 
         const TextureReadback label = readTexture(device, *targets.m_label);
-        result.m_label.resize(std::size_t{raster} * raster);
-        for (u32 y = 0u; y < raster; ++y) {
+        result.m_label.resize(std::size_t{raster} * height);
+        for (u32 y = 0u; y < height; ++y) {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     label.m_bytes.data() + std::size_t{y} * label.m_row_pitch + std::size_t{x} * 4u);
@@ -11053,8 +11067,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto read_half4 = [&](rhi::ITexture &texture, std::vector<std::array<float, 4u>> &into) {
             const TextureReadback readback = readTexture(device, texture);
-            into.resize(std::size_t{raster} * raster);
-            for (u32 y = 0u; y < raster; ++y) {
+            into.resize(std::size_t{raster} * height);
+            for (u32 y = 0u; y < height; ++y) {
                 for (u32 x = 0u; x < raster; ++x) {
                     const auto *const words = reinterpret_cast<const u16 *>(
                         readback.m_bytes.data() + std::size_t{y} * readback.m_row_pitch + std::size_t{x} * 8u);
@@ -11067,7 +11081,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         read_half4(*targets.m_base, result.m_base);
         read_half4(*targets.m_normal, result.m_normal_alpha);
-        result.m_density.resize(std::size_t{raster} * raster);
+        result.m_density.resize(std::size_t{raster} * height);
         for (std::size_t texel = 0u; texel < result.m_density.size(); ++texel) {
             result.m_density[texel] = result.m_base[texel][3u];
         }
@@ -11076,9 +11090,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const TextureReadback filtered_label = readTexture(device, *targets.m_filtered_label);
         PPR_TEST_ASSERT(targets.m_filtered_front_depth != nullptr);
         const TextureReadback filtered_front = readTexture(device, *targets.m_filtered_front_depth);
-        result.m_filtered_label.resize(std::size_t{raster} * raster);
+        result.m_filtered_label.resize(std::size_t{raster} * height);
         result.m_filtered_front_depth.resize(result.m_filtered_label.size());
-        for (u32 y = 0u; y < raster; ++y) {
+        for (u32 y = 0u; y < height; ++y) {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     filtered_label.m_bytes.data() + std::size_t{y} * filtered_label.m_row_pitch + std::size_t{x} * 4u);
@@ -11095,7 +11109,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         read_half4(*targets.m_filtered_normal, result.m_filtered_normal_alpha);
         PPR_TEST_ASSERT(targets.m_filtered_thermal != nullptr);
         read_half4(*targets.m_filtered_thermal, result.m_filtered_thermal);
-        result.m_filtered_density.resize(std::size_t{raster} * raster);
+        result.m_filtered_density.resize(std::size_t{raster} * height);
         for (std::size_t texel = 0u; texel < result.m_filtered_density.size(); ++texel) {
             result.m_filtered_density[texel] = result.m_filtered_base[texel][3u];
         }
@@ -11104,10 +11118,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // The separate grid-pass probe verifies the four footprints with
         // different winners in the same pixel.
         PPR_TEST_ASSERT(targets.m_marker != nullptr);
-        result.m_marker.resize(std::size_t{raster} * raster);
+        result.m_marker.resize(std::size_t{raster} * height);
         for (u32 sample = 0u; sample < 4u; ++sample) {
             const TextureReadback marker = readTexture(device, *targets.m_marker, sample);
-            for (u32 y = 0u; y < raster; ++y) {
+            for (u32 y = 0u; y < height; ++y) {
                 for (u32 x = 0u; x < raster; ++x) {
                     u32 selected{};
                     std::memcpy(
@@ -11136,8 +11150,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         const TextureReadback composite_readback = readTexture(device, composite);
-        result.m_composite.resize(std::size_t{raster} * raster * 4u);
-        for (u32 y = 0u; y < raster; ++y) {
+        result.m_composite.resize(std::size_t{raster} * height * 4u);
+        for (u32 y = 0u; y < height; ++y) {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u16 *>(
                     composite_readback.m_bytes.data() +
@@ -11265,6 +11279,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         auto &device = fixture.device();
         const u32 raster = spec.m_raster;
+        const u32 raster_height = spec.m_raster_height != 0u ? spec.m_raster_height : raster;
         const bool time_layer = timings != nullptr and std::getenv("PPR_TEST_PARTICLE_LAYER_TIMING") != nullptr;
         const bool draw_layer = time_layer or spec.m_layer_grid.has_value();
         rhi::ComPtr<rhi::IQueryPool> queries;
@@ -11294,6 +11309,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         GridStagedFrame stage{};
         stage.m_world_edge = WorldLightingPass::kWorldEdge;
+        stage.m_diagnostic_mode = spec.m_diagnostic_mode;
+        stage.m_diagnostic_revision = spec.m_diagnostic_revision;
         stage.m_cell_size_m = 1.0f;
         // The chord and clipping oracles below are calibrated to a 1 m
         // visual slab. Resident particle volume is already in cell units.
@@ -11517,17 +11534,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         model.m_ortho_scale = spec.m_world_extent_m / static_cast<float>(raster);
         Camera camera{ECameraProjection::orthographic};
         camera.updateModel(
-            TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster)}});
-        const float3 centre{spec.m_world_extent_m * 0.5f, spec.m_world_extent_m * 0.5f, spec.m_camera_z};
+            TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster_height)}});
+        const float vertical_extent = spec.m_world_extent_m * float(raster_height) / float(raster);
+        const float3 centre{spec.m_world_extent_m * 0.5f, vertical_extent * 0.5f, spec.m_camera_z};
         model.m_origin = centre -
                          camera.getRight() * (spec.m_world_extent_m * 0.5f) -
-                         camera.getUp() * (spec.m_world_extent_m * 0.5f);
+                         camera.getUp() * (vertical_extent * 0.5f);
         // A +x camera shift moves the rendered field left in the image.
         model.m_origin = model.m_origin +
                          camera.getRight() * static_cast<float>(spec.m_camera_offset_px) * model.m_ortho_scale;
         model.m_origin += camera.getUp() * static_cast<float>(spec.m_camera_offset_y_px) * model.m_ortho_scale;
         camera.updateModel(
-            TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster)}});
+            TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster_height)}});
         auto snapshot = camera.getSnapshot();
         snapshot.m_has_camera_cut = false;
         std::optional<GridPass::ParticleLayerRaster> layer_raster;
@@ -11550,11 +11568,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
             layer_raster = *guarded;
         }
 
-        u32 field_extent = raster;
+        u32 field_width = raster;
+        u32 field_height = raster_height;
         if (layer_raster) {
             snapshot = layer_raster->m_camera;
-            PPR_TEST_ASSERT(layer_raster->m_extent.x == layer_raster->m_extent.y);
-            field_extent = u32(layer_raster->m_extent.x);
+            field_width = u32(layer_raster->m_extent.x);
+            field_height = u32(layer_raster->m_extent.y);
         }
 
         // Production-shaped scene target for the composite: 4x RGBA16F colour
@@ -11567,7 +11586,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto make_color_target = [&](const u32 sample_count, const char *const label) {
             rhi::TextureDesc description{};
             description.type = sample_count > 1u ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
-            description.size = {.width = field_extent, .height = field_extent, .depth = 1u};
+            description.size = {.width = field_width, .height = field_height, .depth = 1u};
             description.arrayLength = 1u;
             description.mipCount = 1u;
             description.format = rhi::Format::RGBA16Float;
@@ -11592,7 +11611,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         rhi::TextureDesc depth_description{};
         depth_description.type = rhi::TextureType::Texture2DMS;
-        depth_description.size = {.width = field_extent, .height = field_extent, .depth = 1u};
+        depth_description.size = {.width = field_width, .height = field_height, .depth = 1u};
         depth_description.arrayLength = 1u;
         depth_description.mipCount = 1u;
         depth_description.format = rhi::Format::D32Float;
@@ -11623,8 +11642,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             scene_resolve_view.get() != nullptr and
             scene_depth_view.get() != nullptr);
 
-        const auto viewport = rhi::Viewport::fromSize(float(field_extent), float(field_extent));
-        const auto scissor = rhi::ScissorRect::fromSize(field_extent, field_extent);
+        const auto viewport = rhi::Viewport::fromSize(float(field_width), float(field_height));
+        const auto scissor = rhi::ScissorRect::fromSize(field_width, field_height);
 
         const u32 missing_frames = spec.m_check_missing_surface ? 1u : 0u;
         for (u32 frame = 0u; frame < frames + missing_frames; ++frame) {
@@ -11766,6 +11785,345 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         return results;
     }
+
+    // ------------------------------------------------------------------
+    // frozen-row particle coverage harness (Task 3A)
+    // ------------------------------------------------------------------
+    // Captures the Task 2 particle_coverage record through the one pinned
+    // path: renderParticleSurfaceLayer (blend-disabled layer-replace) into
+    // the fixture's 4x RGBA16Float scene target, read back from the 1x
+    // resolve. Aggregation is therefore the hardware MSAA resolve average
+    // of four per-sample footprint records; unanimous synthetic areas decode
+    // exactly, mixed texels are counted separately below. Frozen rows are
+    // Task 1 .pprbasin GpuParticle records fed through the fixture's own
+    // DensityParticleSpec conversion (the conversion runDensityCohort
+    // always used); solver cells are fixture metres 1:1.
+
+    struct BasinSnapshotHeader {
+        std::array<char, 8u> m_magic{};
+        u32 m_version{}, m_tick{}, m_source_family{}, m_width_cells{}, m_height_cells{};
+        u32 m_subdivision{}, m_particle_count{}, m_particle_row_size{}, m_law_probe{};
+        float m_terrain_origin_x{}, m_terrain_origin_y{};
+    };
+    static_assert(sizeof(BasinSnapshotHeader) == 52u);
+    static_assert(sizeof(matter::GpuParticle) == 96u);
+
+    struct FrozenBasin {
+        BasinSnapshotHeader m_header{};
+        std::vector<matter::GpuParticle> m_rows{};
+    };
+
+    // Loads one Task 1 snapshot. Absence is a loud failure naming the exact
+    // generating command; there is no silent skip.
+    [[nodiscard]] FrozenBasin loadFrozenBasinSnapshot(const std::string_view file_name) {
+        const std::array<std::filesystem::path, 2u> candidates{
+            std::filesystem::current_path() / "particle_basin_snapshots" / file_name,
+            std::filesystem::current_path() /
+                "out/build/clang-dev/lib/engine/tests/app/particle_basin_snapshots" /
+                file_name};
+
+        std::filesystem::path path;
+        for (const std::filesystem::path &candidate: candidates) {
+            if (std::filesystem::exists(candidate)) {
+                path = candidate;
+                break;
+            }
+        }
+
+        if (path.empty()) {
+            std::println(
+                std::cerr,
+                "PARTICLE_COVERAGE_HARNESS missing snapshot {} (tried {} and {}); generate with: "
+                "ctest --test-dir out/build/clang-dev -V -R "
+                "'^engine[.]tests[.]app[.]particle_basin_void_diagnostic$' --output-on-failure",
+                file_name, candidates[0].string(), candidates[1].string());
+            PPR_TEST_ASSERT(false);
+        }
+
+        FrozenBasin basin{};
+        std::ifstream input{path, std::ios::binary};
+        PPR_TEST_ASSERT(input.is_open());
+        input.read(reinterpret_cast<char *>(std::addressof(basin.m_header)), sizeof(basin.m_header));
+
+        const auto &header = basin.m_header;
+        PPR_TEST_ASSERT(input.good());
+        PPR_TEST_ASSERT(std::string_view{header.m_magic.data(), header.m_magic.size()} == "PPRBASIN");
+        PPR_TEST_ASSERT(header.m_version == 1u);
+        PPR_TEST_ASSERT(header.m_particle_row_size == sizeof(matter::GpuParticle));
+        PPR_TEST_ASSERT(
+            std::filesystem::file_size(path) ==
+            sizeof(header) + std::size_t{header.m_particle_count} * sizeof(matter::GpuParticle));
+
+        basin.m_rows.resize(header.m_particle_count);
+        input.read(
+            reinterpret_cast<char *>(basin.m_rows.data()),
+            static_cast<std::streamsize>(basin.m_rows.size() * sizeof(matter::GpuParticle)));
+        PPR_TEST_ASSERT(input.good());
+
+        for (const matter::GpuParticle &row: basin.m_rows) {
+            PPR_TEST_ASSERT(std::isfinite(row.m_position_x) and std::isfinite(row.m_position_y));
+            PPR_TEST_ASSERT(row.m_volume > 0.0f and std::isfinite(row.m_volume));
+        }
+
+        return basin;
+    }
+
+    struct CoverageDecode {
+        u64 m_inner_texels{};
+        u64 m_density_ge_theta{};
+        u64 m_mixed_source{};
+        std::array<u64, 32u> m_unanimous_by_bits{};
+        double m_theta_mean{};
+        double m_conic_mean_body{};
+        u64 m_conic_body_texels{};
+        // Bounding box of D >= theta texels inside the window region.
+        i32 m_min_x{}, m_max_x{}, m_min_y{}, m_max_y{};
+        bool m_has_density{};
+    };
+
+    [[nodiscard]] CoverageDecode decodeCoverageFrame(const DensityFrameResult &frame) {
+        CoverageDecode counts{};
+        const i32 crop_x = frame.m_crop_origin.x;
+        const i32 crop_y = frame.m_crop_origin.y;
+        const i32 inner_width = i32(frame.m_raster) - 2 * crop_x;
+        const i32 inner_height = i32(frame.m_height) - 2 * crop_y;
+        PPR_TEST_ASSERT(inner_width > 0 and inner_height > 0);
+
+        double theta_sum = 0.0;
+
+        for (i32 y = crop_y; y < crop_y + inner_height; ++y) {
+            for (i32 x = crop_x; x < crop_x + inner_width; ++x) {
+                const std::size_t texel = std::size_t(y) * frame.m_raster + std::size_t(x);
+                const float *const record = &frame.m_composite[texel * 4u];
+                const double density = 4.0 * double(record[0u]);
+                const double theta = double(record[1u]);
+                const double source = double(record[2u]);
+
+                ++counts.m_inner_texels;
+                theta_sum += theta;
+
+                const double rounded = std::round(source);
+                if (std::abs(source - rounded) <= 0.02 and rounded >= 0.0 and rounded <= 31.0) {
+                    ++counts.m_unanimous_by_bits[std::size_t(rounded)];
+                } else {
+                    ++counts.m_mixed_source;
+                }
+
+                if (density >= theta - 0.002) {
+                    ++counts.m_density_ge_theta;
+                    if (not counts.m_has_density) {
+                        counts.m_min_x = counts.m_max_x = x;
+                        counts.m_min_y = counts.m_max_y = y;
+                        counts.m_has_density = true;
+                    } else {
+                        counts.m_min_x = (std::min) (counts.m_min_x, x);
+                        counts.m_max_x = (std::max) (counts.m_max_x, x);
+                        counts.m_min_y = (std::min) (counts.m_min_y, y);
+                        counts.m_max_y = (std::max) (counts.m_max_y, y);
+                    }
+                }
+
+                if (std::abs(source - 1.0) <= 0.02) {
+                    counts.m_conic_mean_body += double(record[3u]);
+                    ++counts.m_conic_body_texels;
+                }
+            }
+        }
+
+        counts.m_theta_mean = counts.m_inner_texels != 0u ? theta_sum / double(counts.m_inner_texels) : 0.0;
+        if (counts.m_conic_body_texels != 0u) {
+            counts.m_conic_mean_body /= double(counts.m_conic_body_texels);
+        }
+
+        return counts;
+    }
+
+    // One pinned layer-replace cohort for the coverage record.
+    [[nodiscard]] DensityCohortSpec coverageCohort(
+        std::vector<DensityParticleSpec> particles, const u32 material_id, const bool solid, const u32 raster,
+        const u32 raster_height, const float world_extent_m, const int2 window) {
+        DensityCohortSpec cohort{};
+        cohort.m_particles = std::move(particles);
+        cohort.m_raster = raster;
+        cohort.m_raster_height = raster_height;
+        cohort.m_world_extent_m = world_extent_m;
+        cohort.m_diagnostic_mode = EGridDiagnosticMode::particle_coverage;
+        cohort.m_diagnostic_revision = 1u;
+        cohort.m_materials.push_back({.m_material = material_id, .m_solid = solid});
+
+        const auto presentation = makePresentationGrid(window, 1u);
+        PPR_TEST_ASSERT(presentation.has_value());
+        cohort.m_layer_grid = *presentation;
+
+        return cohort;
+    }
+
+    PPR_UNIT_TEST (particle_coverage_frozen_row_harness) {
+        Fixture fixture{};
+        fixture.initialize();
+
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        const auto scales = std::array{
+            std::tuple{int2{512, 512}, 256u, 0u, 36.0f}, std::tuple{int2{1280, 720}, 640u, 360u, 96.0f}};
+
+        // The table goes to stdout, not _.log: retained test logs surface
+        // only on failure, and this harness's product is its printed table.
+        for (const auto &[window, raster, raster_height, extent]: scales) {
+            std::println(
+                "PARTICLE_COVERAGE_HARNESS capture entry=renderParticleSurfaceLayer "
+                "blend=disabled format=RGBA16Float msaa=4x aggregation=msaa-resolve-average "
+                "window={}x{} pixel_scale=1 extent_m={:.1f} diagnostic_mode=particle_coverage",
+                window.x, window.y, double(extent));
+        }
+
+        // Synthetic verification first: the record decode must prove itself
+        // on known lattices before any frozen family data is trusted.
+        const auto synthetic_particles = [](const bool remove_gap_rows) {
+            std::vector<DensityParticleSpec> particles;
+
+            for (double y = 1.0; y <= 5.01; y += 0.5) {
+                if (remove_gap_rows and (y == 3.0 or y == 3.5)) {
+                    continue;
+                }
+
+                for (double x = 2.0; x <= 10.01; x += 0.5) {
+                    particles.push_back({.m_x_m = x, .m_y_m = y});
+                }
+            }
+
+            return particles;
+        };
+
+        const auto row_density_fraction = [](const DensityFrameResult &frame, const CoverageDecode &counts) {
+            // Per-row fraction of D >= theta texels across the density bbox;
+            // the gap row is the deep minimum inside the block.
+            std::vector<double> profile;
+            const i32 crop_y = frame.m_crop_origin.y;
+            const i32 inner_height = i32(frame.m_height) - 2 * crop_y;
+
+            for (i32 y = crop_y; y < crop_y + inner_height; ++y) {
+                u64 inside = 0u;
+                u64 total = 0u;
+                for (i32 x = counts.m_min_x; x <= counts.m_max_x; ++x) {
+                    const std::size_t texel = std::size_t(y) * frame.m_raster + std::size_t(x);
+                    const float *const record = &frame.m_composite[texel * 4u];
+                    ++total;
+                    if (4.0 * double(record[0u]) >= double(record[1u]) - 0.002) {
+                        ++inside;
+                    }
+                }
+
+                if (y >= counts.m_min_y and y <= counts.m_max_y and total != 0u) {
+                    profile.push_back(double(inside) / double(total));
+                }
+            }
+
+            return profile;
+        };
+
+        for (const auto &[window, raster, raster_height, extent]: scales) {
+            const auto full_frames = runDensityCohort(
+                fixture, coverageCohort(synthetic_particles(false), 1u, false, raster, raster_height, extent, window),
+                1u, false, nullptr, false);
+            const auto gap_frames = runDensityCohort(
+                fixture, coverageCohort(synthetic_particles(true), 1u, false, raster, raster_height, extent, window),
+                1u, false, nullptr, false);
+            PPR_TEST_ASSERT(full_frames.size() == 1u and gap_frames.size() == 1u);
+
+            const auto full_counts = decodeCoverageFrame(full_frames.front());
+            const auto gap_counts = decodeCoverageFrame(gap_frames.front());
+            PPR_TEST_ASSERT(full_counts.m_has_density and gap_counts.m_has_density);
+            PPR_TEST_ASSERT(std::abs(full_counts.m_theta_mean - 5.0 / 28.0) <= 0.002);
+
+            const std::vector<double> full_profile = row_density_fraction(full_frames.front(), full_counts);
+            const std::vector<double> gap_profile = row_density_fraction(gap_frames.front(), gap_counts);
+            PPR_TEST_ASSERT(not full_profile.empty() and not gap_profile.empty());
+
+            const auto interior_minimum = [](const std::vector<double> &profile) {
+                const std::size_t begin = profile.size() / 7u;
+                const std::size_t end = profile.size() - begin;
+                double minimum = 1.0;
+                for (std::size_t row = begin; row < end; ++row) {
+                    minimum = (std::min) (minimum, profile[row]);
+                }
+
+                return minimum;
+            };
+
+            const double full_minimum = interior_minimum(full_profile);
+            const double gap_minimum = interior_minimum(gap_profile);
+            PPR_TEST_ASSERT(full_minimum > 0.9);
+            PPR_TEST_ASSERT(gap_minimum < 0.1);
+            // Unanimous body inside the full lattice body.
+            PPR_TEST_ASSERT(full_counts.m_unanimous_by_bits[1u] > 0u);
+            PPR_TEST_ASSERT(full_counts.m_conic_body_texels > 0u);
+
+            std::println(
+                "PARTICLE_COVERAGE_HARNESS synthetic window={}x{} full_interior_min_row_fraction={:.4f} "
+                "gap_interior_min_row_fraction={:.4f} theta_mean={:.6f} conic_body_mean={:.4f}",
+                window.x, window.y, full_minimum, gap_minimum, full_counts.m_theta_mean, full_counts.m_conic_mean_body);
+        }
+
+        // Frozen family table: representatives at tick 0 (packed) and tick 660
+        // for every Task 1 family, at both pinned scales. Informational for
+        // Task 3B; only decode sanity is asserted here.
+        const std::array<std::string_view, 7u> family_stems{
+            "lab_water", "lab_sand", "lab_magma", "lab_clay", "lab_snow", "probe_pebbles_gravel", "probe_pumice"};
+
+        for (const std::string_view stem: family_stems) {
+            for (const u32 tick: {0u, 660u}) {
+                const std::string file_name = std::format("{}_tick_{:04}.pprbasin", stem, tick);
+                const FrozenBasin basin = loadFrozenBasinSnapshot(file_name);
+                const auto &header = basin.m_header;
+                PPR_TEST_ASSERT(header.m_tick == tick);
+
+                const float material_value = basin.m_rows.front().m_material;
+                const u32 material_id = u32(std::round(material_value)) + 1u;
+                PPR_TEST_ASSERT(material_id >= 1u and material_id <= 4095u);
+
+                std::vector<DensityParticleSpec> particles;
+                particles.reserve(basin.m_rows.size());
+                for (const matter::GpuParticle &row: basin.m_rows) {
+                    PPR_TEST_ASSERT(std::round(row.m_material) == std::round(material_value));
+                    particles.push_back(
+                        DensityParticleSpec{
+                            .m_x_m = double(row.m_position_x),
+                            .m_y_m = double(row.m_position_y),
+                            .m_radius_m = std::sqrt(double(row.m_volume) / kPi),
+                            .m_material = material_id,
+                            .m_displacement_x = row.m_displacement_x,
+                            .m_displacement_y = row.m_displacement_y,
+                            .m_enabled = row.m_enabled > 0.5f});
+                }
+
+                for (const auto &[window, raster, raster_height, extent]: scales) {
+                    const auto frames = runDensityCohort(
+                        fixture,
+                        coverageCohort(
+                            particles, material_id, header.m_source_family != 0u, raster, raster_height, extent,
+                            window),
+                        1u, false, nullptr, false);
+                    PPR_TEST_ASSERT(frames.size() == 1u);
+
+                    const CoverageDecode counts = decodeCoverageFrame(frames.front());
+                    PPR_TEST_ASSERT(std::abs(counts.m_theta_mean - 5.0 / 28.0) <= 0.002);
+
+                    std::println(
+                        "PARTICLE_COVERAGE_HARNESS family={} tick={} window={}x{} rows={} inner={} "
+                        "d_ge_theta={} unanimous_body={} unanimous_none={} unanimous_no_body={} "
+                        "unanimous_marker={} unanimous_no_marker={} unanimous_occluded={} mixed={} "
+                        "conic_body_mean={:.4f}",
+                        stem, tick, window.x, window.y, basin.m_rows.size(), counts.m_inner_texels,
+                        counts.m_density_ge_theta, counts.m_unanimous_by_bits[1u], counts.m_unanimous_by_bits[0u],
+                        counts.m_unanimous_by_bits[4u], counts.m_unanimous_by_bits[2u], counts.m_unanimous_by_bits[8u],
+                        counts.m_unanimous_by_bits[16u], counts.m_mixed_source, counts.m_conic_mean_body);
+                }
+            }
+        }
+    };
 
     // ------------------------------------------------------------------
     // seeded element sampling and per-texel oracles
@@ -14967,6 +15325,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::particle_surface_integrated_weight_is_the_reference_area,
                 detail::WorldLightingMaterial::particle_surface_kernel_is_zero_at_and_beyond_the_support,
                 detail::WorldLightingMaterial::particle_surface_lattice_closes_the_rest_grid,
+                detail::WorldLightingMaterial::particle_surface_lab_coverage_matches_cpu_mirror,
+                detail::WorldLightingMaterial::particle_coverage_frozen_row_harness,
                 detail::WorldLightingMaterial::particle_surface_label_selection_keeps_the_first_stable_row,
                 detail::WorldLightingMaterial::particle_surface_categorical_reconstruction_never_filters_ids,
                 detail::WorldLightingMaterial::particle_surface_two_liquids_of_one_class_keep_one_owner_per_texel,
