@@ -26,9 +26,22 @@ new-world policy remain unchanged. A2 predicates strictly reject invalid rows.
 
 The game catalog maps water/brine/oil/crude oil/magma to liquid and
 sand/sandstone/basalt/coal/ores to sand, with independent legacy-valued rows.
-**Clay, snow and pebbles/gravel are sand placeholders until their laws exist.**
-Cohesive and compacting enum slots cannot activate yet. Cohesive DP requires the
-approved volumetric cap; neither that law nor snow/pebble laws land in B1.
+Clay and wet_sand map to the cohesive family (cohesion/cap/cohesion-hardening
+0.12/0.5/0.4 for clay, 0.06/0.4/0.6 for wet_sand); snow and pumice map to
+compacting (initial solid fraction 0.3 for snow, 0.4 for pumice); pebbles and
+gravel map to sand with friction/yield 38/1.25. The cohesive and compacting
+laws are implemented and activate through `calibratedReturn` in both the
+constraint and integration stages (`fork_core.slang`): every MPM family is
+reachable (liquid via water, sand via destroyed sandstone, cohesive via
+destroyed clay, compacting via destroyed pumice and loose snow). Remaining
+cohesive/compacting coefficients (tension, cap hardening, compaction rate,
+solid exponent, dense epsilon, and the non-overridden compacting fields) are
+still placeholder/default calibration, not measured constants; see
+`docs/pbmpm-element-calibration.md` for the binding table. Basin evidence
+(Task 1 diagnostic): clay/snow/pumice show zero enclosed voids with compacted
+det(F) (means 0.42/0.50/0.60), pebbles shows small enclosed voids under the
+sand law (20 components max, largest 1.25 cells^2); persistent detached is
+zero for every family.
 
 Checkpoint envelope v8 stores policy 1, full rows keyed by stable catalog ID and
 a canonical identity. v6/v7 migration synthesizes current legacy-valued defaults

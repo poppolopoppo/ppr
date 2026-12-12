@@ -176,12 +176,13 @@ namespace pP::tests::detail::MatterAdapter {
             PPR_TEST_ASSERT(colony::matterFamily(material) == matter::ESourceMaterial::sand);
         }
 
-        for (const char *const key: {"clay", "wet_sand", "snow"}) {
+        for (const char *const key: {"clay", "wet_sand", "snow", "pumice"}) {
             colony::MaterialDefinition material{};
             material.m_key = key;
             PPR_TEST_ASSERT(
-                colony::matterFamily(material) ==
-                (material.m_key == "snow" ? matter::ESourceMaterial::compacting : matter::ESourceMaterial::cohesive));
+                colony::matterFamily(material) == (material.m_key == "snow" or material.m_key == "pumice"
+                                                          ? matter::ESourceMaterial::compacting
+                                                          : matter::ESourceMaterial::cohesive));
         }
 
         colony::MaterialDefinition unmapped{};
