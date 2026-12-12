@@ -4021,20 +4021,84 @@ namespace pP::tests::detail::MatterGpu {
         u64 m_transient_detached{};
         u64 m_persistent_detached{};
         u64 m_isolated{};
-        u64 m_void_cells{};
         u64 m_void_components{};
-        u64 m_largest_void_cells{};
-        u64 m_max_gap_cells{};
+        u64 m_hash{};
+        double m_void_area_cells2{};
+        double m_largest_void_area_cells2{};
+        double m_max_gap_cells{};
+        double m_inventory_mass{};
+        double m_inventory_volume{};
+        double m_current_volume{};
+        double m_com_x{};
+        double m_kinetic_energy_proxy{};
         float m_mean_j{};
         float m_max_j{};
+        float m_mean_liquid_density{};
+        float m_max_liquid_density{};
+    };
+
+    struct ParticleBasinScenario {
+        double m_density_kg_m3{};
+        std::string_view m_label{};
+        std::string_view m_file_stem{};
+        std::string_view m_calibration_key{};
+        ESourceMaterial m_family{};
+        u32 m_width_cells{};
+        u32 m_substance_id{};
+        bool m_law_probe{};
+    };
+
+    struct ParticleBasinSnapshotHeader {
+        std::array<char, 8u> m_magic{};
+        u32 m_version{};
+        u32 m_tick{};
+        u32 m_source_family{};
+        u32 m_width_cells{};
+        u32 m_height_cells{};
+        u32 m_subdivision{};
+        u32 m_particle_count{};
+        u32 m_particle_row_size{};
+        u32 m_law_probe{};
+        float m_terrain_origin_x{};
+        float m_terrain_origin_y{};
+    };
+
+    struct ParticleBasinTimeAverage {
+        double m_transient_detached{};
+        double m_persistent_detached{};
+        double m_isolated{};
+        double m_void_area_cells2{};
+        double m_void_components{};
+        double m_largest_void_area_cells2{};
+        double m_max_gap_cells{};
+        double m_mean_j{};
+        double m_max_j{};
+        double m_mean_liquid_density{};
+        double m_max_liquid_density{};
+        double m_inventory_mass{};
+        double m_inventory_volume{};
+        double m_current_volume{};
         double m_com_x{};
-        double m_kinetic_energy{};
-        u64 m_hash{};
+        double m_kinetic_energy_proxy{};
+    };
+
+    struct ParticleBasinRun {
+        ParticleBasinTimeAverage m_per_tick_mean{};
+        ParticleVoidMetrics m_per_tick_window_max{};
+        ParticleBasinTimeAverage m_scheduled_snapshot_time_average{};
+        ParticleVoidMetrics m_scheduled_snapshot_window_max{};
+        ParticleVoidMetrics m_final{};
+        std::array<ParticleVoidMetrics, 8u> m_scheduled_metrics{};
+        std::array<u64, 8u> m_snapshot_hashes{};
+        u64 m_full_row_readback_bytes{};
+        u64 m_retained_snapshot_bytes{};
+        u32 m_full_row_readbacks{};
+        u32 m_scheduled_metric_count{};
+        u32 m_retained_snapshot_count{};
     };
 
     constexpr u32 kBasinShellWidth = 96u;
     constexpr u32 kBasinShellHeight = 80u;
-    constexpr u32 kBasinWidthCells = 48u;
     constexpr u32 kBasinHeightCells = 16u;
     constexpr u32 kBasinSubdivision = 2u;
     constexpr u32 kBasinSolverGridHeight = kBasinShellHeight + 4u;
@@ -4046,31 +4110,72 @@ namespace pP::tests::detail::MatterGpu {
     constexpr float kNeighbourRadiusScale = 1.5f;
     constexpr u32 kDiagnosticTicks = 660u;
     constexpr std::array<u32, 8u> kDiagnosticSnapshotTicks{0u, 60u, 120u, 180u, 300u, 480u, 600u, 660u};
+    // Densities come from the corresponding default-pack element descriptors;
+    // calibration keys and family laws mirror MatterRuntime::defaultMatterProperties.
+    constexpr std::array<ParticleBasinScenario, 7u> kParticleBasinScenarios{{
+        {1000.0, "lab-basin/water", "lab_water", "water", ESourceMaterial::liquid, 48u, 1u, false},
+        {1600.0, "lab-basin/sand", "lab_sand", "sand", ESourceMaterial::sand, 48u, 2u, false},
+        {2800.0, "lab-basin/magma", "lab_magma", "magma", ESourceMaterial::liquid, 48u, 3u, false},
+        {1800.0, "lab-basin/clay", "lab_clay", "clay", ESourceMaterial::cohesive, 24u, 4u, false},
+        {300.0, "lab-basin/snow", "lab_snow", "snow", ESourceMaterial::compacting, 24u, 5u, false},
+        {1700.0, "law-probe/pebbles-gravel", "probe_pebbles_gravel", "pebbles", ESourceMaterial::sand, 48u, 6u, true},
+        {700.0, "law-probe/pumice", "probe_pumice", "pumice", ESourceMaterial::compacting, 48u, 7u, true},
+    }};
 
     struct ParticleBasinSample {
         ParticleVoidMetrics m_metrics{};
         std::vector<u8> m_detached{};
     };
 
-    [[nodiscard]] GpuMaterialProperties particleBasinProperties(const ESourceMaterial material) {
+    static_assert(sizeof(GpuParticle) == 96u);
+    static_assert(sizeof(ParticleBasinSnapshotHeader) == 52u);
+
+    [[nodiscard]] GpuMaterialProperties particleBasinProperties(
+        const ParticleBasinScenario &scenario, const GpuParameters &profile) {
         GpuMaterialProperties properties{};
-        properties.m_substance_id = 1u;
-        properties.m_family = material;
-        if (material == ESourceMaterial::cohesive) {
+        // The table key is fixture-local; density and calibrated fields mirror
+        // the catalog material row produced by MatterRuntime::defaultMatterProperties.
+        properties.m_substance_id = scenario.m_substance_id;
+        properties.m_family = scenario.m_family;
+        properties.m_reference_density = static_cast<float>(scenario.m_density_kg_m3 / 1000.0);
+        properties.m_elasticity_ratio = profile.m_elasticity_ratio;
+        properties.m_elastic_relaxation = profile.m_elastic_relaxation;
+        properties.m_liquid_relaxation = profile.m_liquid_relaxation;
+        properties.m_liquid_viscosity = profile.m_liquid_viscosity;
+        properties.m_friction_angle = profile.m_friction_angle;
+        properties.m_plasticity = profile.m_plasticity;
+        properties.m_sand_yield_ratio = profile.m_elasticity_ratio;
+
+        if (scenario.m_calibration_key == "water") {
+            properties.m_liquid_viscosity = 0.01f;
+            properties.m_liquid_relaxation = 1.0f;
+        } else if (scenario.m_calibration_key == "sand") {
+            properties.m_friction_angle = 30.0f;
+            properties.m_sand_yield_ratio = 1.0f;
+        } else if (scenario.m_calibration_key == "magma") {
+            properties.m_liquid_viscosity = 2.0f;
+            properties.m_liquid_relaxation = 0.5f;
+        } else if (scenario.m_calibration_key == "clay") {
             properties.m_cohesion = 0.12f;
             properties.m_cap = 0.5f;
             properties.m_cohesion_hardening = 0.4f;
+        } else if (scenario.m_calibration_key == "pebbles" or scenario.m_calibration_key == "gravel") {
+            properties.m_friction_angle = 38.0f;
+            properties.m_sand_yield_ratio = 1.25f;
+        } else if (scenario.m_calibration_key == "pumice") {
+            properties.m_solid_fraction0 = 0.4f;
         }
 
         return properties;
     }
 
-    [[nodiscard]] Array<GpuParticle> seedParticleBasin(const GpuMaterialProperties &properties) {
+    [[nodiscard]] Array<GpuParticle> seedParticleBasin(
+        const ParticleBasinScenario &scenario, const GpuMaterialProperties &properties) {
         Array<GpuParticle> initial;
-        initial.reserve(kBasinWidthCells * kBasinHeightCells * kBasinSubdivision * kBasinSubdivision);
+        initial.reserve(scenario.m_width_cells * kBasinHeightCells * kBasinSubdivision * kBasinSubdivision);
 
         for (u32 cell_y = 0u; cell_y < kBasinHeightCells; ++cell_y) {
-            for (u32 cell_x = 0u; cell_x < kBasinWidthCells; ++cell_x) {
+            for (u32 cell_x = 0u; cell_x < scenario.m_width_cells; ++cell_x) {
                 for (u32 sub_y = 0u; sub_y < kBasinSubdivision; ++sub_y) {
                     for (u32 sub_x = 0u; sub_x < kBasinSubdivision; ++sub_x) {
                         GpuParticle particle{};
@@ -4081,7 +4186,7 @@ namespace pP::tests::detail::MatterGpu {
                                                 static_cast<float>(cell_y) +
                                                 (static_cast<float>(sub_y) + 0.5f) * kBasinPitch;
                         particle.m_volume = kBasinParticleVolume;
-                        particle.m_mass = kBasinParticleVolume;
+                        particle.m_mass = kBasinParticleVolume * static_cast<float>(scenario.m_density_kg_m3 / 1000.0);
                         initializeMaterialState(particle, properties);
                         initial.push_back(particle);
                     }
@@ -4092,84 +4197,153 @@ namespace pP::tests::detail::MatterGpu {
         return initial;
     }
 
-    // The +1-cell origin keeps the lab shell above the solver's three-cell guard.
+    // Match fillRect(shell), clearRect(shell + 2), then clearRect(top opening).
+    [[nodiscard]] bool labBasinSolidCell(const u32 x, const u32 y) noexcept {
+        const bool inside_shell = x < kBasinShellWidth and y < kBasinShellHeight;
+        const bool carved_interior = x >= 2u and x < kBasinShellWidth - 2u and y >= 2u and y < kBasinShellHeight - 2u;
+        const bool top_opening = x >= 2u and x < kBasinShellWidth - 2u and y >= kBasinShellHeight - 2u;
+
+        return inside_shell and not carved_interior and not top_opening;
+    }
+
     [[nodiscard]] std::vector<u32> makeLabBasinTerrainMasks() {
-        const auto solid = [](const u32 x, const u32 y) {
-            const bool side_wall = x <= 2u or x >= kBasinShellWidth - 2u;
-            const bool floor = y <= 2u;
-            const bool closed_ceiling = y >= kBasinShellHeight - 2u and (x <= 2u or x >= kBasinShellWidth - 2u);
-            return x != 0u and
-                   x < kBasinShellWidth and
-                   y != 0u and
-                   y < kBasinShellHeight and
-                   (side_wall or floor or closed_ceiling);
-        };
         std::vector<u32> masks(static_cast<std::size_t>(kBasinShellWidth) * kBasinShellHeight, 0u);
 
         for (u32 y = 0u; y < kBasinShellHeight; ++y) {
             for (u32 x = 0u; x < kBasinShellWidth; ++x) {
-                masks[y * kBasinShellWidth + x] = (solid(x, y) ? 1u : 0u) |
-                                                  (solid(x + 1u, y) ? 2u : 0u) |
-                                                  (solid(x + 1u, y + 1u) ? 4u : 0u) |
-                                                  (solid(x, y + 1u) ? 8u : 0u);
+                masks[y * kBasinShellWidth + x] = (labBasinSolidCell(x, y) ? 1u : 0u) |
+                                                  (labBasinSolidCell(x + 1u, y) ? 2u : 0u) |
+                                                  (labBasinSolidCell(x + 1u, y + 1u) ? 4u : 0u) |
+                                                  (labBasinSolidCell(x, y + 1u) ? 8u : 0u);
             }
         }
 
         return masks;
     }
 
-    [[nodiscard]] ParticleBasinSample measureParticleBasin_(
-        const std::span<const GpuParticle> rows, const ESourceMaterial material) {
-        ParticleBasinSample sample{};
-        sample.m_detached.resize(rows.size(), 0u);
+    [[nodiscard]] bool labBasinMasksMatchRectOperations(const std::span<const u32> masks) {
+        std::vector<u8> authored(static_cast<std::size_t>(kBasinShellWidth + 1u) * (kBasinShellHeight + 1u), 0u);
+        const auto at = [](const u32 x, const u32 y) {
+            return static_cast<std::size_t>(y) * (kBasinShellWidth + 1u) + x;
+        };
 
-        ParticleVoidMetrics &metrics = sample.m_metrics;
+        for (u32 y = 0u; y < kBasinShellHeight; ++y) {
+            for (u32 x = 0u; x < kBasinShellWidth; ++x) {
+                authored[at(x, y)] = 1u;
+            }
+        }
+
+        for (u32 y = 2u; y < kBasinShellHeight - 2u; ++y) {
+            for (u32 x = 2u; x < kBasinShellWidth - 2u; ++x) {
+                authored[at(x, y)] = 0u;
+            }
+        }
+
+        for (u32 y = kBasinShellHeight - 2u; y < kBasinShellHeight; ++y) {
+            for (u32 x = 2u; x < kBasinShellWidth - 2u; ++x) {
+                authored[at(x, y)] = 0u;
+            }
+        }
+
+        if (masks.size() != static_cast<std::size_t>(kBasinShellWidth) * kBasinShellHeight) {
+            return false;
+        }
+
+        for (u32 y = 0u; y < kBasinShellHeight; ++y) {
+            for (u32 x = 0u; x < kBasinShellWidth; ++x) {
+                const u32 expected = (authored[at(x, y)] != 0u ? 1u : 0u) |
+                                     (authored[at(x + 1u, y)] != 0u ? 2u : 0u) |
+                                     (authored[at(x + 1u, y + 1u)] != 0u ? 4u : 0u) |
+                                     (authored[at(x, y + 1u)] != 0u ? 8u : 0u);
+                if (masks[y * kBasinShellWidth + x] != expected) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    [[nodiscard]] u64 particleBasinHash(
+        const std::span<const GpuParticle> rows, const ESourceMaterial material) noexcept {
         constexpr u64 kFnvOffset = 14695981039346656037ull;
         constexpr u64 kFnvPrime = 1099511628211ull;
         u64 hash = kFnvOffset;
         hash ^= static_cast<u64>(material);
         hash *= kFnvPrime;
 
-        double total_mass = 0.0;
-        double weighted_x = 0.0;
-        double mean_j = 0.0;
-        double max_j = -std::numeric_limits<double>::infinity();
-        double kinetic_energy = 0.0;
-        float pitch = kBasinPitch;
         for (const GpuParticle &row: rows) {
-            const double j = static_cast<double>(row.m_deformation_gradient.m_c0x) *
-                                 static_cast<double>(row.m_deformation_gradient.m_c1y) -
-                             static_cast<double>(row.m_deformation_gradient.m_c1x) *
-                                 static_cast<double>(row.m_deformation_gradient.m_c0y);
-            mean_j += j;
-            max_j = std::max(max_j, j);
-            total_mass += static_cast<double>(row.m_mass);
-            weighted_x += static_cast<double>(row.m_mass) * static_cast<double>(row.m_position_x);
-
-            const double velocity_x = static_cast<double>(row.m_displacement_x) / kParticleSubstepSeconds;
-            const double velocity_y = static_cast<double>(row.m_displacement_y) / kParticleSubstepSeconds;
-            kinetic_energy += 0.5 *
-                              static_cast<double>(row.m_mass) *
-                              (velocity_x * velocity_x + velocity_y * velocity_y);
-            pitch = std::sqrt(std::max(row.m_volume, 0.0f));
-
-            const auto words = std::bit_cast<std::array<u32, 24u>>(row);
-            for (const u32 word: words) {
+            for (const u32 word: std::bit_cast<std::array<u32, 24u>>(row)) {
                 hash ^= static_cast<u64>(word);
                 hash *= kFnvPrime;
             }
         }
 
-        if (not rows.empty()) {
-            metrics.m_mean_j = static_cast<float>(mean_j / static_cast<double>(rows.size()));
-            metrics.m_max_j = static_cast<float>(max_j);
-            metrics.m_com_x = total_mass > 0.0 ? weighted_x / total_mass : 0.0;
-        }
-        metrics.m_kinetic_energy = kinetic_energy;
-        metrics.m_hash = hash;
+        return hash;
+    }
 
+    [[nodiscard]] ParticleBasinSample measureParticleBasin_(
+        const std::span<const GpuParticle> rows, const ESourceMaterial material, const bool capture_full_metrics) {
+        ParticleBasinSample sample{};
+        sample.m_detached.resize(rows.size(), 0u);
+
+        ParticleVoidMetrics &metrics = sample.m_metrics;
+        const bool liquid = material == ESourceMaterial::liquid;
+        const float pitch = rows.empty() ? kBasinPitch : std::sqrt(std::max(rows.front().m_volume, 0.0f));
         const float neighbour_radius = kNeighbourRadiusScale * pitch;
         const float neighbour_radius_squared = neighbour_radius * neighbour_radius;
+
+        if (capture_full_metrics) {
+            double total_mass = 0.0;
+            double weighted_x = 0.0;
+            double total_j = 0.0;
+            double max_j = -std::numeric_limits<double>::infinity();
+            double total_liquid_density = 0.0;
+            double max_liquid_density = -std::numeric_limits<double>::infinity();
+            double total_kinetic_energy = 0.0;
+            double current_volume = 0.0;
+
+            for (const GpuParticle &row: rows) {
+                const double j = static_cast<double>(row.m_deformation_gradient.m_c0x) *
+                                     static_cast<double>(row.m_deformation_gradient.m_c1y) -
+                                 static_cast<double>(row.m_deformation_gradient.m_c1x) *
+                                     static_cast<double>(row.m_deformation_gradient.m_c0y);
+                total_j += j;
+                max_j = std::max(max_j, j);
+                total_liquid_density += static_cast<double>(row.m_liquid_density);
+                max_liquid_density = std::max(max_liquid_density, static_cast<double>(row.m_liquid_density));
+                total_mass += static_cast<double>(row.m_mass);
+                weighted_x += static_cast<double>(row.m_mass) * static_cast<double>(row.m_position_x);
+                metrics.m_inventory_volume += static_cast<double>(row.m_volume);
+                metrics.m_inventory_mass += static_cast<double>(row.m_mass);
+                // MatterRuntime's density convention is rho = rho0 / liquidDensity,
+                // so fixed mass gives current volume = inventory volume * liquidDensity.
+                current_volume += liquid ? static_cast<double>(row.m_volume) * static_cast<double>(row.m_liquid_density)
+                                         : static_cast<double>(row.m_volume) * j;
+
+                const double velocity_x = static_cast<double>(row.m_displacement_x) / kParticleSubstepSeconds;
+                const double velocity_y = static_cast<double>(row.m_displacement_y) / kParticleSubstepSeconds;
+                total_kinetic_energy += 0.5 *
+                                        static_cast<double>(row.m_mass) *
+                                        (velocity_x * velocity_x + velocity_y * velocity_y);
+            }
+
+            if (not rows.empty()) {
+                if (liquid) {
+                    metrics.m_mean_liquid_density = static_cast<float>(
+                        total_liquid_density / static_cast<double>(rows.size()));
+                    metrics.m_max_liquid_density = static_cast<float>(max_liquid_density);
+                } else {
+                    metrics.m_mean_j = static_cast<float>(total_j / static_cast<double>(rows.size()));
+                    metrics.m_max_j = static_cast<float>(max_j);
+                }
+                metrics.m_com_x = total_mass > 0.0 ? weighted_x / total_mass : 0.0;
+            }
+            metrics.m_current_volume = current_volume;
+            metrics.m_kinetic_energy_proxy = total_kinetic_energy;
+            metrics.m_hash = particleBasinHash(rows, material);
+        }
+
         std::unordered_map<u64, i32> bucket_heads;
         bucket_heads.reserve(rows.size() * 2u);
         std::vector<i32> next(rows.size(), -1);
@@ -4245,15 +4419,16 @@ namespace pP::tests::detail::MatterGpu {
             }
         }
 
-        std::unordered_map<u32, u32> component_counts;
-        component_counts.reserve(rows.size());
-        u32 largest_root = 0u;
-        u32 largest_component = 0u;
+        std::vector<u32> component_counts(rows.size(), 0u);
         for (u32 index = 0u; index < rows.size(); ++index) {
             ++component_counts[find_root(index)];
         }
-        for (const auto &[root, count]: component_counts) {
-            if (count > largest_component) {
+
+        u32 largest_root = std::numeric_limits<u32>::max();
+        u32 largest_component = 0u;
+        for (u32 root = 0u; root < component_counts.size(); ++root) {
+            const u32 count = component_counts[root];
+            if (count > largest_component or (count != 0u and count == largest_component and root < largest_root)) {
                 largest_root = root;
                 largest_component = count;
             }
@@ -4280,7 +4455,9 @@ namespace pP::tests::detail::MatterGpu {
             if (has_neighbour[index] == 0u) {
                 ++metrics.m_isolated;
             }
-            if (find_root(index) == largest_root or not std::isfinite(global_surface)) {
+            if (largest_root == std::numeric_limits<u32>::max() or
+                find_root(index) == largest_root or
+                not std::isfinite(global_surface)) {
                 continue;
             }
 
@@ -4303,6 +4480,10 @@ namespace pP::tests::detail::MatterGpu {
             }
         }
 
+        if (not capture_full_metrics) {
+            return sample;
+        }
+
         constexpr float kBasinInteriorLeft = 2.0f;
         constexpr float kBasinInteriorBottom = 3.0f;
         constexpr float kBasinInteriorRight = static_cast<float>(kBasinShellWidth - 2u);
@@ -4310,6 +4491,7 @@ namespace pP::tests::detail::MatterGpu {
         const u32 probe_width = static_cast<u32>((kBasinInteriorRight - kBasinInteriorLeft) / pitch);
         const u32 probe_height = static_cast<u32>((kBasinInteriorTop - kBasinInteriorBottom) / pitch);
         const std::size_t probe_count = static_cast<std::size_t>(probe_width) * probe_height;
+        const double probe_area_cells2 = static_cast<double>(pitch) * static_cast<double>(pitch);
         std::vector<u8> occupied(probe_count, 0u);
         const float probe_radius_squared = kVoidProbeRadius * kVoidProbeRadius;
         for (const GpuParticle &row: rows) {
@@ -4336,6 +4518,7 @@ namespace pP::tests::detail::MatterGpu {
         }
 
         std::vector<u8> visited(probe_count, 0u);
+        std::vector<u8> enclosed_void(probe_count, 0u);
         std::vector<u32> pending;
         pending.reserve(probe_count);
         for (u32 start = 0u; start < probe_count; ++start) {
@@ -4347,13 +4530,13 @@ namespace pP::tests::detail::MatterGpu {
             pending.push_back(start);
             visited[start] = 1u;
             bool touches_open_top = false;
-            u64 component_cells = 0u;
+            u64 component_samples = 0u;
             for (std::size_t cursor = 0u; cursor < pending.size(); ++cursor) {
                 const u32 cell = pending[cursor];
                 const u32 x = cell % probe_width;
                 const u32 y = cell / probe_width;
                 touches_open_top = touches_open_top or y == probe_height - 1u;
-                ++component_cells;
+                ++component_samples;
 
                 const auto visit = [&](const i32 next_x, const i32 next_y) {
                     if (next_x < 0 or
@@ -4376,25 +4559,28 @@ namespace pP::tests::detail::MatterGpu {
 
             if (not touches_open_top) {
                 ++metrics.m_void_components;
-                metrics.m_void_cells += component_cells;
-                metrics.m_largest_void_cells = std::max(metrics.m_largest_void_cells, component_cells);
+                const double component_area = static_cast<double>(component_samples) * probe_area_cells2;
+                metrics.m_void_area_cells2 += component_area;
+                metrics.m_largest_void_area_cells2 = std::max(metrics.m_largest_void_area_cells2, component_area);
+                for (const u32 cell: pending) {
+                    enclosed_void[cell] = 1u;
+                }
             }
         }
 
         for (u32 x = 0u; x < probe_width; ++x) {
             u32 y = 0u;
             while (y < probe_height) {
-                if (occupied[static_cast<std::size_t>(y) * probe_width + x] != 0u) {
+                if (enclosed_void[static_cast<std::size_t>(y) * probe_width + x] == 0u) {
                     ++y;
                     continue;
                 }
                 const u32 gap_start = y;
-                while (y < probe_height and occupied[static_cast<std::size_t>(y) * probe_width + x] == 0u) {
+                while (y < probe_height and enclosed_void[static_cast<std::size_t>(y) * probe_width + x] != 0u) {
                     ++y;
                 }
-                if (gap_start > 0u and y < probe_height) {
-                    metrics.m_max_gap_cells = std::max(metrics.m_max_gap_cells, static_cast<u64>(y - gap_start));
-                }
+                metrics.m_max_gap_cells = std::max(
+                    metrics.m_max_gap_cells, static_cast<double>(y - gap_start) * static_cast<double>(pitch));
             }
         }
 
@@ -4403,10 +4589,253 @@ namespace pP::tests::detail::MatterGpu {
 
     [[nodiscard]] ParticleVoidMetrics measureParticleBasin(
         const std::span<const GpuParticle> rows, const ESourceMaterial material) {
-        return measureParticleBasin_(rows, material).m_metrics;
+        return measureParticleBasin_(rows, material, true).m_metrics;
     }
 
-    [[nodiscard]] ParticleVoidMetrics runParticleBasinDiagnostic(const ESourceMaterial material) {
+    [[nodiscard]] std::string writeParticleBasinSnapshot(
+        const std::filesystem::path &directory, const ParticleBasinScenario &scenario, const u32 tick,
+        const std::span<const GpuParticle> rows) {
+        std::error_code directory_error;
+        std::filesystem::create_directories(directory, directory_error);
+        PPR_TEST_ASSERT(not directory_error);
+
+        const std::filesystem::path path = directory /
+                                           std::format("{}_tick_{:04}.pprbasin", scenario.m_file_stem, tick);
+        ParticleBasinSnapshotHeader header{};
+        header.m_magic = {'P', 'P', 'R', 'B', 'A', 'S', 'I', 'N'};
+        header.m_version = 1u;
+        header.m_tick = tick;
+        header.m_source_family = static_cast<u32>(scenario.m_family);
+        header.m_width_cells = scenario.m_width_cells;
+        header.m_height_cells = kBasinHeightCells;
+        header.m_subdivision = kBasinSubdivision;
+        header.m_particle_count = static_cast<u32>(rows.size());
+        header.m_particle_row_size = static_cast<u32>(sizeof(GpuParticle));
+        header.m_law_probe = scenario.m_law_probe ? 1u : 0u;
+        header.m_terrain_origin_x = 0.0f;
+        header.m_terrain_origin_y = kBasinTerrainOriginY;
+
+        std::ofstream output{path, std::ios::binary | std::ios::trunc};
+        PPR_TEST_ASSERT(output.is_open());
+        output.write(
+            reinterpret_cast<const char *>(std::addressof(header)), static_cast<std::streamsize>(sizeof(header)));
+        output.write(reinterpret_cast<const char *>(rows.data()), static_cast<std::streamsize>(rows.size_bytes()));
+        output.flush();
+        PPR_TEST_ASSERT(output.good());
+
+        return path.generic_string();
+    }
+
+    void accumulateParticleBasinTrackerMean(ParticleBasinTimeAverage &mean, const ParticleVoidMetrics &metrics) {
+        mean.m_transient_detached += static_cast<double>(metrics.m_transient_detached);
+        mean.m_persistent_detached += static_cast<double>(metrics.m_persistent_detached);
+        mean.m_isolated += static_cast<double>(metrics.m_isolated);
+    }
+
+    void finishParticleBasinTrackerMean(ParticleBasinTimeAverage &mean, const u32 sample_count) {
+        const double reciprocal_count = 1.0 / static_cast<double>(sample_count);
+        mean.m_transient_detached *= reciprocal_count;
+        mean.m_persistent_detached *= reciprocal_count;
+        mean.m_isolated *= reciprocal_count;
+    }
+
+    void accumulateParticleBasinSnapshotTimeAverage(
+        ParticleBasinTimeAverage &mean, const ParticleVoidMetrics &metrics, const double weight) {
+        mean.m_transient_detached += static_cast<double>(metrics.m_transient_detached) * weight;
+        mean.m_persistent_detached += static_cast<double>(metrics.m_persistent_detached) * weight;
+        mean.m_isolated += static_cast<double>(metrics.m_isolated) * weight;
+        mean.m_void_area_cells2 += metrics.m_void_area_cells2 * weight;
+        mean.m_void_components += static_cast<double>(metrics.m_void_components) * weight;
+        mean.m_largest_void_area_cells2 += metrics.m_largest_void_area_cells2 * weight;
+        mean.m_max_gap_cells += metrics.m_max_gap_cells * weight;
+        mean.m_mean_j += static_cast<double>(metrics.m_mean_j) * weight;
+        mean.m_max_j += static_cast<double>(metrics.m_max_j) * weight;
+        mean.m_mean_liquid_density += static_cast<double>(metrics.m_mean_liquid_density) * weight;
+        mean.m_max_liquid_density += static_cast<double>(metrics.m_max_liquid_density) * weight;
+        mean.m_inventory_mass += metrics.m_inventory_mass * weight;
+        mean.m_inventory_volume += metrics.m_inventory_volume * weight;
+        mean.m_current_volume += metrics.m_current_volume * weight;
+        mean.m_com_x += metrics.m_com_x * weight;
+        mean.m_kinetic_energy_proxy += metrics.m_kinetic_energy_proxy * weight;
+    }
+
+    void finishParticleBasinSnapshotTimeAverage(ParticleBasinRun &run) {
+        double integrated_ticks = 0.0;
+        for (std::size_t index = 0u; index < kDiagnosticSnapshotTicks.size(); ++index) {
+            const double before = index == 0u
+                                      ? 0.0
+                                      : static_cast<double>(
+                                            kDiagnosticSnapshotTicks[index] - kDiagnosticSnapshotTicks[index - 1u]);
+            const double after = index + 1u == kDiagnosticSnapshotTicks.size()
+                                     ? 0.0
+                                     : static_cast<double>(
+                                           kDiagnosticSnapshotTicks[index + 1u] - kDiagnosticSnapshotTicks[index]);
+            const double weight = 0.5 * (before + after);
+            accumulateParticleBasinSnapshotTimeAverage(
+                run.m_scheduled_snapshot_time_average, run.m_scheduled_metrics[index], weight);
+            integrated_ticks += weight;
+        }
+
+        PPR_TEST_ASSERT(integrated_ticks == static_cast<double>(kDiagnosticTicks));
+        const double reciprocal_duration = 1.0 / integrated_ticks;
+        ParticleBasinTimeAverage &mean = run.m_scheduled_snapshot_time_average;
+        mean.m_transient_detached *= reciprocal_duration;
+        mean.m_persistent_detached *= reciprocal_duration;
+        mean.m_isolated *= reciprocal_duration;
+        mean.m_void_area_cells2 *= reciprocal_duration;
+        mean.m_void_components *= reciprocal_duration;
+        mean.m_largest_void_area_cells2 *= reciprocal_duration;
+        mean.m_max_gap_cells *= reciprocal_duration;
+        mean.m_mean_j *= reciprocal_duration;
+        mean.m_max_j *= reciprocal_duration;
+        mean.m_mean_liquid_density *= reciprocal_duration;
+        mean.m_max_liquid_density *= reciprocal_duration;
+        mean.m_inventory_mass *= reciprocal_duration;
+        mean.m_inventory_volume *= reciprocal_duration;
+        mean.m_current_volume *= reciprocal_duration;
+        mean.m_com_x *= reciprocal_duration;
+        mean.m_kinetic_energy_proxy *= reciprocal_duration;
+    }
+
+    void updateParticleBasinTrackerWindowMaximum(ParticleVoidMetrics &maximum, const ParticleVoidMetrics &metrics) {
+        maximum.m_transient_detached = std::max(maximum.m_transient_detached, metrics.m_transient_detached);
+        maximum.m_persistent_detached = std::max(maximum.m_persistent_detached, metrics.m_persistent_detached);
+        maximum.m_isolated = std::max(maximum.m_isolated, metrics.m_isolated);
+    }
+
+    void updateParticleBasinWindowMaximum(ParticleVoidMetrics &maximum, const ParticleVoidMetrics &metrics) {
+        maximum.m_transient_detached = std::max(maximum.m_transient_detached, metrics.m_transient_detached);
+        maximum.m_persistent_detached = std::max(maximum.m_persistent_detached, metrics.m_persistent_detached);
+        maximum.m_isolated = std::max(maximum.m_isolated, metrics.m_isolated);
+        maximum.m_void_area_cells2 = std::max(maximum.m_void_area_cells2, metrics.m_void_area_cells2);
+        maximum.m_void_components = std::max(maximum.m_void_components, metrics.m_void_components);
+        maximum.m_largest_void_area_cells2 = std::max(
+            maximum.m_largest_void_area_cells2, metrics.m_largest_void_area_cells2);
+        maximum.m_max_gap_cells = std::max(maximum.m_max_gap_cells, metrics.m_max_gap_cells);
+        maximum.m_mean_j = std::max(maximum.m_mean_j, metrics.m_mean_j);
+        maximum.m_max_j = std::max(maximum.m_max_j, metrics.m_max_j);
+        maximum.m_mean_liquid_density = std::max(maximum.m_mean_liquid_density, metrics.m_mean_liquid_density);
+        maximum.m_max_liquid_density = std::max(maximum.m_max_liquid_density, metrics.m_max_liquid_density);
+        maximum.m_inventory_mass = std::max(maximum.m_inventory_mass, metrics.m_inventory_mass);
+        maximum.m_inventory_volume = std::max(maximum.m_inventory_volume, metrics.m_inventory_volume);
+        maximum.m_current_volume = std::max(maximum.m_current_volume, metrics.m_current_volume);
+        maximum.m_kinetic_energy_proxy = std::max(maximum.m_kinetic_energy_proxy, metrics.m_kinetic_energy_proxy);
+    }
+
+    void printParticleBasinSnapshot(
+        const ParticleBasinScenario &scenario, const u32 tick, const ParticleVoidMetrics &metrics,
+        const std::string_view snapshot_path) {
+        const std::string_view scenario_class = scenario.m_law_probe ? "law_probe" : "lab_basin";
+        const u32 particle_count = scenario.m_width_cells * kBasinHeightCells * kBasinSubdivision * kBasinSubdivision;
+        if (scenario.m_family == ESourceMaterial::liquid) {
+            std::println(
+                "[particle-basin-snapshot] scenario={} class={} material_key={} source_family={} width_cells={} "
+                "height_cells={} particles={} tick={} persistence_rule=30_consecutive_plus_120_no_rejoin "
+                "state_metric=m_liquid_density_relative_volume_factor "
+                "mean_m_liquid_density_relative_volume_factor={} max_m_liquid_density_relative_volume_factor={} "
+                "detF=not_applicable inventory_mass={} inventory_volume={} "
+                "current_volume_estimator=inventory_volume*m_liquid_density_relative_volume_factor "
+                "current_volume_solver_units={} void_area_cells2={} void_components={} "
+                "largest_void_area_cells2={} max_gap_cells={} com_x_cells={} "
+                "kinetic_energy_solver_unit_translational_proxy={} row_hash={:016x} snapshot_file={}",
+                scenario.m_label, scenario_class, scenario.m_calibration_key, static_cast<u32>(scenario.m_family),
+                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_mean_liquid_density,
+                metrics.m_max_liquid_density, metrics.m_inventory_mass, metrics.m_inventory_volume,
+                metrics.m_current_volume, metrics.m_void_area_cells2, metrics.m_void_components,
+                metrics.m_largest_void_area_cells2, metrics.m_max_gap_cells, metrics.m_com_x,
+                metrics.m_kinetic_energy_proxy, metrics.m_hash, snapshot_path);
+        } else {
+            std::println(
+                "[particle-basin-snapshot] scenario={} class={} material_key={} source_family={} width_cells={} "
+                "height_cells={} particles={} tick={} persistence_rule=30_consecutive_plus_120_no_rejoin "
+                "state_metric=detF mean_detF={} max_detF={} liquid_density=not_applicable "
+                "inventory_mass={} inventory_volume={} current_volume_estimator=inventory_volume*detF "
+                "current_volume_solver_units={} void_area_cells2={} void_components={} "
+                "largest_void_area_cells2={} max_gap_cells={} com_x_cells={} "
+                "kinetic_energy_solver_unit_translational_proxy={} row_hash={:016x} snapshot_file={}",
+                scenario.m_label, scenario_class, scenario.m_calibration_key, static_cast<u32>(scenario.m_family),
+                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_mean_j, metrics.m_max_j,
+                metrics.m_inventory_mass, metrics.m_inventory_volume, metrics.m_current_volume,
+                metrics.m_void_area_cells2, metrics.m_void_components, metrics.m_largest_void_area_cells2,
+                metrics.m_max_gap_cells, metrics.m_com_x, metrics.m_kinetic_energy_proxy, metrics.m_hash,
+                snapshot_path);
+        }
+    }
+
+    void printParticleBasinSummary(const ParticleBasinScenario &scenario, const ParticleBasinRun &run) {
+        const std::string_view scenario_class = scenario.m_law_probe ? "law_probe" : "lab_basin";
+        std::println(
+            "[particle-basin-summary] scenario={} class={} per_tick_tracker_samples=661 "
+            "per_tick_tracker_full_row_readbacks={} per_tick_tracker_full_row_readback_bytes={} "
+            "full_metric_snapshot_ticks=0,60,120,180,300,480,600,660 full_metric_snapshot_count={} "
+            "retained_snapshot_count={} retained_snapshot_bytes={} tie_break=min_component_root_index "
+            "persistence_rule=30_consecutive_detached_ticks+120_additional_no_rejoin_ticks "
+            "per_tick_arithmetic_mean_transient_detached={} per_tick_window_max_transient_detached={} "
+            "per_tick_arithmetic_mean_persistent_detached={} per_tick_window_max_persistent_detached={} "
+            "per_tick_arithmetic_mean_isolated={} per_tick_window_max_isolated={} "
+            "scheduled_snapshot_trapezoidal_time_average_void_area_cells2={} "
+            "scheduled_snapshot_window_max_void_area_cells2={} "
+            "scheduled_snapshot_trapezoidal_time_average_void_components={} "
+            "scheduled_snapshot_window_max_void_components={} "
+            "scheduled_snapshot_trapezoidal_time_average_largest_void_area_cells2={} "
+            "scheduled_snapshot_window_max_largest_void_area_cells2={} "
+            "scheduled_snapshot_trapezoidal_time_average_max_gap_cells={} "
+            "scheduled_snapshot_window_max_gap_cells={} "
+            "scheduled_snapshot_trapezoidal_time_average_inventory_mass={} "
+            "scheduled_snapshot_trapezoidal_time_average_inventory_volume={} "
+            "scheduled_snapshot_trapezoidal_time_average_current_volume_solver_units={} "
+            "scheduled_snapshot_window_max_current_volume_solver_units={} "
+            "scheduled_snapshot_trapezoidal_time_average_com_x_cells={} "
+            "scheduled_snapshot_trapezoidal_time_average_kinetic_energy_solver_unit_translational_proxy={} "
+            "scheduled_snapshot_window_max_kinetic_energy_solver_unit_translational_proxy={} final_tick=660 "
+            "final_inventory_mass={} final_inventory_volume={} final_current_volume_solver_units={} "
+            "final_com_x_cells={} final_kinetic_energy_solver_unit_translational_proxy={} final_row_hash={:016x}",
+            scenario.m_label, scenario_class, run.m_full_row_readbacks, run.m_full_row_readback_bytes,
+            run.m_scheduled_metric_count, run.m_retained_snapshot_count, run.m_retained_snapshot_bytes,
+            run.m_per_tick_mean.m_transient_detached, run.m_per_tick_window_max.m_transient_detached,
+            run.m_per_tick_mean.m_persistent_detached, run.m_per_tick_window_max.m_persistent_detached,
+            run.m_per_tick_mean.m_isolated, run.m_per_tick_window_max.m_isolated,
+            run.m_scheduled_snapshot_time_average.m_void_area_cells2,
+            run.m_scheduled_snapshot_window_max.m_void_area_cells2,
+            run.m_scheduled_snapshot_time_average.m_void_components,
+            run.m_scheduled_snapshot_window_max.m_void_components,
+            run.m_scheduled_snapshot_time_average.m_largest_void_area_cells2,
+            run.m_scheduled_snapshot_window_max.m_largest_void_area_cells2,
+            run.m_scheduled_snapshot_time_average.m_max_gap_cells, run.m_scheduled_snapshot_window_max.m_max_gap_cells,
+            run.m_scheduled_snapshot_time_average.m_inventory_mass,
+            run.m_scheduled_snapshot_time_average.m_inventory_volume,
+            run.m_scheduled_snapshot_time_average.m_current_volume,
+            run.m_scheduled_snapshot_window_max.m_current_volume, run.m_scheduled_snapshot_time_average.m_com_x,
+            run.m_scheduled_snapshot_time_average.m_kinetic_energy_proxy,
+            run.m_scheduled_snapshot_window_max.m_kinetic_energy_proxy, run.m_final.m_inventory_mass,
+            run.m_final.m_inventory_volume, run.m_final.m_current_volume, run.m_final.m_com_x,
+            run.m_final.m_kinetic_energy_proxy, run.m_final.m_hash);
+
+        if (scenario.m_family == ESourceMaterial::liquid) {
+            std::println(
+                "[particle-basin-state-summary] scenario={} "
+                "scheduled_snapshot_trapezoidal_time_average_m_liquid_density_relative_volume_factor={} "
+                "scheduled_snapshot_window_max_mean_m_liquid_density_relative_volume_factor={} "
+                "scheduled_snapshot_window_max_m_liquid_density_relative_volume_factor={} "
+                "final_tick_m_liquid_density_relative_volume_factor_mean={} "
+                "final_tick_m_liquid_density_relative_volume_factor_max={}",
+                scenario.m_label, run.m_scheduled_snapshot_time_average.m_mean_liquid_density,
+                run.m_scheduled_snapshot_window_max.m_mean_liquid_density,
+                run.m_scheduled_snapshot_window_max.m_max_liquid_density, run.m_final.m_mean_liquid_density,
+                run.m_final.m_max_liquid_density);
+        } else {
+            std::println(
+                "[particle-basin-state-summary] scenario={} scheduled_snapshot_trapezoidal_time_average_detF={} "
+                "scheduled_snapshot_window_max_mean_detF={} scheduled_snapshot_window_max_detF={} final_tick_mean_detF={} "
+                "final_tick_max_detF={}",
+                scenario.m_label, run.m_scheduled_snapshot_time_average.m_mean_j,
+                run.m_scheduled_snapshot_window_max.m_mean_j, run.m_scheduled_snapshot_window_max.m_max_j,
+                run.m_final.m_mean_j, run.m_final.m_max_j);
+        }
+    }
+
+    [[nodiscard]] ParticleBasinRun runParticleBasinDiagnostic(
+        const ParticleBasinScenario &scenario, const bool track_every_tick, const bool emit_snapshots) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -4415,11 +4844,26 @@ namespace pP::tests::detail::MatterGpu {
             true, kBasinShellWidth, kBasinSolverGridHeight, false, nullptr,
             9.81f / (static_cast<float>(kBasinSolverGridHeight) / 3.0f));
 
-        const GpuMaterialProperties material_properties = particleBasinProperties(material);
+        const GpuMaterialProperties material_properties = particleBasinProperties(scenario, fixture.m_solver.profile());
         const std::array<GpuMaterialProperties, 1u> material_rows{material_properties};
-        const Array<GpuParticle> initial = seedParticleBasin(material_properties);
-        std::vector<u32> terrain_masks = makeLabBasinTerrainMasks();
-        std::vector<u32> particle_property_rows(initial.size(), 0u);
+        const Array<GpuParticle> initial = seedParticleBasin(scenario, material_properties);
+
+        if (emit_snapshots) {
+            std::println(
+                "[particle-basin-calibration] scenario={} class={} material_key={} source_family={} "
+                "reference_density_kg_m3={} solver_reference_density={} liquid_viscosity={} liquid_relaxation={} "
+                "friction_angle={} sand_yield_ratio={} cohesion={} cap={} cohesion_hardening={} solid_fraction0={} "
+                "mass_per_particle_solver_units={}",
+                scenario.m_label, scenario.m_law_probe ? "law_probe" : "lab_basin", scenario.m_calibration_key,
+                static_cast<u32>(scenario.m_family), scenario.m_density_kg_m3, material_properties.m_reference_density,
+                material_properties.m_liquid_viscosity, material_properties.m_liquid_relaxation,
+                material_properties.m_friction_angle, material_properties.m_sand_yield_ratio,
+                material_properties.m_cohesion, material_properties.m_cap, material_properties.m_cohesion_hardening,
+                material_properties.m_solid_fraction0, initial.front().m_mass);
+        }
+
+        const std::vector<u32> terrain_masks = makeLabBasinTerrainMasks();
+        const std::vector<u32> particle_property_rows(initial.size(), 0u);
         const TerrainView terrain{terrain_masks, kBasinShellWidth, kBasinShellHeight, 0.0f, kBasinTerrainOriginY};
         const GpuMaterialTableView properties{material_rows, particle_property_rows};
         const u64 initial_epoch = fixture.m_solver.accounting().m_epoch;
@@ -4438,74 +4882,87 @@ namespace pP::tests::detail::MatterGpu {
         const std::array<double, 2u> initial_inventory = inventory(initial);
         std::vector<u32> detached_ticks(initial.size(), 0u);
         std::vector<u32> qualified_ticks(initial.size(), std::numeric_limits<u32>::max());
-        ParticleVoidMetrics window_metrics{};
-        double mean_j_total = 0.0;
-        u32 sampled_states = 0u;
+        ParticleBasinRun run{};
         std::size_t next_scheduled_snapshot = 0u;
+        const std::filesystem::path snapshot_directory{"particle_basin_snapshots"};
 
         for (u32 tick = 0u; tick <= kDiagnosticTicks; ++tick) {
-            const Array<GpuParticle> rows = tick == 0u ? initial : fixture.publishCompletedTick();
-            PPR_TEST_ASSERT(rows.size() == initial.size());
+            const bool scheduled_snapshot = next_scheduled_snapshot < kDiagnosticSnapshotTicks.size() and
+                                            tick == kDiagnosticSnapshotTicks[next_scheduled_snapshot];
+            const bool inspect_rows = track_every_tick or scheduled_snapshot;
+            Array<GpuParticle> captured;
+            std::span<const GpuParticle> rows;
+            if (tick == 0u) {
+                rows = initial;
+            } else if (inspect_rows) {
+                captured = fixture.publishCompletedTick();
+                rows = captured;
+                ++run.m_full_row_readbacks;
+                run.m_full_row_readback_bytes += rows.size_bytes();
+            } else {
+                fixture.m_solver.publishTick();
+            }
 
-            const std::array<double, 2u> current_inventory = inventory(rows);
-            PPR_TEST_ASSERT(
-                std::abs(current_inventory[0u] - initial_inventory[0u]) <=
-                std::max(1.0, initial_inventory[0u]) * 1.0e-5);
-            PPR_TEST_ASSERT(
-                std::abs(current_inventory[1u] - initial_inventory[1u]) <=
-                std::max(1.0, initial_inventory[1u]) * 1.0e-5);
+            if (inspect_rows) {
+                PPR_TEST_ASSERT(rows.size() == initial.size());
+                const std::array<double, 2u> current_inventory = inventory(rows);
+                PPR_TEST_ASSERT(
+                    std::abs(current_inventory[0u] - initial_inventory[0u]) <=
+                    std::max(1.0, initial_inventory[0u]) * 1.0e-5);
+                PPR_TEST_ASSERT(
+                    std::abs(current_inventory[1u] - initial_inventory[1u]) <=
+                    std::max(1.0, initial_inventory[1u]) * 1.0e-5);
 
-            ParticleBasinSample sample = measureParticleBasin_(rows, material);
-            u64 persistent_detached = 0u;
-            for (u32 index = 0u; index < rows.size(); ++index) {
-                if (sample.m_detached[index] != 0u) {
-                    ++detached_ticks[index];
-                    if (detached_ticks[index] == 30u) {
-                        qualified_ticks[index] = tick;
+                ParticleBasinSample sample = measureParticleBasin_(rows, scenario.m_family, scheduled_snapshot);
+                if (track_every_tick) {
+                    u64 persistent_detached = 0u;
+                    for (u32 index = 0u; index < rows.size(); ++index) {
+                        if (sample.m_detached[index] != 0u) {
+                            ++detached_ticks[index];
+                            if (detached_ticks[index] == 30u) {
+                                qualified_ticks[index] = tick;
+                            }
+                            if (qualified_ticks[index] != std::numeric_limits<u32>::max() and
+                                tick - qualified_ticks[index] >= 120u) {
+                                ++persistent_detached;
+                            }
+                        } else {
+                            detached_ticks[index] = 0u;
+                            qualified_ticks[index] = std::numeric_limits<u32>::max();
+                        }
+
+                        const GpuParticle &row = rows[index];
+                        const float j = row.m_deformation_gradient.m_c0x * row.m_deformation_gradient.m_c1y -
+                                        row.m_deformation_gradient.m_c1x * row.m_deformation_gradient.m_c0y;
+                        PPR_TEST_ASSERT(
+                            std::isfinite(row.m_position_x) and
+                            std::isfinite(row.m_position_y) and
+                            std::isfinite(row.m_mass) and
+                            std::isfinite(row.m_volume) and
+                            std::isfinite(row.m_liquid_density) and
+                            std::isfinite(j));
                     }
-                    if (qualified_ticks[index] != std::numeric_limits<u32>::max() and
-                        tick - qualified_ticks[index] >= 120u) {
-                        ++persistent_detached;
-                    }
-                } else {
-                    detached_ticks[index] = 0u;
-                    qualified_ticks[index] = std::numeric_limits<u32>::max();
+                    sample.m_metrics.m_persistent_detached = persistent_detached;
+                    accumulateParticleBasinTrackerMean(run.m_per_tick_mean, sample.m_metrics);
+                    updateParticleBasinTrackerWindowMaximum(run.m_per_tick_window_max, sample.m_metrics);
                 }
 
-                const GpuParticle &row = rows[index];
-                const float j = row.m_deformation_gradient.m_c0x * row.m_deformation_gradient.m_c1y -
-                                row.m_deformation_gradient.m_c1x * row.m_deformation_gradient.m_c0y;
-                PPR_TEST_ASSERT(
-                    std::isfinite(row.m_position_x) and
-                    std::isfinite(row.m_position_y) and
-                    std::isfinite(row.m_mass) and
-                    std::isfinite(row.m_volume) and
-                    std::isfinite(j));
-            }
-            sample.m_metrics.m_persistent_detached = persistent_detached;
-
-            window_metrics.m_transient_detached = std::max(
-                window_metrics.m_transient_detached, sample.m_metrics.m_transient_detached);
-            window_metrics.m_persistent_detached = std::max(
-                window_metrics.m_persistent_detached, sample.m_metrics.m_persistent_detached);
-            window_metrics.m_isolated = std::max(window_metrics.m_isolated, sample.m_metrics.m_isolated);
-            window_metrics.m_void_cells = std::max(window_metrics.m_void_cells, sample.m_metrics.m_void_cells);
-            window_metrics.m_void_components = std::max(
-                window_metrics.m_void_components, sample.m_metrics.m_void_components);
-            window_metrics.m_largest_void_cells = std::max(
-                window_metrics.m_largest_void_cells, sample.m_metrics.m_largest_void_cells);
-            window_metrics.m_max_gap_cells = std::max(window_metrics.m_max_gap_cells, sample.m_metrics.m_max_gap_cells);
-            window_metrics.m_max_j = std::max(window_metrics.m_max_j, sample.m_metrics.m_max_j);
-            window_metrics.m_kinetic_energy = std::max(
-                window_metrics.m_kinetic_energy, sample.m_metrics.m_kinetic_energy);
-            mean_j_total += static_cast<double>(sample.m_metrics.m_mean_j);
-            ++sampled_states;
-            window_metrics.m_com_x = sample.m_metrics.m_com_x;
-            window_metrics.m_hash = sample.m_metrics.m_hash;
-
-            if (next_scheduled_snapshot < kDiagnosticSnapshotTicks.size() and
-                tick == kDiagnosticSnapshotTicks[next_scheduled_snapshot]) {
-                ++next_scheduled_snapshot;
+                if (scheduled_snapshot) {
+                    run.m_snapshot_hashes[next_scheduled_snapshot] = sample.m_metrics.m_hash;
+                    run.m_scheduled_metrics[next_scheduled_snapshot] = sample.m_metrics;
+                    ++run.m_scheduled_metric_count;
+                    updateParticleBasinWindowMaximum(run.m_scheduled_snapshot_window_max, sample.m_metrics);
+                    if (tick == kDiagnosticTicks) {
+                        run.m_final = sample.m_metrics;
+                    }
+                    if (emit_snapshots) {
+                        const std::string path = writeParticleBasinSnapshot(snapshot_directory, scenario, tick, rows);
+                        ++run.m_retained_snapshot_count;
+                        run.m_retained_snapshot_bytes += sizeof(ParticleBasinSnapshotHeader) + rows.size_bytes();
+                        printParticleBasinSnapshot(scenario, tick, sample.m_metrics, path);
+                    }
+                    ++next_scheduled_snapshot;
+                }
             }
 
             if (tick != kDiagnosticTicks) {
@@ -4518,39 +4975,100 @@ namespace pP::tests::detail::MatterGpu {
         }
 
         PPR_TEST_ASSERT(next_scheduled_snapshot == kDiagnosticSnapshotTicks.size());
-        window_metrics.m_mean_j = static_cast<float>(mean_j_total / static_cast<double>(sampled_states));
-        return window_metrics;
+        PPR_TEST_ASSERT(run.m_scheduled_metric_count == kDiagnosticSnapshotTicks.size());
+        if (track_every_tick) {
+            finishParticleBasinTrackerMean(run.m_per_tick_mean, kDiagnosticTicks + 1u);
+            PPR_TEST_ASSERT(run.m_retained_snapshot_count == kDiagnosticSnapshotTicks.size());
+        }
+        finishParticleBasinSnapshotTimeAverage(run);
+        return run;
+    }
+
+    [[nodiscard]] ParticleBasinRun runParticleBasinDiagnostic(const ESourceMaterial material) {
+        const auto scenario = std::ranges::find_if(kParticleBasinScenarios, [material](const auto &candidate) {
+            return not candidate.m_law_probe and candidate.m_family == material;
+        });
+        PPR_TEST_ASSERT(scenario != kParticleBasinScenarios.end());
+        return runParticleBasinDiagnostic(*scenario, true, true);
     }
 
     PPR_UNIT_TEST (particle_basin_void_diagnostic) {
-        const GpuMaterialProperties water_properties = particleBasinProperties(ESourceMaterial::liquid);
-        const Array<GpuParticle> initial = seedParticleBasin(water_properties);
-        PPR_TEST_ASSERT(initial.size() == 48u * 16u * 4u);
-        PPR_TEST_ASSERT(initial.front().m_volume == 0.25f);
-        PPR_TEST_ASSERT(initial.front().m_mass == 0.25f);
-        PPR_TEST_ASSERT(initial.front().m_material == static_cast<float>(ESourceMaterial::liquid));
+        const ParticleBasinScenario &water_scenario = kParticleBasinScenarios[0u];
+        const GpuMaterialProperties water_properties = particleBasinProperties(water_scenario, GpuParameters{});
+        const Array<GpuParticle> water_initial = seedParticleBasin(water_scenario, water_properties);
+        PPR_TEST_ASSERT(water_initial.size() == 48u * 16u * 4u);
+        PPR_TEST_ASSERT(water_initial.front().m_volume == 0.25f);
+        PPR_TEST_ASSERT(water_initial.front().m_mass == 0.25f);
+        PPR_TEST_ASSERT(water_initial.front().m_material == static_cast<float>(ESourceMaterial::liquid));
 
-        const ParticleVoidMetrics initial_metrics = measureParticleBasin(initial, ESourceMaterial::liquid);
+        const std::vector<u32> basin_masks = makeLabBasinTerrainMasks();
+        PPR_TEST_ASSERT(labBasinMasksMatchRectOperations(basin_masks));
+        PPR_TEST_ASSERT(basin_masks[10u * kBasinShellWidth] == 0x0fu);
+        PPR_TEST_ASSERT(basin_masks[10u * kBasinShellWidth + 1u] == 0x09u);
+        PPR_TEST_ASSERT(basin_masks[(kBasinShellHeight - 2u) * kBasinShellWidth + 10u] == 0u);
+        PPR_TEST_ASSERT(kVoidProbeRadius > 0.7071068f * kBasinPitch);
+
+        for (const ParticleBasinScenario &scenario: kParticleBasinScenarios) {
+            const GpuMaterialProperties properties = particleBasinProperties(scenario, GpuParameters{});
+            const Array<GpuParticle> initial = seedParticleBasin(scenario, properties);
+            const float expected_mass = kBasinParticleVolume * static_cast<float>(scenario.m_density_kg_m3 / 1000.0);
+            PPR_TEST_ASSERT(
+                initial.size() == scenario.m_width_cells * kBasinHeightCells * kBasinSubdivision * kBasinSubdivision);
+            PPR_TEST_ASSERT(initial.front().m_volume == kBasinParticleVolume);
+            PPR_TEST_ASSERT(initial.front().m_mass == expected_mass);
+            PPR_TEST_ASSERT(initial.front().m_material == static_cast<float>(scenario.m_family));
+            PPR_TEST_ASSERT(properties.m_reference_density == static_cast<float>(scenario.m_density_kg_m3 / 1000.0));
+            PPR_TEST_ASSERT(properties.m_substance_id == scenario.m_substance_id);
+            if (scenario.m_calibration_key == "water") {
+                PPR_TEST_ASSERT(properties.m_liquid_viscosity == 0.01f);
+                PPR_TEST_ASSERT(properties.m_liquid_relaxation == 1.0f);
+            } else if (scenario.m_calibration_key == "sand") {
+                PPR_TEST_ASSERT(properties.m_friction_angle == 30.0f);
+                PPR_TEST_ASSERT(properties.m_sand_yield_ratio == 1.0f);
+            } else if (scenario.m_calibration_key == "magma") {
+                PPR_TEST_ASSERT(properties.m_liquid_viscosity == 2.0f);
+                PPR_TEST_ASSERT(properties.m_liquid_relaxation == 0.5f);
+            } else if (scenario.m_calibration_key == "clay") {
+                PPR_TEST_ASSERT(properties.m_cohesion == 0.12f);
+                PPR_TEST_ASSERT(properties.m_cap == 0.5f);
+                PPR_TEST_ASSERT(properties.m_cohesion_hardening == 0.4f);
+            } else if (scenario.m_calibration_key == "pebbles") {
+                PPR_TEST_ASSERT(properties.m_friction_angle == 38.0f);
+                PPR_TEST_ASSERT(properties.m_sand_yield_ratio == 1.25f);
+            } else if (scenario.m_calibration_key == "pumice") {
+                PPR_TEST_ASSERT(properties.m_solid_fraction0 == 0.4f);
+            }
+        }
+
+        const ParticleVoidMetrics initial_metrics = measureParticleBasin(water_initial, ESourceMaterial::liquid);
         PPR_TEST_ASSERT(initial_metrics.m_void_components == 0u);
+        PPR_TEST_ASSERT(initial_metrics.m_current_volume == initial_metrics.m_inventory_volume);
 
-        constexpr std::array<std::string_view, 5u> family_names{
-            "water", "sand", "clay", "snow/pumice", "pebbles/gravel"};
-        constexpr std::array<ESourceMaterial, 5u> family_materials{
-            ESourceMaterial::liquid, ESourceMaterial::sand, ESourceMaterial::cohesive, ESourceMaterial::compacting,
-            ESourceMaterial::sand};
-        for (std::size_t family = 0u; family < family_names.size(); ++family) {
-            const ParticleVoidMetrics metrics = runParticleBasinDiagnostic(family_materials[family]);
+        for (std::size_t index = 0u; index < kParticleBasinScenarios.size(); ++index) {
+            const ParticleBasinScenario &scenario = kParticleBasinScenarios[index];
+            const ParticleBasinRun baseline = index == 0u ? runParticleBasinDiagnostic(scenario.m_family)
+                                                          : runParticleBasinDiagnostic(scenario, true, true);
+            printParticleBasinSummary(scenario, baseline);
+
+            const ParticleBasinRun repeat = runParticleBasinDiagnostic(scenario, false, false);
+            u32 matching_hashes = 0u;
+            std::string repeated_hashes;
+            for (std::size_t snapshot = 0u; snapshot < kDiagnosticSnapshotTicks.size(); ++snapshot) {
+                if (baseline.m_snapshot_hashes[snapshot] == repeat.m_snapshot_hashes[snapshot]) {
+                    ++matching_hashes;
+                }
+                if (snapshot != 0u) {
+                    repeated_hashes.push_back(',');
+                }
+                repeated_hashes.append(std::format("{:016x}", repeat.m_snapshot_hashes[snapshot]));
+            }
+            PPR_TEST_ASSERT(matching_hashes == kDiagnosticSnapshotTicks.size());
             std::println(
-                "[particle-basin] family={} material={} particles={} ticks={} snapshot_ticks=0,60,120,180,300,480,600,660 "
-                "substeps={} K={} "
-                "transient_detached_max={} persistent_detached_max={} isolated_max={} void_cells_max={} "
-                "void_components_max={} largest_void_cells_max={} max_gap_cells={} mean_j={} max_j={} com_x={} "
-                "kinetic_energy_max={} hash={:016x}",
-                family_names[family], static_cast<u32>(family_materials[family]), initial.size(), kDiagnosticTicks,
-                kGameSubsteps, kDefaultIterations, metrics.m_transient_detached, metrics.m_persistent_detached,
-                metrics.m_isolated, metrics.m_void_cells, metrics.m_void_components, metrics.m_largest_void_cells,
-                metrics.m_max_gap_cells, metrics.m_mean_j, metrics.m_max_j, metrics.m_com_x, metrics.m_kinetic_energy,
-                metrics.m_hash);
+                "[particle-basin-repeat] scenario={} replay_snapshot_row_readbacks={} "
+                "identical_snapshot_hashes={}/{} "
+                "hash_tie_break=min_component_root_index row_hashes={}",
+                scenario.m_label, repeat.m_full_row_readbacks, matching_hashes, kDiagnosticSnapshotTicks.size(),
+                repeated_hashes);
         }
     };
 
