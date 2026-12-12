@@ -1949,15 +1949,16 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
 //                                         depth or non-finite colour)
 //
 // Readback contract (Task 3 harness): capture through the blend-disabled
-// layer-replace entries (fragmentParticleSurfaceLayerMsaa/Single) into a
-// float colour target. Blended composite/scene entries add or premultiply
-// copies and corrupt the record. A UNORM8 target would quantise D/4 and
-// theta (5/28 -> 46/255) and needs an explicit deadband; do not use one
-// silently. Aggregation is pinned to footprint sample 0: the RHI cannot
-// read MSAA colour samples back individually, so in this mode the MSAA
-// entry writes sample 0's record scaled by four (the resolve average then
-// reproduces it exactly) and the single entry returns sample 0 only.
-// Scene entries are not authoritative for this record.
+// MSAA layer-replace entry (fragmentParticleSurfaceLayerMsaa) into a float
+// colour target. The Single entry is not used for the debug record and
+// retains its normal four-sample average. Blended composite/scene entries
+// add or premultiply copies and corrupt the record. A UNORM8 target would
+// quantise D/4 and theta (5/28 -> 46/255) and needs an explicit deadband;
+// do not use one silently. Aggregation is pinned to footprint sample 0:
+// the RHI cannot read MSAA colour samples back individually, so in this
+// mode the MSAA entry writes sample 0's record scaled by four (the resolve
+// average then reproduces it exactly). Scene entries are not authoritative
+// for this record.
 //
 // Default accumulated shading is unchanged: this branch is reachable only
 // when the diagnostic mode word selects particle_coverage.
