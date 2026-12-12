@@ -29,19 +29,28 @@ sand/sandstone/basalt/coal/ores to sand, with independent legacy-valued rows.
 Clay and wet_sand map to the cohesive family (cohesion/cap/cohesion-hardening
 0.12/0.5/0.4 for clay, 0.06/0.4/0.6 for wet_sand); snow and pumice map to
 compacting (initial solid fraction 0.3 for snow, 0.4 for pumice); pebbles and
-gravel map to sand with friction/yield 38/1.25. The cohesive and compacting
-laws are implemented and activate through `calibratedReturn` in both the
-constraint and integration stages (`fork_core.slang`): every MPM family is
-reachable (liquid via water, sand via destroyed sandstone, cohesive via
-destroyed clay, compacting via destroyed pumice and loose snow). Remaining
-cohesive/compacting coefficients (tension, cap hardening, compaction rate,
-solid exponent, dense epsilon, and the non-overridden compacting fields) are
-still placeholder/default calibration, not measured constants; see
-`docs/pbmpm-element-calibration.md` for the binding table. Basin evidence
-(Task 1 diagnostic): clay/snow/pumice show zero enclosed voids with compacted
-det(F) (means 0.42/0.50/0.60), pebbles shows small enclosed voids under the
-sand law (20 components max, largest 1.25 cells^2); persistent detached is
-zero for every family.
+gravel map to sand with friction/yield 38/1.25. `wet_sand` and `gravel` are
+absent from the shipped palette. The cohesive and compacting laws are
+implemented and activate through `calibratedReturn` in both the constraint
+and integration stages under `PBMPM_ENGINE_ADAPTERS` (`fork_core.slang`); all
+families are reachable (see `docs/pbmpm-element-calibration.md` for the full
+binding table). Remaining cohesive/compacting coefficients (tension, cap
+hardening, compaction rate, solid exponent, dense epsilon, and the
+non-overridden compacting fields) are still placeholder/default calibration,
+not measured constants. Basin evidence
+(`engine.tests.app.particle_basin_void_diagnostic`, scheduled snapshots at
+8 ticks): clay/snow/pumice show zero enclosed voids, with tick-660 det(F)
+means 0.42/0.50/0.60; pebbles shows small enclosed voids under the sand law
+(20 components max, largest 1.25 cells^2); persistent detached is zero for
+every family. Bounded render statement: at harness pitch the
+particle-coverage gate (`engine.tests.app.particle_coverage_harness`) found
+the rendered interior closed for all families (including pebbles) at both
+scales — `D > theta` with no body = 0 — and crest `D <= theta` counts are
+non-discriminating (clean families comparable), so the solid-family evidence
+above is enclosed-void topology, not a live-lab hole-free claim. That gate
+is bounded to footprint sample 0 through the blend-disabled layer-replace
+entry; production P1 four-sample averaging, marker rescue, wall contact, and
+Windows/D3D12 are unexamined.
 
 Checkpoint envelope v8 stores policy 1, full rows keyed by stable catalog ID and
 a canonical identity. v6/v7 migration synthesizes current legacy-valued defaults
