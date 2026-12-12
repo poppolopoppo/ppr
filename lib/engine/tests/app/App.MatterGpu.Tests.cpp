@@ -4730,7 +4730,8 @@ namespace pP::tests::detail::MatterGpu {
         if (scenario.m_family == ESourceMaterial::liquid) {
             std::println(
                 "[particle-basin-snapshot] scenario={} class={} material_key={} source_family={} width_cells={} "
-                "height_cells={} particles={} tick={} persistence_rule=30_consecutive_plus_120_no_rejoin "
+                "height_cells={} particles={} tick={} transient_detached_now={} persistent_detached_now={} "
+                "isolated_now={} persistence_rule=30_consecutive_plus_120_no_rejoin "
                 "state_metric=m_liquid_density_relative_volume_factor "
                 "mean_m_liquid_density_relative_volume_factor={} max_m_liquid_density_relative_volume_factor={} "
                 "detF=not_applicable inventory_mass={} inventory_volume={} "
@@ -4739,7 +4740,8 @@ namespace pP::tests::detail::MatterGpu {
                 "largest_void_area_cells2={} max_gap_cells={} com_x_cells={} "
                 "kinetic_energy_solver_unit_translational_proxy={} row_hash={:016x} snapshot_file={}",
                 scenario.m_label, scenario_class, scenario.m_calibration_key, static_cast<u32>(scenario.m_family),
-                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_mean_liquid_density,
+                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_transient_detached,
+                metrics.m_persistent_detached, metrics.m_isolated, metrics.m_mean_liquid_density,
                 metrics.m_max_liquid_density, metrics.m_inventory_mass, metrics.m_inventory_volume,
                 metrics.m_current_volume, metrics.m_void_area_cells2, metrics.m_void_components,
                 metrics.m_largest_void_area_cells2, metrics.m_max_gap_cells, metrics.m_com_x,
@@ -4747,14 +4749,16 @@ namespace pP::tests::detail::MatterGpu {
         } else {
             std::println(
                 "[particle-basin-snapshot] scenario={} class={} material_key={} source_family={} width_cells={} "
-                "height_cells={} particles={} tick={} persistence_rule=30_consecutive_plus_120_no_rejoin "
+                "height_cells={} particles={} tick={} transient_detached_now={} persistent_detached_now={} "
+                "isolated_now={} persistence_rule=30_consecutive_plus_120_no_rejoin "
                 "state_metric=detF mean_detF={} max_detF={} liquid_density=not_applicable "
                 "inventory_mass={} inventory_volume={} current_volume_estimator=inventory_volume*detF "
                 "current_volume_solver_units={} void_area_cells2={} void_components={} "
                 "largest_void_area_cells2={} max_gap_cells={} com_x_cells={} "
                 "kinetic_energy_solver_unit_translational_proxy={} row_hash={:016x} snapshot_file={}",
                 scenario.m_label, scenario_class, scenario.m_calibration_key, static_cast<u32>(scenario.m_family),
-                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_mean_j, metrics.m_max_j,
+                scenario.m_width_cells, kBasinHeightCells, particle_count, tick, metrics.m_transient_detached,
+                metrics.m_persistent_detached, metrics.m_isolated, metrics.m_mean_j, metrics.m_max_j,
                 metrics.m_inventory_mass, metrics.m_inventory_volume, metrics.m_current_volume,
                 metrics.m_void_area_cells2, metrics.m_void_components, metrics.m_largest_void_area_cells2,
                 metrics.m_max_gap_cells, metrics.m_com_x, metrics.m_kinetic_energy_proxy, metrics.m_hash,
@@ -4788,6 +4792,7 @@ namespace pP::tests::detail::MatterGpu {
             "scheduled_snapshot_trapezoidal_time_average_com_x_cells={} "
             "scheduled_snapshot_trapezoidal_time_average_kinetic_energy_solver_unit_translational_proxy={} "
             "scheduled_snapshot_window_max_kinetic_energy_solver_unit_translational_proxy={} final_tick=660 "
+            "final_transient_detached_now={} final_persistent_detached_now={} final_isolated_now={} "
             "final_inventory_mass={} final_inventory_volume={} final_current_volume_solver_units={} "
             "final_com_x_cells={} final_kinetic_energy_solver_unit_translational_proxy={} final_row_hash={:016x}",
             scenario.m_label, scenario_class, run.m_full_row_readbacks, run.m_full_row_readback_bytes,
@@ -4807,7 +4812,8 @@ namespace pP::tests::detail::MatterGpu {
             run.m_scheduled_snapshot_time_average.m_current_volume,
             run.m_scheduled_snapshot_window_max.m_current_volume, run.m_scheduled_snapshot_time_average.m_com_x,
             run.m_scheduled_snapshot_time_average.m_kinetic_energy_proxy,
-            run.m_scheduled_snapshot_window_max.m_kinetic_energy_proxy, run.m_final.m_inventory_mass,
+            run.m_scheduled_snapshot_window_max.m_kinetic_energy_proxy, run.m_final.m_transient_detached,
+            run.m_final.m_persistent_detached, run.m_final.m_isolated, run.m_final.m_inventory_mass,
             run.m_final.m_inventory_volume, run.m_final.m_current_volume, run.m_final.m_com_x,
             run.m_final.m_kinetic_energy_proxy, run.m_final.m_hash);
 
