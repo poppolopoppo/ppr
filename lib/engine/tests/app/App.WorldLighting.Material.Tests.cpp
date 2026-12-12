@@ -11791,13 +11791,20 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // ------------------------------------------------------------------
     // Captures the Task 2 particle_coverage record through the one pinned
     // path: renderParticleSurfaceLayer (blend-disabled layer-replace) into
-    // the fixture's 4x RGBA16Float scene target, read back from the 1x
-    // resolve. Aggregation is therefore the hardware MSAA resolve average
-    // of four per-sample footprint records; unanimous synthetic areas decode
-    // exactly, mixed texels are counted separately below. Frozen rows are
-    // Task 1 .pprbasin GpuParticle records fed through the fixture's own
-    // DensityParticleSpec conversion (the conversion runDensityCohort
-    // always used); solver cells are fixture metres 1:1.
+    // the fixture's 4x RGBA16Float scene target. Per-sample MSAA readback
+    // does not exist in this RHI (readTexture on the MSAA target returns
+    // zeros for every sample index; verified against a healthy resolve),
+    // so the debug shader writes footprint sample 0's record scaled by
+    // four and the resolve average reproduces that one sample's record
+    // exactly; decoding reads the resolve as that sample-0 record. This
+    // does not exercise the production P1 single-sample entry's averaging.
+    // Frozen rows are Task 1 .pprbasin GpuParticle
+    // records fed through the fixture's DensityParticleSpec conversion;
+    // solver cells are fixture metres 1:1. The Task 1 shell terrain is NOT
+    // staged (cohorts stage tiles+particles only, no terrain-cell uploads),
+    // so the 2-cell shell wall band is excluded from every ROI analytically
+    // using the Task 1 shell geometry (96x80, two-cell walls, interior
+    // x in [2,94), floor top at world y=3, terrain origin y=1).
 
     struct BasinSnapshotHeader {
         std::array<char, 8u> m_magic{};
@@ -11811,16 +11818,46 @@ namespace pP::tests::detail::WorldLightingMaterial {
     struct FrozenBasin {
         BasinSnapshotHeader m_header{};
         std::vector<matter::GpuParticle> m_rows{};
+        u64 m_content_hash{};
     };
+
+    [[nodiscard]] u64 fnv1a64(const std::span<const std::byte> bytes) noexcept {
+        u64 hash = 14695981039346656037ull;
+        for (const std::byte byte: bytes) {
+            hash ^= std::to_integer<u64>(byte);
+            hash *= 1099511628211ull;
+        }
+
+        return hash;
+    }
+
+    // Build root = nearest ancestor of the working directory holding a
+    // CMakeCache.txt; empty when none is found.
+    [[nodiscard]] std::filesystem::path basinBuildRoot() {
+        std::filesystem::path dir = std::filesystem::current_path();
+        for (u32 depth = 0u; depth < 8u; ++depth) {
+            std::error_code ec;
+            if (std::filesystem::exists(dir / "CMakeCache.txt", ec)) {
+                return dir;
+            }
+            if (not dir.has_parent_path() or dir.parent_path() == dir) {
+                break;
+            }
+            dir = dir.parent_path();
+        }
+
+        return {};
+    }
 
     // Loads one Task 1 snapshot. Absence is a loud failure naming the exact
     // generating command; there is no silent skip.
     [[nodiscard]] FrozenBasin loadFrozenBasinSnapshot(const std::string_view file_name) {
-        const std::array<std::filesystem::path, 2u> candidates{
-            std::filesystem::current_path() / "particle_basin_snapshots" / file_name,
-            std::filesystem::current_path() /
-                "out/build/clang-dev/lib/engine/tests/app/particle_basin_snapshots" /
-                file_name};
+        const std::filesystem::path build_root = basinBuildRoot();
+        std::vector<std::filesystem::path> candidates{
+            std::filesystem::current_path() / "particle_basin_snapshots" / file_name};
+        if (not build_root.empty()) {
+            candidates.push_back(build_root / "lib/engine/tests/app/particle_basin_snapshots" / file_name);
+        }
 
         std::filesystem::path path;
         for (const std::filesystem::path &candidate: candidates) {
@@ -11831,117 +11868,269 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         if (path.empty()) {
+            const std::string root_text = build_root.empty() ? std::string{"."} : build_root.generic_string();
             std::println(
                 std::cerr,
-                "PARTICLE_COVERAGE_HARNESS missing snapshot {} (tried {} and {}); generate with: "
-                "ctest --test-dir out/build/clang-dev -V -R "
+                "PARTICLE_COVERAGE_HARNESS missing snapshot {} (tried {}); generate with: "
+                "ctest --test-dir {} -V -R "
                 "'^engine[.]tests[.]app[.]particle_basin_void_diagnostic$' --output-on-failure",
-                file_name, candidates[0].string(), candidates[1].string());
+                file_name, candidates.front().string(), root_text);
             PPR_TEST_ASSERT(false);
         }
 
-        FrozenBasin basin{};
+        std::error_code size_error;
+        const u64 file_size = std::filesystem::file_size(path, size_error);
+        PPR_TEST_ASSERT(not size_error);
+
+        std::vector<std::byte> bytes;
+        bytes.resize(std::size_t(file_size));
         std::ifstream input{path, std::ios::binary};
         PPR_TEST_ASSERT(input.is_open());
-        input.read(reinterpret_cast<char *>(std::addressof(basin.m_header)), sizeof(basin.m_header));
+        input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        PPR_TEST_ASSERT(input.good());
+
+        FrozenBasin basin{};
+        basin.m_content_hash = fnv1a64(bytes);
+        PPR_TEST_ASSERT(bytes.size() >= sizeof(basin.m_header));
+        std::memcpy(std::addressof(basin.m_header), bytes.data(), sizeof(basin.m_header));
 
         const auto &header = basin.m_header;
-        PPR_TEST_ASSERT(input.good());
         PPR_TEST_ASSERT(std::string_view{header.m_magic.data(), header.m_magic.size()} == "PPRBASIN");
         PPR_TEST_ASSERT(header.m_version == 1u);
         PPR_TEST_ASSERT(header.m_particle_row_size == sizeof(matter::GpuParticle));
+        PPR_TEST_ASSERT(header.m_subdivision == 2u);
+        PPR_TEST_ASSERT(header.m_height_cells == 16u);
+        PPR_TEST_ASSERT(header.m_particle_count == header.m_width_cells * header.m_height_cells * 4u);
         PPR_TEST_ASSERT(
-            std::filesystem::file_size(path) ==
-            sizeof(header) + std::size_t{header.m_particle_count} * sizeof(matter::GpuParticle));
+            bytes.size() == sizeof(header) + std::size_t{header.m_particle_count} * sizeof(matter::GpuParticle));
 
         basin.m_rows.resize(header.m_particle_count);
-        input.read(
-            reinterpret_cast<char *>(basin.m_rows.data()),
-            static_cast<std::streamsize>(basin.m_rows.size() * sizeof(matter::GpuParticle)));
-        PPR_TEST_ASSERT(input.good());
+        std::memcpy(
+            basin.m_rows.data(), bytes.data() + sizeof(header), basin.m_rows.size() * sizeof(matter::GpuParticle));
 
+        const float family = static_cast<float>(header.m_source_family);
         for (const matter::GpuParticle &row: basin.m_rows) {
             PPR_TEST_ASSERT(std::isfinite(row.m_position_x) and std::isfinite(row.m_position_y));
             PPR_TEST_ASSERT(row.m_volume > 0.0f and std::isfinite(row.m_volume));
+            PPR_TEST_ASSERT(std::round(row.m_material) == std::round(family));
         }
 
         return basin;
     }
 
-    struct CoverageDecode {
-        u64 m_inner_texels{};
-        u64 m_density_ge_theta{};
-        u64 m_mixed_source{};
-        std::array<u64, 32u> m_unanimous_by_bits{};
-        double m_theta_mean{};
-        double m_conic_mean_body{};
-        u64 m_conic_body_texels{};
-        // Bounding box of D >= theta texels inside the window region.
-        i32 m_min_x{}, m_max_x{}, m_min_y{}, m_max_y{};
-        bool m_has_density{};
+    // Solver-cell ROI over the Task 1 shell (96x80 cells, terrain origin
+    // y=1): cell (cx, cy) covers world [cx, cx+1) x [1+cy, 2+cy).
+    inline constexpr u32 kBasinShellCellsX{96u};
+    inline constexpr u32 kBasinShellCellsY{80u};
+
+    struct BasinRois {
+        std::vector<u8> m_interior{};
+        std::vector<u8> m_crest{};
+        i32 m_crest_ref_cell_x{};
+        i32 m_crest_ref_cell_y{};
+        bool m_has_crest{};
     };
 
-    [[nodiscard]] CoverageDecode decodeCoverageFrame(const DensityFrameResult &frame) {
-        CoverageDecode counts{};
-        const i32 crop_x = frame.m_crop_origin.x;
-        const i32 crop_y = frame.m_crop_origin.y;
-        const i32 inner_width = i32(frame.m_raster) - 2 * crop_x;
-        const i32 inner_height = i32(frame.m_height) - 2 * crop_y;
-        PPR_TEST_ASSERT(inner_width > 0 and inner_height > 0);
+    [[nodiscard]] bool basinWallBand(const i32 cx, const i32 cy) noexcept {
+        return cx < 4 or cx >= 92 or cy < 4 or cy >= 76;
+    }
 
-        double theta_sum = 0.0;
+    [[nodiscard]] BasinRois computeBasinRois(const std::span<const std::pair<double, double>> points) {
+        const auto index = [](const i32 cx, const i32 cy) {
+            return std::size_t(cy) * kBasinShellCellsX + std::size_t(cx);
+        };
+        std::vector<u8> occupied(std::size_t{kBasinShellCellsX} * kBasinShellCellsY, 0u);
+        for (const auto &[x, y]: points) {
+            const i32 cx = i32(std::floor(x));
+            const i32 cy = i32(std::floor(y - 1.0));
+            if (cx >= 0 and cy >= 0 and cx < i32(kBasinShellCellsX) and cy < i32(kBasinShellCellsY)) {
+                occupied[index(cx, cy)] = 1u;
+            }
+        }
 
-        for (i32 y = crop_y; y < crop_y + inner_height; ++y) {
-            for (i32 x = crop_x; x < crop_x + inner_width; ++x) {
-                const std::size_t texel = std::size_t(y) * frame.m_raster + std::size_t(x);
-                const float *const record = &frame.m_composite[texel * 4u];
-                const double density = 4.0 * double(record[0u]);
-                const double theta = double(record[1u]);
-                const double source = double(record[2u]);
+        const auto is_occupied = [&](const i32 cx, const i32 cy) {
+            return cx >= 0 and
+                   cy >= 0 and
+                   cx < i32(kBasinShellCellsX) and
+                   cy < i32(kBasinShellCellsY) and
+                   occupied[index(cx, cy)] != 0u;
+        };
 
-                ++counts.m_inner_texels;
-                theta_sum += theta;
+        BasinRois rois{};
+        rois.m_interior.assign(occupied.size(), 0u);
+        rois.m_crest.assign(occupied.size(), 0u);
 
-                const double rounded = std::round(source);
-                if (std::abs(source - rounded) <= 0.02 and rounded >= 0.0 and rounded <= 31.0) {
-                    ++counts.m_unanimous_by_bits[std::size_t(rounded)];
-                } else {
-                    ++counts.m_mixed_source;
+        for (i32 cy = 0; cy < i32(kBasinShellCellsY); ++cy) {
+            for (i32 cx = 0; cx < i32(kBasinShellCellsX); ++cx) {
+                if (not is_occupied(cx, cy) or basinWallBand(cx, cy)) {
+                    continue;
                 }
 
-                if (density >= theta - 0.002) {
-                    ++counts.m_density_ge_theta;
-                    if (not counts.m_has_density) {
-                        counts.m_min_x = counts.m_max_x = x;
-                        counts.m_min_y = counts.m_max_y = y;
-                        counts.m_has_density = true;
-                    } else {
-                        counts.m_min_x = (std::min) (counts.m_min_x, x);
-                        counts.m_max_x = (std::max) (counts.m_max_x, x);
-                        counts.m_min_y = (std::min) (counts.m_min_y, y);
-                        counts.m_max_y = (std::max) (counts.m_max_y, y);
+                bool interior = true;
+                for (i32 dy = -2; dy <= 2 and interior; ++dy) {
+                    for (i32 dx = -2; dx <= 2; ++dx) {
+                        if (not is_occupied(cx + dx, cy + dy)) {
+                            interior = false;
+                            break;
+                        }
+                    }
+                }
+                rois.m_interior[index(cx, cy)] = interior ? 1u : 0u;
+
+                bool near_surface = false;
+                for (i32 up = 1; up <= 4 and not near_surface; ++up) {
+                    const i32 above = cy + up;
+                    if (above >= 2 and above < 78 and cx >= 2 and cx < 94 and not is_occupied(cx, above)) {
+                        near_surface = true;
                     }
                 }
 
-                if (std::abs(source - 1.0) <= 0.02) {
-                    counts.m_conic_mean_body += double(record[3u]);
-                    ++counts.m_conic_body_texels;
+                const bool crest = (near_surface or cx >= 90) and not interior;
+                rois.m_crest[index(cx, cy)] = crest ? 1u : 0u;
+                if (crest and (not rois.m_has_crest or
+                                  cx > rois.m_crest_ref_cell_x or
+                                  (cx == rois.m_crest_ref_cell_x and cy > rois.m_crest_ref_cell_y))) {
+                    rois.m_crest_ref_cell_x = cx;
+                    rois.m_crest_ref_cell_y = cy;
+                    rois.m_has_crest = true;
                 }
             }
         }
 
-        counts.m_theta_mean = counts.m_inner_texels != 0u ? theta_sum / double(counts.m_inner_texels) : 0.0;
-        if (counts.m_conic_body_texels != 0u) {
-            counts.m_conic_mean_body /= double(counts.m_conic_body_texels);
+        return rois;
+    }
+
+    // Per-ROI joint counts over per-sample records.
+    enum class CoverageClass : std::size_t {
+        body = 0u,
+        marker = 1u,
+        none = 2u,
+        no_body = 3u,
+        no_marker = 4u,
+        occluded = 5u,
+        mixed_other = 6u,
+        count = 7u
+    };
+
+    struct RoiCounts {
+        u64 m_samples{};
+        u64 m_near_theta{};
+        // [D > theta ? 1 : 0][class]
+        std::array<std::array<u64, static_cast<std::size_t>(CoverageClass::count)>, 2u> m_cross{};
+        std::array<u64, 32u> m_bits_histogram{};
+    };
+
+    struct FrameDecode {
+        std::array<RoiCounts, 3u> m_rois{}; // interior, crest, exterior
+        u64 m_resolve_d_gt{};
+        u64 m_resolve_texels{};
+        double m_resolve_mean_source{};
+        i32 m_bbox_min_x{}, m_bbox_max_x{}, m_bbox_min_y{}, m_bbox_max_y{};
+        bool m_has_density{};
+    };
+
+    [[nodiscard]] CoverageClass coverageClassOf(const u32 bits) noexcept {
+        switch (bits) {
+            case 0u: return CoverageClass::none;
+            case 1u: return CoverageClass::body;
+            case 2u: return CoverageClass::marker;
+            case 4u: return CoverageClass::no_body;
+            case 8u: return CoverageClass::no_marker;
+            case 16u: return CoverageClass::occluded;
+            default: return CoverageClass::mixed_other;
+        }
+    }
+
+    // Decodes one frame's sample-0 record (see the header comment for the
+    // scaled-resolve fallback). Texel (ix, iy) is relative to the inner
+    // window raster (crop removed); world x = origin_x + (ix+0.5)*pw,
+    // world y = origin_y + span_h - (iy+0.5)*ph. Interior wins over crest
+    // where both apply (erosion already excludes the surface band itself).
+    // Strict D > theta; |D-theta| <= 0.002 is counted separately. The
+    // resolve_* fields are the same readout kept as a labelled cross-check.
+    [[nodiscard]] FrameDecode decodeCoverageFrame(
+        const DensityFrameResult &frame, const BasinRois &rois, const double origin_x, const double origin_y,
+        const double span_w, const double span_h) {
+        FrameDecode decoded{};
+        const i32 crop_x = frame.m_crop_origin.x;
+        const i32 crop_y = frame.m_crop_origin.y;
+        const i32 inner_w = i32(frame.m_raster) - 2 * crop_x;
+        const i32 inner_h = i32(frame.m_height) - 2 * crop_y;
+        PPR_TEST_ASSERT(inner_w > 0 and inner_h > 0);
+        const double pw = span_w / double(inner_w);
+        const double ph = span_h / double(inner_h);
+
+        const auto roi_of = [&](const double world_x, const double world_y) {
+            const i32 cx = i32(std::floor(world_x));
+            const i32 cy = i32(std::floor(world_y - 1.0));
+            if (cx < 0 or cy < 0 or cx >= i32(kBasinShellCellsX) or cy >= i32(kBasinShellCellsY)) {
+                return std::size_t{2u};
+            }
+            const std::size_t cell = std::size_t(cy) * kBasinShellCellsX + std::size_t(cx);
+            if (rois.m_interior[cell] != 0u) {
+                return std::size_t{0u};
+            }
+            return rois.m_crest[cell] != 0u ? std::size_t{1u} : std::size_t{2u};
+        };
+
+        double source_sum = 0.0;
+
+        for (i32 iy = 0; iy < inner_h; ++iy) {
+            for (i32 ix = 0; ix < inner_w; ++ix) {
+                const std::size_t padded = std::size_t(crop_y + iy) * frame.m_raster + std::size_t(crop_x + ix);
+                const float *const record = &frame.m_composite[padded * 4u];
+                const double density = 4.0 * double(record[0u]);
+                const double theta = double(record[1u]);
+                const double source = double(record[2u]);
+                const double rounded = std::round(source);
+                const u32 bits = rounded >= 0.0 and rounded <= 31.0 and std::abs(source - rounded) <= 0.01
+                                     ? u32(rounded)
+                                     : 32u;
+
+                const double world_x = origin_x + (double(ix) + 0.5) * pw;
+                const double world_y = origin_y + span_h - (double(iy) + 0.5) * ph;
+                RoiCounts &counts = decoded.m_rois[roi_of(world_x, world_y)];
+
+                ++counts.m_samples;
+                ++decoded.m_resolve_texels;
+                source_sum += source;
+                if (std::abs(density - theta) <= 0.002) {
+                    ++counts.m_near_theta;
+                }
+                if (density > theta) {
+                    ++decoded.m_resolve_d_gt;
+                    if (not decoded.m_has_density) {
+                        decoded.m_bbox_min_x = decoded.m_bbox_max_x = ix;
+                        decoded.m_bbox_min_y = decoded.m_bbox_max_y = iy;
+                        decoded.m_has_density = true;
+                    } else {
+                        decoded.m_bbox_min_x = (std::min) (decoded.m_bbox_min_x, ix);
+                        decoded.m_bbox_max_x = (std::max) (decoded.m_bbox_max_x, ix);
+                        decoded.m_bbox_min_y = (std::min) (decoded.m_bbox_min_y, iy);
+                        decoded.m_bbox_max_y = (std::max) (decoded.m_bbox_max_y, iy);
+                    }
+                }
+                const std::size_t row = density > theta ? 1u : 0u;
+                const std::size_t klass = bits <= 31u ? std::size_t(coverageClassOf(bits))
+                                                      : std::size_t(CoverageClass::mixed_other);
+                ++counts.m_cross[row][klass];
+                if (bits <= 31u) {
+                    ++counts.m_bits_histogram[bits];
+                }
+            }
         }
 
-        return counts;
+        decoded.m_resolve_mean_source = decoded.m_resolve_texels != 0u ? source_sum / double(decoded.m_resolve_texels)
+                                                                       : 0.0;
+
+        return decoded;
     }
 
     // One pinned layer-replace cohort for the coverage record.
     [[nodiscard]] DensityCohortSpec coverageCohort(
-        std::vector<DensityParticleSpec> particles, const u32 material_id, const bool solid, const u32 raster,
-        const u32 raster_height, const float world_extent_m, const int2 window) {
+        std::vector<DensityParticleSpec> particles, const u32 family_material_id, const bool solid, const u32 raster,
+        const u32 raster_height, const float world_extent_m, const int2 window, const double origin_x,
+        const double origin_y) {
         DensityCohortSpec cohort{};
         cohort.m_particles = std::move(particles);
         cohort.m_raster = raster;
@@ -11949,7 +12138,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_world_extent_m = world_extent_m;
         cohort.m_diagnostic_mode = EGridDiagnosticMode::particle_coverage;
         cohort.m_diagnostic_revision = 1u;
-        cohort.m_materials.push_back({.m_material = material_id, .m_solid = solid});
+        cohort.m_materials.push_back({.m_material = family_material_id, .m_solid = solid});
+
+        const double base_scale = double(world_extent_m) / double(raster);
+        cohort.m_camera_offset_px = origin_x / base_scale;
+        cohort.m_camera_offset_y_px = origin_y / base_scale;
 
         const auto presentation = makePresentationGrid(window, 1u);
         PPR_TEST_ASSERT(presentation.has_value());
@@ -11966,115 +12159,247 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.shutdown();
         };
 
-        const auto scales = std::array{
-            std::tuple{int2{512, 512}, 256u, 0u, 36.0f}, std::tuple{int2{1280, 720}, 640u, 360u, 96.0f}};
+        struct ScaleSpec {
+            int2 m_window{};
+            u32 m_raster{};
+            u32 m_raster_height{};
+            float m_extent_m{};
+            double m_span_h() const {
+                return double(m_extent_m) * double(m_window.y) / double(m_window.x);
+            }
+        };
+        const std::array<ScaleSpec, 2u> scales{
+            ScaleSpec{.m_window{512, 512}, .m_raster = 256u, .m_raster_height = 0u, .m_extent_m = 36.0f},
+            ScaleSpec{.m_window{1280, 720}, .m_raster = 640u, .m_raster_height = 360u, .m_extent_m = 96.0f}};
 
         // The table goes to stdout, not _.log: retained test logs surface
         // only on failure, and this harness's product is its printed table.
-        for (const auto &[window, raster, raster_height, extent]: scales) {
+        for (const ScaleSpec &scale: scales) {
+            const double px_per_cell = double(scale.m_window.x) / double(scale.m_extent_m);
             std::println(
                 "PARTICLE_COVERAGE_HARNESS capture entry=renderParticleSurfaceLayer "
-                "blend=disabled format=RGBA16Float msaa=4x aggregation=msaa-resolve-average "
-                "window={}x{} pixel_scale=1 extent_m={:.1f} diagnostic_mode=particle_coverage",
-                window.x, window.y, double(extent));
+                "blend=disabled format=RGBA16Float msaa=4x aggregation=sample0-scaled-resolve "
+                "window={}x{} pixel_scale=1 extent_m={:.1f} px_per_cell={:.2f} "
+                "diagnostic_mode=particle_coverage",
+                scale.m_window.x, scale.m_window.y, double(scale.m_extent_m), px_per_cell);
         }
 
-        // Synthetic verification first: the record decode must prove itself
-        // on known lattices before any frozen family data is trusted.
-        const auto synthetic_particles = [](const bool remove_gap_rows) {
-            std::vector<DensityParticleSpec> particles;
+        const auto run_cohort = [&](DensityCohortSpec cohort) {
+            auto frames = runDensityCohort(fixture, cohort, 1u, false, nullptr, false);
+            PPR_TEST_ASSERT(frames.size() == 1u);
+            return std::move(frames.front());
+        };
 
-            for (double y = 1.0; y <= 5.01; y += 0.5) {
-                if (remove_gap_rows and (y == 3.0 or y == 3.5)) {
+        // ------------------------------------------------------------------
+        // synthetic verification
+        // ------------------------------------------------------------------
+        const auto synthetic_particles = [](const u32 removed_rows) {
+            std::vector<DensityParticleSpec> particles;
+            std::vector<std::pair<double, double>> points;
+
+            for (u32 row = 0u; row < 9u; ++row) {
+                const double y = 4.0 + 0.5 * double(row);
+                if (row >= 4u and row < 4u + removed_rows) {
                     continue;
                 }
 
-                for (double x = 2.0; x <= 10.01; x += 0.5) {
+                for (u32 column = 0u; column < 17u; ++column) {
+                    const double x = 2.0 + 0.5 * double(column);
                     particles.push_back({.m_x_m = x, .m_y_m = y});
+                    points.push_back({x, y});
                 }
             }
 
-            return particles;
+            return std::tuple{std::move(particles), std::move(points)};
         };
 
-        const auto row_density_fraction = [](const DensityFrameResult &frame, const CoverageDecode &counts) {
-            // Per-row fraction of D >= theta texels across the density bbox;
-            // the gap row is the deep minimum inside the block.
-            std::vector<double> profile;
-            const i32 crop_y = frame.m_crop_origin.y;
-            const i32 inner_height = i32(frame.m_height) - 2 * crop_y;
+        // Gap-scan D at the gap-centre texel, per cohort.
+        std::array<double, 3u> synthetic_gap_d{};
 
-            for (i32 y = crop_y; y < crop_y + inner_height; ++y) {
-                u64 inside = 0u;
-                u64 total = 0u;
-                for (i32 x = counts.m_min_x; x <= counts.m_max_x; ++x) {
-                    const std::size_t texel = std::size_t(y) * frame.m_raster + std::size_t(x);
-                    const float *const record = &frame.m_composite[texel * 4u];
-                    ++total;
-                    if (4.0 * double(record[0u]) >= double(record[1u]) - 0.002) {
-                        ++inside;
-                    }
+        for (const ScaleSpec &scale: scales) {
+            const auto [full_particles, full_points] = synthetic_particles(0u);
+            const BasinRois full_rois = computeBasinRois(full_points);
+            const DensityFrameResult full = run_cohort(coverageCohort(
+                full_particles, 1u, false, scale.m_raster, scale.m_raster_height, scale.m_extent_m, scale.m_window, 0.0,
+                0.0));
+            const FrameDecode full_decoded = decodeCoverageFrame(
+                full, full_rois, 0.0, 0.0, double(scale.m_extent_m), scale.m_span_h());
+
+            const RoiCounts &interior = full_decoded.m_rois[0u];
+            const u64 interior_body = interior.m_cross[1u][std::size_t(CoverageClass::body)];
+            std::println(
+                "PARTICLE_COVERAGE_HARNESS synthetic_interior window={}x{} samples={} body_gt={} "
+                "none_gt={} none_le={} mixed_gt={} near={}",
+                scale.m_window.x, scale.m_window.y, interior.m_samples,
+                interior.m_cross[1u][std::size_t(CoverageClass::body)],
+                interior.m_cross[1u][std::size_t(CoverageClass::none)],
+                interior.m_cross[0u][std::size_t(CoverageClass::none)],
+                interior.m_cross[1u][std::size_t(CoverageClass::mixed_other)], interior.m_near_theta);
+            std::println(
+                "PARTICLE_COVERAGE_HARNESS synthetic_debug window={}x{} resolve_d_gt={} "
+                "bbox=({},{})-({},{}) has_density={}",
+                scale.m_window.x, scale.m_window.y, full_decoded.m_resolve_d_gt, full_decoded.m_bbox_min_x,
+                full_decoded.m_bbox_min_y, full_decoded.m_bbox_max_x, full_decoded.m_bbox_max_y,
+                full_decoded.m_has_density);
+            PPR_TEST_ASSERT(interior.m_samples > 0u);
+            PPR_TEST_ASSERT(double(interior_body) / double(interior.m_samples) > 0.95);
+
+            for (u32 removed = 1u; removed <= 3u; ++removed) {
+                const auto [gap_particles, gap_points] = synthetic_particles(removed);
+                const BasinRois gap_rois = computeBasinRois(gap_points);
+                const DensityFrameResult gap = run_cohort(coverageCohort(
+                    gap_particles, 1u, false, scale.m_raster, scale.m_raster_height, scale.m_extent_m, scale.m_window,
+                    0.0, 0.0));
+                const FrameDecode gap_decoded = decodeCoverageFrame(
+                    gap, gap_rois, 0.0, 0.0, double(scale.m_extent_m), scale.m_span_h());
+
+                const double gap_centre_y = 5.5 + 0.25 * double(removed + 1u);
+                const i32 inner_w = i32(gap.m_raster) - 2 * gap.m_crop_origin.x;
+                const i32 inner_h = i32(gap.m_height) - 2 * gap.m_crop_origin.y;
+                const i32 texel_x = i32(6.0 / (double(scale.m_extent_m) / double(inner_w)));
+                const i32 texel_y = i32((scale.m_span_h() - gap_centre_y) / (scale.m_span_h() / double(inner_h)));
+                const std::size_t padded = std::size_t(gap.m_crop_origin.y + texel_y) * gap.m_raster +
+                                           std::size_t(gap.m_crop_origin.x + texel_x);
+                const double mean_d = 4.0 * double(gap.m_composite[padded * 4u]);
+
+                if (scale.m_window.x == 512) {
+                    synthetic_gap_d[removed - 1u] = mean_d;
                 }
 
-                if (y >= counts.m_min_y and y <= counts.m_max_y and total != 0u) {
-                    profile.push_back(double(inside) / double(total));
-                }
+                std::println(
+                    "PARTICLE_COVERAGE_HARNESS synthetic_gap window={}x{} removed_rows={} gap_centre_y={:.2f} "
+                    "gap_centre_D={:.4f} resolve_d_gt={}",
+                    scale.m_window.x, scale.m_window.y, removed, gap_centre_y, mean_d, gap_decoded.m_resolve_d_gt);
             }
 
-            return profile;
-        };
-
-        for (const auto &[window, raster, raster_height, extent]: scales) {
-            const auto full_frames = runDensityCohort(
-                fixture, coverageCohort(synthetic_particles(false), 1u, false, raster, raster_height, extent, window),
-                1u, false, nullptr, false);
-            const auto gap_frames = runDensityCohort(
-                fixture, coverageCohort(synthetic_particles(true), 1u, false, raster, raster_height, extent, window),
-                1u, false, nullptr, false);
-            PPR_TEST_ASSERT(full_frames.size() == 1u and gap_frames.size() == 1u);
-
-            const auto full_counts = decodeCoverageFrame(full_frames.front());
-            const auto gap_counts = decodeCoverageFrame(gap_frames.front());
-            PPR_TEST_ASSERT(full_counts.m_has_density and gap_counts.m_has_density);
-            PPR_TEST_ASSERT(std::abs(full_counts.m_theta_mean - 5.0 / 28.0) <= 0.002);
-
-            const std::vector<double> full_profile = row_density_fraction(full_frames.front(), full_counts);
-            const std::vector<double> gap_profile = row_density_fraction(gap_frames.front(), gap_counts);
-            PPR_TEST_ASSERT(not full_profile.empty() and not gap_profile.empty());
-
-            const auto interior_minimum = [](const std::vector<double> &profile) {
-                const std::size_t begin = profile.size() / 7u;
-                const std::size_t end = profile.size() - begin;
-                double minimum = 1.0;
-                for (std::size_t row = begin; row < end; ++row) {
-                    minimum = (std::min) (minimum, profile[row]);
-                }
-
-                return minimum;
-            };
-
-            const double full_minimum = interior_minimum(full_profile);
-            const double gap_minimum = interior_minimum(gap_profile);
-            PPR_TEST_ASSERT(full_minimum > 0.9);
-            PPR_TEST_ASSERT(gap_minimum < 0.1);
-            // Unanimous body inside the full lattice body.
-            PPR_TEST_ASSERT(full_counts.m_unanimous_by_bits[1u] > 0u);
-            PPR_TEST_ASSERT(full_counts.m_conic_body_texels > 0u);
+            PPR_TEST_ASSERT(synthetic_gap_d[0u] > synthetic_gap_d[1u]);
+            PPR_TEST_ASSERT(synthetic_gap_d[1u] > synthetic_gap_d[2u]);
 
             std::println(
-                "PARTICLE_COVERAGE_HARNESS synthetic window={}x{} full_interior_min_row_fraction={:.4f} "
-                "gap_interior_min_row_fraction={:.4f} theta_mean={:.6f} conic_body_mean={:.4f}",
-                window.x, window.y, full_minimum, gap_minimum, full_counts.m_theta_mean, full_counts.m_conic_mean_body);
+                "PARTICLE_COVERAGE_HARNESS synthetic window={}x{} interior_body_fraction={:.4f} "
+                "resolve_crosscheck_d_gt={} resolve_mean_source={:.4f}",
+                scale.m_window.x, scale.m_window.y, double(interior_body) / double(interior.m_samples),
+                full_decoded.m_resolve_d_gt, full_decoded.m_resolve_mean_source);
         }
 
-        // Frozen family table: representatives at tick 0 (packed) and tick 660
-        // for every Task 1 family, at both pinned scales. Informational for
-        // Task 3B; only decode sanity is asserted here.
+        // CPU-mirror comparison on the same synthetic geometry (point claims
+        // only, per the Task 2 contract): interior point covered, 2-row gap
+        // centre not covered.
+        {
+            const auto to_gpu_rows = [](const std::vector<DensityParticleSpec> &particles) {
+                std::vector<ParticleGpu> rows;
+                rows.reserve(particles.size());
+                for (const DensityParticleSpec &particle: particles) {
+                    ParticleGpu row{};
+                    row.m_position[0] = float(particle.m_x_m);
+                    row.m_position[1] = float(particle.m_y_m);
+                    row.m_radius_m = float(particle.m_radius_m);
+                    row.m_material_flags_temperature = particle.m_material & 0xfffu;
+                    rows.push_back(row);
+                }
+
+                return rows;
+            };
+
+            const auto [full_particles, _full_points] = synthetic_particles(0u);
+            const auto [gap2_particles, _gap2_points] = synthetic_particles(2u);
+            const std::vector<ParticleGpu> full_rows = to_gpu_rows(full_particles);
+            const std::vector<ParticleGpu> gap_rows = to_gpu_rows(gap2_particles);
+            PPR_TEST_ASSERT(neutralLiquidPointCoverageForTest(full_rows, {6.0, 6.0}, 0.5));
+            PPR_TEST_ASSERT(not neutralLiquidPointCoverageForTest(gap_rows, {6.0, 6.25}, 0.5));
+        }
+
+        // no_body exercise: two-material 2x2 texel arrangement swept over
+        // rotations/offsets at the 512 scale; contour coverage exists for the
+        // target material while reconstruction can fail on admitted weight.
+        {
+            const ScaleSpec &scale = scales[0u];
+            const double pitch = double(scale.m_extent_m) / double(scale.m_raster);
+            u64 no_body_samples = 0u;
+
+            for (u32 rotation = 0u; rotation < 4u; ++rotation) {
+                for (const double fraction: {0.0, 0.5}) {
+                    for (const double radius: {0.28209479177387814, 0.08, 0.05}) {
+                        std::vector<DensityParticleSpec> particles;
+                        std::vector<std::pair<double, double>> points;
+                        for (u32 corner = 0u; corner < 4u; ++corner) {
+                            const double x = 5.0 + fraction * pitch + double(corner & 1u) * pitch;
+                            const double y = 5.0 + fraction * pitch + double(corner >> 1u) * pitch;
+                            particles.push_back(
+                                DensityParticleSpec{
+                                    .m_x_m = x,
+                                    .m_y_m = y,
+                                    .m_radius_m = radius,
+                                    .m_material = corner == rotation ? 11u : 12u});
+                            points.push_back({x, y});
+                        }
+
+                        const BasinRois rois = computeBasinRois(points);
+                        const DensityFrameResult frame = run_cohort(coverageCohort(
+                            particles, 11u, false, scale.m_raster, scale.m_raster_height, scale.m_extent_m,
+                            scale.m_window, 0.0, 0.0));
+                        const FrameDecode decoded = decodeCoverageFrame(
+                            frame, rois, 0.0, 0.0, double(scale.m_extent_m), scale.m_span_h());
+                        for (const RoiCounts &counts: decoded.m_rois) {
+                            no_body_samples += counts.m_bits_histogram[4u];
+                        }
+                    }
+                }
+            }
+
+            // Documented outcome of the sweep: no_body (bits=4) is not
+            // producible through the pinned layer entry with admissible
+            // rows. Sample 0's reconstruction fraction is (0.875, 0.625)
+            // for every pixel (all tap weights positive, admitted weight
+            // and depth denominator therefore positive whenever a share
+            // exists), and a visual-id-mismatched row is culled at the
+            // vertex stage before it can write density. The bit remains
+            // reachable in the legacy composite classification (class-gate
+            // rejection), which the pinned layer entry does not exercise.
+            std::println("PARTICLE_COVERAGE_HARNESS synthetic_no_body_sweep samples_bits4={}", no_body_samples);
+            PPR_TEST_ASSERT(no_body_samples == 0u);
+        }
+
+        // ------------------------------------------------------------------
+        // frozen family table (all eight ticks, both scales)
+        // ------------------------------------------------------------------
         const std::array<std::string_view, 7u> family_stems{
             "lab_water", "lab_sand", "lab_magma", "lab_clay", "lab_snow", "probe_pebbles_gravel", "probe_pumice"};
+        const std::array<u32, 8u> ticks{0u, 60u, 120u, 180u, 300u, 480u, 600u, 660u};
+
+        const auto print_roi_line = [&](const std::string_view family, const u32 tick, const ScaleSpec &scale,
+                                        const std::string_view roi_name, const RoiCounts &counts,
+                                        const FrameDecode &decoded, const FrozenBasin &basin, const double origin_x,
+                                        const double rows_in_frame, const u64 rows_total) {
+            std::string histogram;
+            for (u32 bits = 0u; bits < 32u; ++bits) {
+                if (counts.m_bits_histogram[bits] != 0u) {
+                    histogram += std::format("{}:{};", bits, counts.m_bits_histogram[bits]);
+                }
+            }
+            if (histogram.empty()) {
+                histogram = "-";
+            }
+
+            std::println(
+                "PARTICLE_COVERAGE_HARNESS family={} tick={} window={}x{} origin_x={:.1f} rows={} "
+                "rows_in_frame={:.4f} roi={} samples={} near_theta={} "
+                "cross_le_body={} cross_le_marker={} cross_le_none={} cross_le_no_body={} "
+                "cross_le_no_marker={} cross_le_occluded={} cross_le_mixed={} "
+                "cross_gt_body={} cross_gt_marker={} cross_gt_none={} cross_gt_no_body={} "
+                "cross_gt_no_marker={} cross_gt_occluded={} cross_gt_mixed={} bits={} "
+                "bbox=({},{})-({},{}) hash={:016x}",
+                family, tick, scale.m_window.x, scale.m_window.y, origin_x, rows_total, rows_in_frame, roi_name,
+                counts.m_samples, counts.m_near_theta, counts.m_cross[0u][0u], counts.m_cross[0u][1u],
+                counts.m_cross[0u][2u], counts.m_cross[0u][3u], counts.m_cross[0u][4u], counts.m_cross[0u][5u],
+                counts.m_cross[0u][6u], counts.m_cross[1u][0u], counts.m_cross[1u][1u], counts.m_cross[1u][2u],
+                counts.m_cross[1u][3u], counts.m_cross[1u][4u], counts.m_cross[1u][5u], counts.m_cross[1u][6u],
+                histogram, decoded.m_bbox_min_x, decoded.m_bbox_min_y, decoded.m_bbox_max_x, decoded.m_bbox_max_y,
+                basin.m_content_hash);
+        };
 
         for (const std::string_view stem: family_stems) {
-            for (const u32 tick: {0u, 660u}) {
+            for (const u32 tick: ticks) {
                 const std::string file_name = std::format("{}_tick_{:04}.pprbasin", stem, tick);
                 const FrozenBasin basin = loadFrozenBasinSnapshot(file_name);
                 const auto &header = basin.m_header;
@@ -12085,9 +12410,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 PPR_TEST_ASSERT(material_id >= 1u and material_id <= 4095u);
 
                 std::vector<DensityParticleSpec> particles;
+                std::vector<std::pair<double, double>> points;
                 particles.reserve(basin.m_rows.size());
+                points.reserve(basin.m_rows.size());
                 for (const matter::GpuParticle &row: basin.m_rows) {
-                    PPR_TEST_ASSERT(std::round(row.m_material) == std::round(material_value));
                     particles.push_back(
                         DensityParticleSpec{
                             .m_x_m = double(row.m_position_x),
@@ -12097,29 +12423,68 @@ namespace pP::tests::detail::WorldLightingMaterial {
                             .m_displacement_x = row.m_displacement_x,
                             .m_displacement_y = row.m_displacement_y,
                             .m_enabled = row.m_enabled > 0.5f});
+                    points.push_back({double(row.m_position_x), double(row.m_position_y)});
                 }
 
-                for (const auto &[window, raster, raster_height, extent]: scales) {
-                    const auto frames = runDensityCohort(
-                        fixture,
-                        coverageCohort(
-                            particles, material_id, header.m_source_family != 0u, raster, raster_height, extent,
-                            window),
-                        1u, false, nullptr, false);
-                    PPR_TEST_ASSERT(frames.size() == 1u);
+                const BasinRois rois = computeBasinRois(points);
+                PPR_TEST_ASSERT(rois.m_has_crest);
 
-                    const CoverageDecode counts = decodeCoverageFrame(frames.front());
-                    PPR_TEST_ASSERT(std::abs(counts.m_theta_mean - 5.0 / 28.0) <= 0.002);
+                for (const ScaleSpec &scale: scales) {
+                    const double span_w = double(scale.m_extent_m);
+                    const double span_h = scale.m_span_h();
+                    const bool crest_window = scale.m_window.x == 512;
+                    const double origin_x = crest_window ? double(std::clamp(rois.m_crest_ref_cell_x + 1 - 31, 0, 60))
+                                                         : 0.0;
+                    const double origin_y = 0.0;
+
+                    u64 rows_in_frame = 0u;
+                    u64 crest_rows = 0u;
+                    u64 crest_rows_in_frame = 0u;
+                    for (const auto &[x, y]: points) {
+                        const bool inside = x >= origin_x and
+                                            x < origin_x + span_w and
+                                            y >= origin_y and
+                                            y < origin_y + span_h;
+                        rows_in_frame += inside ? 1u : 0u;
+                        const i32 cx = i32(std::floor(x));
+                        const i32 cy = i32(std::floor(y - 1.0));
+                        const bool near_ref = cx >= rois.m_crest_ref_cell_x - 4 and
+                                              cx <= rois.m_crest_ref_cell_x and
+                                              cy >= rois.m_crest_ref_cell_y - 4 and
+                                              cy <= rois.m_crest_ref_cell_y + 4;
+                        if (near_ref) {
+                            ++crest_rows;
+                            crest_rows_in_frame += inside ? 1u : 0u;
+                        }
+                    }
+
+                    if (crest_window) {
+                        PPR_TEST_ASSERT(crest_rows == 0u or crest_rows_in_frame * 20u >= crest_rows * 19u);
+                    } else {
+                        PPR_TEST_ASSERT(rows_in_frame * 20u >= points.size() * 19u);
+                    }
+
+                    const DensityFrameResult frame = run_cohort(coverageCohort(
+                        particles, material_id, header.m_source_family != 0u, scale.m_raster, scale.m_raster_height,
+                        scale.m_extent_m, scale.m_window, origin_x, origin_y));
+                    const FrameDecode decoded = decodeCoverageFrame(frame, rois, origin_x, origin_y, span_w, span_h);
+                    const double fraction = points.empty() ? 0.0 : double(rows_in_frame) / double(points.size());
 
                     std::println(
-                        "PARTICLE_COVERAGE_HARNESS family={} tick={} window={}x{} rows={} inner={} "
-                        "d_ge_theta={} unanimous_body={} unanimous_none={} unanimous_no_body={} "
-                        "unanimous_marker={} unanimous_no_marker={} unanimous_occluded={} mixed={} "
-                        "conic_body_mean={:.4f}",
-                        stem, tick, window.x, window.y, basin.m_rows.size(), counts.m_inner_texels,
-                        counts.m_density_ge_theta, counts.m_unanimous_by_bits[1u], counts.m_unanimous_by_bits[0u],
-                        counts.m_unanimous_by_bits[4u], counts.m_unanimous_by_bits[2u], counts.m_unanimous_by_bits[8u],
-                        counts.m_unanimous_by_bits[16u], counts.m_mixed_source, counts.m_conic_mean_body);
+                        "PARTICLE_COVERAGE_HARNESS resolve_crosscheck family={} tick={} window={}x{} "
+                        "d_gt={} texels={} mean_source={:.4f}",
+                        stem, tick, scale.m_window.x, scale.m_window.y, decoded.m_resolve_d_gt,
+                        decoded.m_resolve_texels, decoded.m_resolve_mean_source);
+
+                    print_roi_line(
+                        stem, tick, scale, "interior", decoded.m_rois[0u], decoded, basin, origin_x, fraction,
+                        points.size());
+                    print_roi_line(
+                        stem, tick, scale, "crest", decoded.m_rois[1u], decoded, basin, origin_x, fraction,
+                        points.size());
+                    print_roi_line(
+                        stem, tick, scale, "exterior", decoded.m_rois[2u], decoded, basin, origin_x, fraction,
+                        points.size());
                 }
             }
         }

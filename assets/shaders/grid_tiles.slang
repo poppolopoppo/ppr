@@ -1953,10 +1953,11 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
 // float colour target. Blended composite/scene entries add or premultiply
 // copies and corrupt the record. A UNORM8 target would quantise D/4 and
 // theta (5/28 -> 46/255) and needs an explicit deadband; do not use one
-// silently. The P1 single-sample layer entry averages four footprint
-// samples (0.25 * sum), so its bits are per-footprint-sample values
-// averaged together; the harness must define its aggregation rule and
-// must not decode that average as a per-pixel categorical source.
+// silently. Aggregation is pinned to footprint sample 0: the RHI cannot
+// read MSAA colour samples back individually, so in this mode the MSAA
+// entry writes sample 0's record scaled by four (the resolve average then
+// reproduces it exactly) and the single entry returns sample 0 only.
+// Scene entries are not authoritative for this record.
 //
 // Default accumulated shading is unchanged: this branch is reachable only
 // when the diagnostic mode word selects particle_coverage.
@@ -2397,8 +2398,19 @@ ParticleLayerSample particleSurfaceLayerSample(
     if (any(pixel < 0) || any(pixel >= extent))
         return 0.0;
 
-    return particleSurfaceLayerSample(EvaluateAttributeAtSample(input.uv, index), g_sampler, pixel, extent, index,
-        g_particle_visibility_msaa.Load(pixel, int(index))).m_color;
+    float4 color = particleSurfaceLayerSample(EvaluateAttributeAtSample(input.uv, index), g_sampler, pixel, extent,
+        index, g_particle_visibility_msaa.Load(pixel, int(index))).m_color;
+
+    // Debug readout fallback: the RHI cannot read MSAA colour samples back
+    // individually (verified: per-sample readTexture returns zeros), so in
+    // particle_coverage mode sample 0 writes the record scaled by the
+    // sample count and the other samples write zero; the hardware resolve
+    // average is then exactly sample 0's record. Default shading is
+    // untouched (the branch is mode-5 only).
+    if (particleCoverageDebugActive())
+        return index == 0u ? 4.0 * color : 0.0;
+
+    return color;
 }
 
 [shader("fragment")] float4 fragmentParticleSurfaceLayerSingle(
@@ -2412,10 +2424,15 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     float depth = g_particle_visibility.Load(int3(pixel, 0));
     float2 pixel_uv = 1.0 / g_grid_frame.m_viewport.zw;
-    // P1 aggregation: the four footprint samples average (0.25 * sum), so a
-    // particle_coverage record read through this entry is the mean of four
-    // per-sample records, not one categorical source. The Task 3 harness
-    // must define how it aggregates/decodes this average.
+    // Debug readout (see fragmentParticleSurfaceLayerMsaa): in
+    // particle_coverage mode this entry returns footprint sample 0's record
+    // only, so the 1x target carries one sample's record, not the
+    // production 0.25-sum average over the four footprint samples.
+    if (particleCoverageDebugActive()) {
+        float2 uv0 = input.uv + (kParticleSurfaceSamplePositions[0] - 0.5) * pixel_uv;
+        return particleSurfaceLayerSample(uv0, g_sampler, pixel, extent, 0u, depth).m_color;
+    }
+
     float4 color = 0.0;
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = input.uv + (kParticleSurfaceSamplePositions[index] - 0.5) * pixel_uv;

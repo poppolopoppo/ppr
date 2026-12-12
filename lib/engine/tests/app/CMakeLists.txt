@@ -818,8 +818,18 @@ ppr_add_test_entry(TARGET engine.tests.app
     NAME particle_coverage_harness
     ARGS --run-test app/world_lighting_material/particle_coverage_frozen_row_harness --watchdog-timeout 0
     RESOURCE_LOCK gpu
-    TIMEOUT 900
-    LABELS unit engine app gpu_device diagnostic
+    TIMEOUT 1200
+    LABELS engine app gpu_device diagnostic
+)
+
+# The harness consumes the generator's snapshots: running it alone pulls the
+# generator in as a fixture instead of failing on a clean tree. (No `unit`
+# label: a snapshot-dependent diagnostic is not a unit gate.)
+set_tests_properties(engine.tests.app.particle_basin_void_diagnostic PROPERTIES
+    FIXTURES_SETUP particle_basin_snapshots
+)
+set_tests_properties(engine.tests.app.particle_coverage_harness PROPERTIES
+    FIXTURES_REQUIRED particle_basin_snapshots
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
