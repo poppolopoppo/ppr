@@ -8688,19 +8688,22 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return density;
     }
 
-    // CPU mirror of the renderer's body-coverage decision for one point: the
-    // contour body is present iff the reconstructed density at the point
-    // exceeds theta and at least one contributing row supplies the label the
-    // reconstruction selects (grid_tiles.slang particleSurfaceReconstruct
-    // fails silently otherwise). The sum reuses densityWeightCells with the
-    // neutral cue, exactly as densityLatticeSample, over the frozen rows
-    // themselves; point, row positions, radii and rest_pitch share one world
-    // unit, and a row without a positive finite radius takes the square-
-    // lattice radius rest_pitch/sqrt(pi) (reference volume rest_pitch^2).
-    // The GPU field additionally passes two separable Gaussian filters, so
-    // this point decision is only claimed where the margin to theta exceeds
-    // the filter's reach, as in the lab-coverage test below.
-    [[nodiscard]] bool particleSurfaceCoverageForTest(
+    // Neutral-liquid point coverage, CPU side only. This is NOT a general
+    // renderer oracle and claims no agreement with the GPU: it answers one
+    // narrow question for undeformed liquid rows — does the raw neutral-
+    // kernel density at the point exceed theta with a contributing labelled
+    // row present? It ignores the stored conics (orientation/stretch), the
+    // solid kernel, the two separable Gaussian filter passes, label-winner
+    // and draw-class selection, raster quadrature, and terrain occlusion.
+    // The sum reuses densityWeightCells with the neutral cue, exactly as
+    // densityLatticeSample, over the frozen rows themselves; point, row
+    // positions, radii and rest_pitch share one world unit, and a row
+    // without a positive finite radius takes the square-lattice radius
+    // rest_pitch/sqrt(pi) (reference volume rest_pitch^2). It must not be
+    // trusted within the filters' reach of the theta boundary (see the
+    // marginal point in the lab-coverage test); Task 3's GPU readback is
+    // the ground truth there.
+    [[nodiscard]] bool neutralLiquidPointCoverageForTest(
         const std::span<const ParticleGpu> rows, const Double2 point, const double rest_pitch) noexcept {
         if (not (rest_pitch > 0.0) or not std::isfinite(rest_pitch)) {
             return false;
@@ -10187,12 +10190,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr double spacing = 0.5;
         constexpr double radius = 0.28209479177387814;
 
-        const auto lattice_rows = [](const bool remove_two_cell_row) {
+        const auto lattice_rows = [](const bool remove_gap_strip) {
             std::vector<ParticleGpu> rows;
 
             for (int row = -6; row <= 6; ++row) {
                 const double y = double(row) * spacing;
-                if (remove_two_cell_row and (row == 0 or row == 1)) {
+                if (remove_gap_strip and (row == 0 or row == 1)) {
                     continue;
                 }
 
@@ -10212,12 +10215,22 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const std::vector<ParticleGpu> frozen_rows = lattice_rows(true);
         const std::vector<ParticleGpu> full_rows = lattice_rows(false);
 
-        // The removed strip spans rows y=0 and y=0.5 (two cells tall), so the
-        // gap centre sits 0.75 cell from the nearest remaining row; the
-        // outside point is a junction of the surviving lattice below it.
+        // The removed rows y=0 and y=0.5 are two 0.5-pitch rows: a 1.0-cell
+        // tall strip, leaving the survivor rows at y=-0.5 and y=1.0 a
+        // survivor-to-survivor distance of 1.5 cells apart. The gap centre
+        // (0, 0.25) sits 0.75 cell from each survivor row; the outside point
+        // is a junction of the surviving lattice below the strip. Filter
+        // reach does NOT prove the gap centre empty (support 0.4305 cell +
+        // two Gaussian passes reaching 0.45 cell each, 1.3305 in all, exceeds
+        // the 0.75 distance), so the filtered estimates below are computed
+        // with the CPU filter weights instead of argued from reach. This
+        // test makes no GPU comparison; it is a CPU-side consistency check
+        // between the raw frozen-row sum, its filtered estimate, and the
+        // neutral-liquid point helper.
         const Double2 gap_centre{0.0, 0.25};
         const Double2 outside_gap{0.25, -1.25};
         const Double2 lattice_centre{0.0, 0.0};
+        const Double2 marginal_point{0.25, -0.075};
 
         // densityLatticeSample sums the unconditional full lattice, so the
         // removed-row density must be summed over the frozen rows themselves
@@ -10236,12 +10249,51 @@ namespace pP::tests::detail::WorldLightingMaterial {
             return density;
         };
 
+        // The documented two-pass Gaussian over the raw frozen-row field, at
+        // a stated frame density (16 samples per cell, halo ceil(3 sigma *
+        // samples)), using the same weights the shader filter restates.
+        constexpr double samples_per_cell = 16.0;
+        const u32 halo = static_cast<u32>(std::ceil(0.45 * samples_per_cell));
+        const std::vector<double> filter_weights = surfaceFilterWeights(samples_per_cell, halo);
+        const auto filtered_frozen_density = [&](const std::span<const ParticleGpu> rows, const Double2 point) {
+            double numerator = 0.0;
+            double denominator = 0.0;
+
+            for (u32 row = 0u; row < filter_weights.size(); ++row) {
+                for (u32 column = 0u; column < filter_weights.size(); ++column) {
+                    const double weight = filter_weights[row] * filter_weights[column];
+                    denominator += weight;
+                    numerator += weight * frozen_density(
+                                              rows, {point.x + (double(column) - double(halo)) / samples_per_cell,
+                                                        point.y - (double(row) - double(halo)) / samples_per_cell});
+                }
+            }
+
+            return denominator > 0.0 ? numerator / denominator : 0.0;
+        };
+
+        const double filtered_gap = filtered_frozen_density(frozen_rows, gap_centre);
+        const double filtered_outside = filtered_frozen_density(frozen_rows, outside_gap);
+        const double filtered_marginal = filtered_frozen_density(frozen_rows, marginal_point);
+
         PPR_TEST_ASSERT(densityLatticeSample(gap_centre) >= kDensityThreshold);
         PPR_TEST_ASSERT(frozen_density(frozen_rows, gap_centre) < kDensityThreshold);
         PPR_TEST_ASSERT(frozen_density(frozen_rows, outside_gap) >= kDensityThreshold);
-        PPR_TEST_ASSERT(not particleSurfaceCoverageForTest(frozen_rows, gap_centre, spacing));
-        PPR_TEST_ASSERT(particleSurfaceCoverageForTest(frozen_rows, outside_gap, spacing));
-        PPR_TEST_ASSERT(particleSurfaceCoverageForTest(full_rows, lattice_centre, spacing));
+        // Non-marginal controls: the filtered estimate agrees with the raw
+        // decision, with a stated margin at the gap centre.
+        PPR_TEST_ASSERT(filtered_gap < kDensityThreshold);
+        PPR_TEST_ASSERT(kDensityThreshold - filtered_gap > 0.15);
+        PPR_TEST_ASSERT(filtered_outside > kDensityThreshold);
+        PPR_TEST_ASSERT(not neutralLiquidPointCoverageForTest(frozen_rows, gap_centre, spacing));
+        PPR_TEST_ASSERT(neutralLiquidPointCoverageForTest(frozen_rows, outside_gap, spacing));
+        PPR_TEST_ASSERT(neutralLiquidPointCoverageForTest(full_rows, lattice_centre, spacing));
+        // Marginal point: filtered D sits within 0.02 of theta while the raw
+        // density is zero, so the neutral helper's false is explicitly NOT a
+        // coverage claim there; the GPU contour decision in this band is
+        // Task 3's readback to settle, not this helper's.
+        PPR_TEST_ASSERT(std::abs(filtered_marginal - kDensityThreshold) <= 0.02);
+        PPR_TEST_ASSERT(frozen_density(frozen_rows, marginal_point) < kDensityThreshold);
+        PPR_TEST_ASSERT(not neutralLiquidPointCoverageForTest(frozen_rows, marginal_point, spacing));
     };
 
     PPR_UNIT_TEST (particle_surface_label_selection_keeps_the_first_stable_row) {

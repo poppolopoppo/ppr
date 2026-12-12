@@ -527,6 +527,9 @@ export namespace pP {
         initial_matter,
         particle_coverage
     };
+    // The shader twins (kParticleCoverageDebugMode in grid_tiles.slang) key on
+    // this ordinal; reordering the enum must fail here, not silently there.
+    static_assert(static_cast<u32>(EGridDiagnosticMode::particle_coverage) == 5u);
     struct alignas(16) GridDiagnosticColor {
         u32 m_color_rgba{};
         float m_fill_height_fine{4096.0f};

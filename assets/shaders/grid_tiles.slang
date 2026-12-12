@@ -63,6 +63,9 @@ struct GridFrame {
     float4 m_ambient_irradiance; // RGB: ambient fill; W: inverse visible window width, or zero with spotlight off.
     GridRenderTuning m_tuning;
 };
+// EGridDiagnosticMode::particle_coverage (ordinal pinned by a C++
+// static_assert in App.Renderer.GridPass.cppm).
+static const uint kParticleCoverageDebugMode = 5u;
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
 static const uint kGridFrameHasCellRoles = 8u;
@@ -387,7 +390,10 @@ float4 shadeGridReactive(
     float2 world_pixel_x = ddx(input.fine_position);
     float2 world_pixel_y = ddy(input.fine_position);
     uint diagnostic_mode = g_grid_frame.m_surface_mode >> 2u;
-    if (diagnostic_mode != 0u)
+    // particle_coverage is a measurement view over the particle field, not a
+    // terrain preview: forcing terrain reactive would change the background
+    // the record is read against, so mode 5 is excluded here.
+    if (diagnostic_mode != 0u && diagnostic_mode != kParticleCoverageDebugMode)
         reactive_coverage = 1;
 
     // ------------------------------------------------------------------
@@ -1897,41 +1903,113 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
 // ------------------------------------------------------------------
 // particle coverage diagnostic record (EGridDiagnosticMode::particle_coverage)
 // ------------------------------------------------------------------
-// A measurement view, not a shading path: the composite below still runs its
-// ordinary body/marker selection, and this record only replaces the colour
-// it returns. Channels are (D/4, theta, coverage_source, detF), where D is
-// the filtered density bilinearly sampled at the sample, theta is
-// kParticleDensityThreshold, detF is sqrt(det M) of the nearest contributing
-// row's conic (0 when no row contributes), and coverage_source is:
+// A measurement view, not a shading path: each composite below still runs
+// its ordinary body/marker selection and visibility decisions, and this
+// record only replaces the colour it finally returns. One definition for
+// both entries. Channels are
+// (D/4, theta, coverage_source_bits, conic_inverse_scale):
 //
-//   0 none       no contour body and no marker coverage
-//   1 body       a body piece shaded visibly
-//   2 marker     only a marker piece shaded visibly
-//   3 no-body    contour body coverage was present but reconstruction or
-//                shading rejected every share: the silent no-body exits in
-//                fragmentParticleSurfaceComposite (a failed reconstruct
-//                zeroes coverage.x; the 1x path zeroes it when no quadrant
-//                reconstructs) and the rejected-body share in
-//                particleSurfaceLayerSample all land here, instead of
-//                discarding without a trace
-//   4 no-marker  marker coverage was present but its geometry/shading
-//                rejected it, and no contour body was present
+//   D                    the filtered density bilinearly sampled at the
+//                        sample from the g_particle_thermal.a taps of the
+//                        same cell particleSurfaceFootprint contours;
+//                        theta = kParticleDensityThreshold applies to
+//                        this D (never to unfiltered g_particle_base).
+//   conic_inverse_scale  sqrt(det M) of the reconstructed row's stored
+//                        conic, i.e. 1/det F for the conic's own
+//                        deformation F = rotation*diag(k, eta) of the
+//                        neutral disk. This is the stored inverse metric
+//                        used to normalise the kernel weight, NOT a
+//                        solver deformation determinant (not detJ). 0
+//                        when no visible piece supplied a row; a
+//                        separate found flag selects the row, so 0.0 is
+//                        never overloaded as "unset".
+//   coverage_source_bits independent bits (0 = none):
+//                        body_visible=1   a body piece shaded and passed
+//                                         the entry's visibility checks
+//                        marker_visible=2 a marker piece shaded and
+//                                         passed them
+//                        no_body=4        contour body coverage was
+//                                         present but no body piece was
+//                                         ever shaded: reconstruct failed
+//                                         (the two silent exits in
+//                                         fragmentParticleSurfaceComposite
+//                                         and the per-share failures in
+//                                         particleSurfaceLayerSample) or
+//                                         the class gate rejected the
+//                                         owner
+//                        no_marker=8      marker coverage was present
+//                                         but no marker piece was ever
+//                                         shaded because the class gate
+//                                         rejected the owner
+//                        occluded=16      a piece was shaded but did not
+//                                         become visible: zero alpha
+//                                         (opacity/geometry/clip), or
+//                                         rejection by the visibility
+//                                         test (layer path: occluder
+//                                         depth or non-finite colour)
+//
+// Readback contract (Task 3 harness): capture through the blend-disabled
+// layer-replace entries (fragmentParticleSurfaceLayerMsaa/Single) into a
+// float colour target. Blended composite/scene entries add or premultiply
+// copies and corrupt the record. A UNORM8 target would quantise D/4 and
+// theta (5/28 -> 46/255) and needs an explicit deadband; do not use one
+// silently. The P1 single-sample layer entry averages four footprint
+// samples (0.25 * sum), so its bits are per-footprint-sample values
+// averaged together; the harness must define its aggregation rule and
+// must not decode that average as a per-pixel categorical source.
 //
 // Default accumulated shading is unchanged: this branch is reachable only
 // when the diagnostic mode word selects particle_coverage.
-static const uint kParticleCoverageDebugMode = 5u;
 static const uint kParticleCoverageSourceNone = 0u;
-static const uint kParticleCoverageSourceBody = 1u;
-static const uint kParticleCoverageSourceMarker = 2u;
-static const uint kParticleCoverageSourceNoBody = 3u;
-static const uint kParticleCoverageSourceNoMarker = 4u;
+static const uint kParticleCoverageSourceBodyVisible = 1u;
+static const uint kParticleCoverageSourceMarkerVisible = 2u;
+static const uint kParticleCoverageSourceNoBody = 4u;
+static const uint kParticleCoverageSourceNoMarker = 8u;
+static const uint kParticleCoverageSourceOccluded = 16u;
 
 bool particleCoverageDebugActive() {
     return (g_grid_frame.m_surface_mode >> 2u) == kParticleCoverageDebugMode;
 }
 
-float4 particleCoverageDebugRecord(float density, uint source, float det_f) {
-    return float4(0.25 * density, kParticleDensityThreshold, float(source), det_f);
+float4 particleCoverageDebugRecord(float density, uint source_bits, float conic_inverse_scale) {
+    return float4(0.25 * density, kParticleDensityThreshold, float(source_bits), conic_inverse_scale);
+}
+
+// The reconstructed row's conic: the tap particleSurfaceReconstruct itself
+// selects, i.e. the maximum-beta tap among the admitted taps carrying the
+// reconstructed label with a positive density attribute (its scan keeps
+// the later tap on ties, mirrored by >= here). Returns 0 and clears
+// `found` when no such tap exists.
+float particleCoverageConicScale(
+    ParticleSurfaceTaps taps, uint material, float4 beta, inout bool found) {
+    float best_weight = 0.0;
+    uint best_tap = 0u;
+    found = false;
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        if (taps.labels[tap] == material && taps.attributes[tap].a > 0.0 && beta[tap] >= best_weight) {
+            best_weight = beta[tap];
+            best_tap = tap;
+            found = true;
+        }
+    }
+
+    return found ? particleConic(taps.rows[best_tap]).m_sqrt_determinant : 0.0;
+}
+
+// The filtered density the contour thresholds, bilinearly sampled at
+// `fraction` from the same four thermal taps particleSurfaceFootprint
+// loads for this cell.
+float particleCoverageFilteredDensity(int2 cell, int2 extent, float2 fraction) {
+    float4 density = 0.0;
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        const int2 texel = cell + int2(int(tap & 1u), int(tap >> 1u));
+        if (all(texel >= 0) && all(texel < extent))
+            density[tap] = g_particle_thermal.Load(int3(texel, 0)).a;
+    }
+
+    return dot(particleSurfaceWeights(clamp(fraction, 0.0, 1.0)), density);
 }
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceComposite(
@@ -1947,31 +2025,33 @@ float4 particleCoverageDebugRecord(float density, uint source, float det_f) {
     ParticleSurfaceMarker marker = (ParticleSurfaceMarker) 0;
     float2 coverage = 0.0;
     ParticleSurfaceReconstruction field = (ParticleSurfaceReconstruction) 0;
+    const bool debug = particleCoverageDebugActive();
     float debug_density = 0.0;
-    float debug_det_f = 0.0;
-    bool debug_contour = false;
-    bool debug_rejected_body = false;
     bool debug_density_captured = false;
+    float debug_body_conic_scale = 0.0;
+    bool debug_body_conic_found = false;
+    bool debug_contour = false;
+    bool debug_reconstruct_failed = false;
     uint count = g_particle_surface.m_sample_count;
     if (count == 4u) {
         marker = particleSurfaceMarkerAt(pixel, index);
         int2 cell;
         coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
         float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
-        const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
         debug_contour = coverage.x > 0.0;
-        if (particleCoverageDebugActive()) {
-            const float4 beta = particleSurfaceWeights(clamp(fraction, 0.0, 1.0));
-            [unroll]
-            for (uint tap = 0u; tap < 4u; ++tap) {
-                debug_density += beta[tap] * taps.attributes[tap].a;
-                if (debug_det_f == 0.0 && taps.attributes[tap].a > 0.0)
-                    debug_det_f = particleConic(taps.rows[tap]).m_sqrt_determinant;
-            }
+        if (debug) {
+            debug_density = particleCoverageFilteredDensity(cell, extent, fraction);
+            debug_density_captured = true;
         }
-        if (coverage.x > 0.0 && !particleSurfaceReconstruct(cell, extent, taps, fraction, field)) {
-            coverage.x = 0.0;
-            debug_rejected_body = true;
+        if (coverage.x > 0.0) {
+            const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
+            if (!particleSurfaceReconstruct(cell, extent, taps, fraction, field)) {
+                coverage.x = 0.0;
+                debug_reconstruct_failed = true;
+            } else if (debug) {
+                debug_body_conic_scale = particleCoverageConicScale(
+                    taps, field.m_material, particleSurfaceWeights(fraction), debug_body_conic_found);
+            }
         }
     } else {
         // Offscreen 1x callers get the entire pixel footprint, with the
@@ -1985,20 +2065,20 @@ float4 particleCoverageDebugRecord(float density, uint source, float det_f) {
             debug_contour = debug_contour || part.x > 0.0;
             ParticleSurfaceReconstruction candidate;
             float2 fraction = 0.5 * float2(pixel - cell) + 0.25;
-            const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
-            if (particleCoverageDebugActive() && part.x > 0.0 && !debug_density_captured) {
-                const float4 beta = particleSurfaceWeights(clamp(fraction, 0.0, 1.0));
-                [unroll]
-                for (uint tap = 0u; tap < 4u; ++tap) {
-                    debug_density += beta[tap] * taps.attributes[tap].a;
-                    if (debug_det_f == 0.0 && taps.attributes[tap].a > 0.0)
-                        debug_det_f = particleConic(taps.rows[tap]).m_sqrt_determinant;
-                }
+            if (debug && part.x > 0.0 && !debug_density_captured) {
+                debug_density = particleCoverageFilteredDensity(cell, extent, fraction);
                 debug_density_captured = true;
             }
-            if (part.x > strongest && particleSurfaceReconstruct(cell, extent, taps, fraction, candidate)) {
-                field = candidate;
-                strongest = part.x;
+            if (part.x > strongest) {
+                const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
+                if (particleSurfaceReconstruct(cell, extent, taps, fraction, candidate)) {
+                    field = candidate;
+                    strongest = part.x;
+                    if (debug) {
+                        debug_body_conic_scale = particleCoverageConicScale(
+                            taps, field.m_material, particleSurfaceWeights(fraction), debug_body_conic_found);
+                    }
+                }
             }
             if (part.y > strongest_marker) {
                 marker = candidate_marker;
@@ -2008,36 +2088,52 @@ float4 particleCoverageDebugRecord(float density, uint source, float det_f) {
         }
         if (strongest == 0.0) {
             coverage.x = 0.0;
-            debug_rejected_body = debug_contour;
+            debug_reconstruct_failed = debug_contour;
         }
     }
 
-    if (particleCoverageDebugActive()) {
-        const uint source = coverage.x > 0.0 && field.m_material != 0u ? kParticleCoverageSourceBody
-            : debug_rejected_body ? kParticleCoverageSourceNoBody
-            : coverage.y > 0.0 && marker.m_material != 0u ? kParticleCoverageSourceMarker
-            : kParticleCoverageSourceNone;
-        float det_f = debug_det_f;
-        if (det_f == 0.0 && source == kParticleCoverageSourceMarker)
-            det_f = particleConic(marker.m_row).m_sqrt_determinant;
+    uint owner = coverage.x > 0.0 ? field.m_material : marker.m_material;
+    const bool class_ok =
+        owner != 0u && particleSurfaceClass(owner) == g_particle_surface.m_composite_class;
+
+    ParticleSurfacePiece body = {float4(0.0), 1.0, float3(0.0)};
+    ParticleSurfacePiece presence = {float4(0.0), 1.0, float3(0.0)};
+    const bool body_shaded = class_ok && coverage.x > 0.0;
+    const bool marker_shaded = class_ok && coverage.y > 0.0;
+    if (body_shaded)
+        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x);
+    if (marker_shaded)
+        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y);
+
+    if (debug) {
+        const bool body_visible = body.m_color.a > 0.0 && all(isfinite(body.m_color));
+        const bool marker_visible = presence.m_color.a > 0.0 && all(isfinite(presence.m_color));
+        uint bits = kParticleCoverageSourceNone;
+        if (body_visible)
+            bits |= kParticleCoverageSourceBodyVisible;
+        if (marker_visible)
+            bits |= kParticleCoverageSourceMarkerVisible;
+        if (debug_reconstruct_failed || (debug_contour && !class_ok))
+            bits |= kParticleCoverageSourceNoBody;
+        if (coverage.y > 0.0 && !class_ok)
+            bits |= kParticleCoverageSourceNoMarker;
+        if ((body_shaded && !body_visible) || (marker_shaded && !marker_visible))
+            bits |= kParticleCoverageSourceOccluded;
+
+        float conic_scale = 0.0;
+        if (body_visible && debug_body_conic_found)
+            conic_scale = debug_body_conic_scale;
+        else if (marker_visible)
+            conic_scale = particleConic(marker.m_row).m_sqrt_determinant;
 
         ParticleSurfaceCompositeOutput debug_output;
-        debug_output.m_color = particleCoverageDebugRecord(debug_density, source, det_f);
+        debug_output.m_color = particleCoverageDebugRecord(debug_density, bits, conic_scale);
         debug_output.m_depth = 1.0;
         return debug_output;
     }
 
-    uint owner = coverage.x > 0.0 ? field.m_material : marker.m_material;
-    if (owner == 0u || particleSurfaceClass(owner) != g_particle_surface.m_composite_class)
+    if (!class_ok)
         discard;
-
-    ParticleSurfacePiece body = {float4(0.0), 1.0, float3(0.0)};
-    if (coverage.x > 0.0)
-        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x);
-
-    ParticleSurfacePiece presence = {float4(0.0), 1.0, float3(0.0)};
-    if (coverage.y > 0.0)
-        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y);
 
     ParticleSurfaceCompositeOutput output;
     output.m_color = body.m_color + presence.m_color;
@@ -2156,13 +2252,19 @@ ParticleLayerSample particleSurfaceLayerSample(
     bool mixed_material = false;
     float rejected_body_share = 0.0;
     const float contour_coverage = coverage.x;
-    float body_alpha = 0.0;
-    bool marker_visible = false;
-    float debug_det_f = 0.0;
+    const bool debug = particleCoverageDebugActive();
+    bool debug_body_visible = false;
+    bool debug_marker_visible = false;
+    bool debug_occluded = false;
+    bool debug_reconstruct_failed = false;
+    bool debug_no_shares = false;
+    float debug_body_conic_scale = 0.0;
+    bool debug_body_conic_found = false;
     if (coverage.x > 0.0) {
         const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
         const float4 shares = particleBodyShares(taps, field_index);
         const bool has_body = any(shares > 0.0);
+        debug_no_shares = !has_body;
         bool fully_opaque = coverage.x == 1.0 && has_body;
         rejected_body_share = has_body ? 0.0 : 1.0;
         float farthest = 0.0;
@@ -2174,17 +2276,22 @@ ParticleLayerSample particleSurfaceLayerSample(
             if (!particleSurfaceReconstruct(cell, extent, taps, fraction, field, taps.labels[tap])) {
                 fully_opaque = false;
                 rejected_body_share += shares[tap];
-                if (particleCoverageDebugActive() && debug_det_f == 0.0 && taps.attributes[tap].a > 0.0)
-                    debug_det_f = particleConic(taps.rows[tap]).m_sqrt_determinant;
+                debug_reconstruct_failed = true;
                 continue;
             }
-
-            if (particleCoverageDebugActive() && debug_det_f == 0.0)
-                debug_det_f = particleConic(taps.rows[tap]).m_sqrt_determinant;
 
             const ParticleSurfacePiece body =
                 shadeParticleSurfaceBody(uv, sampler, pixel, index, field, area, crop_origin);
             const float4 visible = visibleParticlePiece(body, occluder_depth);
+            if (visible.a > 0.0) {
+                debug_body_visible = true;
+                if (debug && !debug_body_conic_found) {
+                    debug_body_conic_scale = particleCoverageConicScale(
+                        taps, field.m_material, particleSurfaceWeights(fraction), debug_body_conic_found);
+                }
+            } else {
+                debug_occluded = true;
+            }
             result.m_color += visible;
             rejected_body_share += visible.a > 0.0 ? 0.0 : shares[tap];
             if (write_motion && visible.a > 0.0) {
@@ -2209,8 +2316,6 @@ ParticleLayerSample particleSurfaceLayerSample(
             result.m_opaque_depth = farthest;
     }
 
-    body_alpha = result.m_color.a;
-
     float marker_coverage = coverage.y;
     if (rejected_body_share > 0.0 && marker.m_energy > 0.0) {
         // Restore only the rejected share of contour–marker overlap before
@@ -2227,7 +2332,11 @@ ParticleLayerSample particleSurfaceLayerSample(
         ParticleSurfacePiece presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
             marker_coverage, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
-        marker_visible = marker_visible || visible.a > 0.0;
+        if (visible.a > 0.0) {
+            debug_marker_visible = true;
+        } else {
+            debug_occluded = true;
+        }
         result.m_color += visible;
         if (write_motion && visible.a > 0.0)
             mixed_material = mixed_material || (visible_material != 0u && visible_material != marker.m_material);
@@ -2243,26 +2352,28 @@ ParticleLayerSample particleSurfaceLayerSample(
             result.m_opaque_depth = presence.m_depth;
     }
 
-    if (particleCoverageDebugActive()) {
-        float4 density_taps = 0.0;
-        [unroll]
-        for (uint tap = 0u; tap < 4u; ++tap) {
-            const int2 texel = cell + int2(int(tap & 1u), int(tap >> 1u));
-            if (all(texel >= 0) && all(texel < extent))
-                density_taps[tap] = g_particle_thermal.Load(int3(texel, 0)).a;
-        }
+    if (debug) {
+        const float density = particleCoverageFilteredDensity(cell, extent, fraction);
 
-        const float density = dot(particleSurfaceWeights(clamp(fraction, 0.0, 1.0)), density_taps);
-        float det_f = debug_det_f;
-        if (det_f == 0.0 && marker.m_material != 0u)
-            det_f = particleConic(marker.m_row).m_sqrt_determinant;
+        uint bits = kParticleCoverageSourceNone;
+        if (debug_body_visible)
+            bits |= kParticleCoverageSourceBodyVisible;
+        if (debug_marker_visible)
+            bits |= kParticleCoverageSourceMarkerVisible;
+        if (debug_reconstruct_failed || debug_no_shares)
+            bits |= kParticleCoverageSourceNoBody;
+        if (coverage.y > 0.0 && !(marker_coverage > 0.0))
+            bits |= kParticleCoverageSourceNoMarker;
+        if (debug_occluded)
+            bits |= kParticleCoverageSourceOccluded;
 
-        const uint source = body_alpha > 0.0 ? kParticleCoverageSourceBody
-            : contour_coverage > 0.0 ? kParticleCoverageSourceNoBody
-            : marker_visible ? kParticleCoverageSourceMarker
-            : marker_coverage > 0.0 ? kParticleCoverageSourceNoMarker
-            : kParticleCoverageSourceNone;
-        result.m_color = particleCoverageDebugRecord(density, source, det_f);
+        float conic_scale = 0.0;
+        if (debug_body_visible && debug_body_conic_found)
+            conic_scale = debug_body_conic_scale;
+        else if (debug_marker_visible)
+            conic_scale = particleConic(marker.m_row).m_sqrt_determinant;
+
+        result.m_color = particleCoverageDebugRecord(density, bits, conic_scale);
         result.m_motion = 0.0;
         result.m_layers = (ParticleReconstructionLayers) 0;
         result.m_opaque_depth = 1.0;
@@ -2301,6 +2412,10 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     float depth = g_particle_visibility.Load(int3(pixel, 0));
     float2 pixel_uv = 1.0 / g_grid_frame.m_viewport.zw;
+    // P1 aggregation: the four footprint samples average (0.25 * sum), so a
+    // particle_coverage record read through this entry is the mean of four
+    // per-sample records, not one categorical source. The Task 3 harness
+    // must define how it aggregates/decodes this average.
     float4 color = 0.0;
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = input.uv + (kParticleSurfaceSamplePositions[index] - 0.5) * pixel_uv;
@@ -2318,8 +2433,9 @@ ParticleSurfaceCompositeOutput particleSceneOutput(ParticleLayerSample particle,
     // A depth-only draw protects the entire sample only with full opaque
     // coverage. Fractional coverage cannot be stored in D32.
     if (!(particle.m_color.a > 0.0) || (depth_only && particle.m_opaque_depth == 1.0)) {
-        // The coverage record's alpha is detF, which is legitimately zero
-        // where no row contributes; the colour pass must still write it.
+        // The coverage record's alpha is conic_inverse_scale, which is
+        // legitimately zero where no visible piece supplied a row; the
+        // colour pass must still write it.
         if (!depth_only && particleCoverageDebugActive() && all(isfinite(particle.m_color)))
             return {particle.m_color, 1.0};
         discard;
