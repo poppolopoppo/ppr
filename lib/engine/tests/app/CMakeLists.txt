@@ -211,6 +211,14 @@ set(ppr_matter_grid_filter "app/matter_gpu/sparse_capacity_layout_and_independen
 set(ppr_matter_constitutive_filter "app/matter_gpu/constitutive_invalid_operands_do_not_enter_unsafe_operations,app/matter_gpu/constitutive_derived_operand_overflow_rejects_state,app/matter_gpu/constitutive_rejection_preserves_committed_epoch_and_rows,app/matter_gpu/quadratic_transfer_reproduces_affine_fields_and_moments")
 
 ppr_add_test_entry(TARGET engine.tests.app
+    NAME particle_basin_void_diagnostic
+    ARGS --run-test app/matter_gpu/particle_basin_void_diagnostic --watchdog-timeout 0
+    RESOURCE_LOCK gpu
+    TIMEOUT 900
+    LABELS unit engine app gpu_device diagnostic
+)
+
+ppr_add_test_entry(TARGET engine.tests.app
     NAME matter_calibrated_laws_gpu
     FILTER "app/matter_gpu/calibrated_caps_hardening_and_two_regime_edges,app/matter_gpu/calibrated_admission_and_clay_sand_divergence,app/matter_gpu/calibrated_loaded_clay_and_snow_complete_with_finite_state"
     LOOPS

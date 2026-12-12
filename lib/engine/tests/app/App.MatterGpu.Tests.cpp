@@ -4014,8 +4014,545 @@ namespace pP::tests::detail::MatterGpu {
     };
 
     // ------------------------------------------------------------------
-    // frozen production-solver liquid presentation
+    // lab-faithful particle basin diagnostics
     // ------------------------------------------------------------------
+
+    struct ParticleVoidMetrics {
+        u64 m_transient_detached{};
+        u64 m_persistent_detached{};
+        u64 m_isolated{};
+        u64 m_void_cells{};
+        u64 m_void_components{};
+        u64 m_largest_void_cells{};
+        u64 m_max_gap_cells{};
+        float m_mean_j{};
+        float m_max_j{};
+        double m_com_x{};
+        double m_kinetic_energy{};
+        u64 m_hash{};
+    };
+
+    constexpr u32 kBasinShellWidth = 96u;
+    constexpr u32 kBasinShellHeight = 80u;
+    constexpr u32 kBasinWidthCells = 48u;
+    constexpr u32 kBasinHeightCells = 16u;
+    constexpr u32 kBasinSubdivision = 2u;
+    constexpr u32 kBasinSolverGridHeight = kBasinShellHeight + 4u;
+    constexpr float kBasinTerrainOriginY = 1.0f;
+    constexpr float kBasinPitch = 1.0f / static_cast<float>(kBasinSubdivision);
+    constexpr float kBasinParticleVolume = kBasinPitch * kBasinPitch;
+    constexpr double kParticleSubstepSeconds = 1.0 / 480.0;
+    constexpr float kVoidProbeRadius = 0.75f * kBasinPitch;
+    constexpr float kNeighbourRadiusScale = 1.5f;
+    constexpr u32 kDiagnosticTicks = 660u;
+    constexpr std::array<u32, 8u> kDiagnosticSnapshotTicks{0u, 60u, 120u, 180u, 300u, 480u, 600u, 660u};
+
+    struct ParticleBasinSample {
+        ParticleVoidMetrics m_metrics{};
+        std::vector<u8> m_detached{};
+    };
+
+    [[nodiscard]] GpuMaterialProperties particleBasinProperties(const ESourceMaterial material) {
+        GpuMaterialProperties properties{};
+        properties.m_substance_id = 1u;
+        properties.m_family = material;
+        if (material == ESourceMaterial::cohesive) {
+            properties.m_cohesion = 0.12f;
+            properties.m_cap = 0.5f;
+            properties.m_cohesion_hardening = 0.4f;
+        }
+
+        return properties;
+    }
+
+    [[nodiscard]] Array<GpuParticle> seedParticleBasin(const GpuMaterialProperties &properties) {
+        Array<GpuParticle> initial;
+        initial.reserve(kBasinWidthCells * kBasinHeightCells * kBasinSubdivision * kBasinSubdivision);
+
+        for (u32 cell_y = 0u; cell_y < kBasinHeightCells; ++cell_y) {
+            for (u32 cell_x = 0u; cell_x < kBasinWidthCells; ++cell_x) {
+                for (u32 sub_y = 0u; sub_y < kBasinSubdivision; ++sub_y) {
+                    for (u32 sub_x = 0u; sub_x < kBasinSubdivision; ++sub_x) {
+                        GpuParticle particle{};
+                        particle.m_position_x = 8.0f +
+                                                static_cast<float>(cell_x) +
+                                                (static_cast<float>(sub_x) + 0.5f) * kBasinPitch;
+                        particle.m_position_y = 3.0f +
+                                                static_cast<float>(cell_y) +
+                                                (static_cast<float>(sub_y) + 0.5f) * kBasinPitch;
+                        particle.m_volume = kBasinParticleVolume;
+                        particle.m_mass = kBasinParticleVolume;
+                        initializeMaterialState(particle, properties);
+                        initial.push_back(particle);
+                    }
+                }
+            }
+        }
+
+        return initial;
+    }
+
+    // The +1-cell origin keeps the lab shell above the solver's three-cell guard.
+    [[nodiscard]] std::vector<u32> makeLabBasinTerrainMasks() {
+        const auto solid = [](const u32 x, const u32 y) {
+            const bool side_wall = x <= 2u or x >= kBasinShellWidth - 2u;
+            const bool floor = y <= 2u;
+            const bool closed_ceiling = y >= kBasinShellHeight - 2u and (x <= 2u or x >= kBasinShellWidth - 2u);
+            return x != 0u and
+                   x < kBasinShellWidth and
+                   y != 0u and
+                   y < kBasinShellHeight and
+                   (side_wall or floor or closed_ceiling);
+        };
+        std::vector<u32> masks(static_cast<std::size_t>(kBasinShellWidth) * kBasinShellHeight, 0u);
+
+        for (u32 y = 0u; y < kBasinShellHeight; ++y) {
+            for (u32 x = 0u; x < kBasinShellWidth; ++x) {
+                masks[y * kBasinShellWidth + x] = (solid(x, y) ? 1u : 0u) |
+                                                  (solid(x + 1u, y) ? 2u : 0u) |
+                                                  (solid(x + 1u, y + 1u) ? 4u : 0u) |
+                                                  (solid(x, y + 1u) ? 8u : 0u);
+            }
+        }
+
+        return masks;
+    }
+
+    [[nodiscard]] ParticleBasinSample measureParticleBasin_(
+        const std::span<const GpuParticle> rows, const ESourceMaterial material) {
+        ParticleBasinSample sample{};
+        sample.m_detached.resize(rows.size(), 0u);
+
+        ParticleVoidMetrics &metrics = sample.m_metrics;
+        constexpr u64 kFnvOffset = 14695981039346656037ull;
+        constexpr u64 kFnvPrime = 1099511628211ull;
+        u64 hash = kFnvOffset;
+        hash ^= static_cast<u64>(material);
+        hash *= kFnvPrime;
+
+        double total_mass = 0.0;
+        double weighted_x = 0.0;
+        double mean_j = 0.0;
+        double max_j = -std::numeric_limits<double>::infinity();
+        double kinetic_energy = 0.0;
+        float pitch = kBasinPitch;
+        for (const GpuParticle &row: rows) {
+            const double j = static_cast<double>(row.m_deformation_gradient.m_c0x) *
+                                 static_cast<double>(row.m_deformation_gradient.m_c1y) -
+                             static_cast<double>(row.m_deformation_gradient.m_c1x) *
+                                 static_cast<double>(row.m_deformation_gradient.m_c0y);
+            mean_j += j;
+            max_j = std::max(max_j, j);
+            total_mass += static_cast<double>(row.m_mass);
+            weighted_x += static_cast<double>(row.m_mass) * static_cast<double>(row.m_position_x);
+
+            const double velocity_x = static_cast<double>(row.m_displacement_x) / kParticleSubstepSeconds;
+            const double velocity_y = static_cast<double>(row.m_displacement_y) / kParticleSubstepSeconds;
+            kinetic_energy += 0.5 *
+                              static_cast<double>(row.m_mass) *
+                              (velocity_x * velocity_x + velocity_y * velocity_y);
+            pitch = std::sqrt(std::max(row.m_volume, 0.0f));
+
+            const auto words = std::bit_cast<std::array<u32, 24u>>(row);
+            for (const u32 word: words) {
+                hash ^= static_cast<u64>(word);
+                hash *= kFnvPrime;
+            }
+        }
+
+        if (not rows.empty()) {
+            metrics.m_mean_j = static_cast<float>(mean_j / static_cast<double>(rows.size()));
+            metrics.m_max_j = static_cast<float>(max_j);
+            metrics.m_com_x = total_mass > 0.0 ? weighted_x / total_mass : 0.0;
+        }
+        metrics.m_kinetic_energy = kinetic_energy;
+        metrics.m_hash = hash;
+
+        const float neighbour_radius = kNeighbourRadiusScale * pitch;
+        const float neighbour_radius_squared = neighbour_radius * neighbour_radius;
+        std::unordered_map<u64, i32> bucket_heads;
+        bucket_heads.reserve(rows.size() * 2u);
+        std::vector<i32> next(rows.size(), -1);
+        const auto bucket_key = [](const i32 x, const i32 y) {
+            return (static_cast<u64>(std::bit_cast<u32>(x)) << 32u) | std::bit_cast<u32>(y);
+        };
+        const auto bucket_position = [neighbour_radius](const GpuParticle &row) {
+            return std::array{
+                static_cast<i32>(std::floor(row.m_position_x / neighbour_radius)),
+                static_cast<i32>(std::floor(row.m_position_y / neighbour_radius))};
+        };
+
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            const auto cell = bucket_position(rows[index]);
+            const u64 key = bucket_key(cell[0u], cell[1u]);
+            const auto found = bucket_heads.find(key);
+            next[index] = found == bucket_heads.end() ? -1 : found->second;
+            bucket_heads[key] = static_cast<i32>(index);
+        }
+
+        std::vector<u32> parent(rows.size());
+        std::vector<u32> component_size(rows.size(), 1u);
+        std::vector<u8> has_neighbour(rows.size(), 0u);
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            parent[index] = index;
+        }
+
+        const auto find_root = [&parent](u32 index) {
+            while (parent[index] != index) {
+                parent[index] = parent[parent[index]];
+                index = parent[index];
+            }
+            return index;
+        };
+        const auto join = [&parent, &component_size, &find_root](const u32 left, const u32 right) {
+            u32 left_root = find_root(left);
+            u32 right_root = find_root(right);
+            if (left_root == right_root) {
+                return;
+            }
+            if (component_size[left_root] < component_size[right_root]) {
+                std::swap(left_root, right_root);
+            }
+            parent[right_root] = left_root;
+            component_size[left_root] += component_size[right_root];
+        };
+
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            const auto cell = bucket_position(rows[index]);
+            for (i32 offset_y = -1; offset_y <= 1; ++offset_y) {
+                for (i32 offset_x = -1; offset_x <= 1; ++offset_x) {
+                    const auto found = bucket_heads.find(bucket_key(cell[0u] + offset_x, cell[1u] + offset_y));
+                    if (found == bucket_heads.end()) {
+                        continue;
+                    }
+
+                    for (i32 candidate = found->second; candidate >= 0; candidate = next[static_cast<u32>(candidate)]) {
+                        const u32 other_index = static_cast<u32>(candidate);
+                        if (other_index <= index) {
+                            continue;
+                        }
+                        const double dx = static_cast<double>(rows[index].m_position_x) -
+                                          static_cast<double>(rows[other_index].m_position_x);
+                        const double dy = static_cast<double>(rows[index].m_position_y) -
+                                          static_cast<double>(rows[other_index].m_position_y);
+                        if (dx * dx + dy * dy <= static_cast<double>(neighbour_radius_squared)) {
+                            has_neighbour[index] = 1u;
+                            has_neighbour[other_index] = 1u;
+                            join(index, other_index);
+                        }
+                    }
+                }
+            }
+        }
+
+        std::unordered_map<u32, u32> component_counts;
+        component_counts.reserve(rows.size());
+        u32 largest_root = 0u;
+        u32 largest_component = 0u;
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            ++component_counts[find_root(index)];
+        }
+        for (const auto &[root, count]: component_counts) {
+            if (count > largest_component) {
+                largest_root = root;
+                largest_component = count;
+            }
+        }
+
+        const float surface_bin_width = 2.0f * pitch;
+        std::unordered_map<i32, float> local_surfaces;
+        local_surfaces.reserve(rows.size());
+        float global_surface = -std::numeric_limits<float>::infinity();
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            if (find_root(index) != largest_root) {
+                continue;
+            }
+            const GpuParticle &row = rows[index];
+            const i32 surface_bin = static_cast<i32>(std::floor(row.m_position_x / surface_bin_width));
+            const auto [surface, inserted] = local_surfaces.emplace(surface_bin, row.m_position_y);
+            if (not inserted) {
+                surface->second = std::max(surface->second, row.m_position_y);
+            }
+            global_surface = std::max(global_surface, row.m_position_y);
+        }
+
+        for (u32 index = 0u; index < rows.size(); ++index) {
+            if (has_neighbour[index] == 0u) {
+                ++metrics.m_isolated;
+            }
+            if (find_root(index) == largest_root or not std::isfinite(global_surface)) {
+                continue;
+            }
+
+            const GpuParticle &row = rows[index];
+            const i32 surface_bin = static_cast<i32>(std::floor(row.m_position_x / surface_bin_width));
+            float local_surface = -std::numeric_limits<float>::infinity();
+            for (i32 offset = -1; offset <= 1; ++offset) {
+                const auto found = local_surfaces.find(surface_bin + offset);
+                if (found != local_surfaces.end()) {
+                    local_surface = std::max(local_surface, found->second);
+                }
+            }
+            if (not std::isfinite(local_surface)) {
+                local_surface = global_surface;
+            }
+
+            if (row.m_position_y >= local_surface + 1.5f * pitch) {
+                sample.m_detached[index] = 1u;
+                ++metrics.m_transient_detached;
+            }
+        }
+
+        constexpr float kBasinInteriorLeft = 2.0f;
+        constexpr float kBasinInteriorBottom = 3.0f;
+        constexpr float kBasinInteriorRight = static_cast<float>(kBasinShellWidth - 2u);
+        constexpr float kBasinInteriorTop = static_cast<float>(kBasinShellHeight - 1u);
+        const u32 probe_width = static_cast<u32>((kBasinInteriorRight - kBasinInteriorLeft) / pitch);
+        const u32 probe_height = static_cast<u32>((kBasinInteriorTop - kBasinInteriorBottom) / pitch);
+        const std::size_t probe_count = static_cast<std::size_t>(probe_width) * probe_height;
+        std::vector<u8> occupied(probe_count, 0u);
+        const float probe_radius_squared = kVoidProbeRadius * kVoidProbeRadius;
+        for (const GpuParticle &row: rows) {
+            const float relative_x = (row.m_position_x - kBasinInteriorLeft) / pitch - 0.5f;
+            const float relative_y = (row.m_position_y - kBasinInteriorBottom) / pitch - 0.5f;
+            const i32 center_x = static_cast<i32>(std::round(relative_x));
+            const i32 center_y = static_cast<i32>(std::round(relative_y));
+            for (i32 offset_y = -1; offset_y <= 1; ++offset_y) {
+                for (i32 offset_x = -1; offset_x <= 1; ++offset_x) {
+                    const i32 x = center_x + offset_x;
+                    const i32 y = center_y + offset_y;
+                    if (x < 0 or y < 0 or x >= static_cast<i32>(probe_width) or y >= static_cast<i32>(probe_height)) {
+                        continue;
+                    }
+                    const float probe_x = kBasinInteriorLeft + (static_cast<float>(x) + 0.5f) * pitch;
+                    const float probe_y = kBasinInteriorBottom + (static_cast<float>(y) + 0.5f) * pitch;
+                    const float dx = probe_x - row.m_position_x;
+                    const float dy = probe_y - row.m_position_y;
+                    if (dx * dx + dy * dy <= probe_radius_squared) {
+                        occupied[static_cast<std::size_t>(y) * probe_width + static_cast<u32>(x)] = 1u;
+                    }
+                }
+            }
+        }
+
+        std::vector<u8> visited(probe_count, 0u);
+        std::vector<u32> pending;
+        pending.reserve(probe_count);
+        for (u32 start = 0u; start < probe_count; ++start) {
+            if (occupied[start] != 0u or visited[start] != 0u) {
+                continue;
+            }
+
+            pending.clear();
+            pending.push_back(start);
+            visited[start] = 1u;
+            bool touches_open_top = false;
+            u64 component_cells = 0u;
+            for (std::size_t cursor = 0u; cursor < pending.size(); ++cursor) {
+                const u32 cell = pending[cursor];
+                const u32 x = cell % probe_width;
+                const u32 y = cell / probe_width;
+                touches_open_top = touches_open_top or y == probe_height - 1u;
+                ++component_cells;
+
+                const auto visit = [&](const i32 next_x, const i32 next_y) {
+                    if (next_x < 0 or
+                        next_y < 0 or
+                        next_x >= static_cast<i32>(probe_width) or
+                        next_y >= static_cast<i32>(probe_height)) {
+                        return;
+                    }
+                    const u32 next_cell = static_cast<u32>(next_y) * probe_width + static_cast<u32>(next_x);
+                    if (occupied[next_cell] == 0u and visited[next_cell] == 0u) {
+                        visited[next_cell] = 1u;
+                        pending.push_back(next_cell);
+                    }
+                };
+                visit(static_cast<i32>(x) - 1, static_cast<i32>(y));
+                visit(static_cast<i32>(x) + 1, static_cast<i32>(y));
+                visit(static_cast<i32>(x), static_cast<i32>(y) - 1);
+                visit(static_cast<i32>(x), static_cast<i32>(y) + 1);
+            }
+
+            if (not touches_open_top) {
+                ++metrics.m_void_components;
+                metrics.m_void_cells += component_cells;
+                metrics.m_largest_void_cells = std::max(metrics.m_largest_void_cells, component_cells);
+            }
+        }
+
+        for (u32 x = 0u; x < probe_width; ++x) {
+            u32 y = 0u;
+            while (y < probe_height) {
+                if (occupied[static_cast<std::size_t>(y) * probe_width + x] != 0u) {
+                    ++y;
+                    continue;
+                }
+                const u32 gap_start = y;
+                while (y < probe_height and occupied[static_cast<std::size_t>(y) * probe_width + x] == 0u) {
+                    ++y;
+                }
+                if (gap_start > 0u and y < probe_height) {
+                    metrics.m_max_gap_cells = std::max(metrics.m_max_gap_cells, static_cast<u64>(y - gap_start));
+                }
+            }
+        }
+
+        return sample;
+    }
+
+    [[nodiscard]] ParticleVoidMetrics measureParticleBasin(
+        const std::span<const GpuParticle> rows, const ESourceMaterial material) {
+        return measureParticleBasin_(rows, material).m_metrics;
+    }
+
+    [[nodiscard]] ParticleVoidMetrics runParticleBasinDiagnostic(const ESourceMaterial material) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(
+            true, kBasinShellWidth, kBasinSolverGridHeight, false, nullptr,
+            9.81f / (static_cast<float>(kBasinSolverGridHeight) / 3.0f));
+
+        const GpuMaterialProperties material_properties = particleBasinProperties(material);
+        const std::array<GpuMaterialProperties, 1u> material_rows{material_properties};
+        const Array<GpuParticle> initial = seedParticleBasin(material_properties);
+        std::vector<u32> terrain_masks = makeLabBasinTerrainMasks();
+        std::vector<u32> particle_property_rows(initial.size(), 0u);
+        const TerrainView terrain{terrain_masks, kBasinShellWidth, kBasinShellHeight, 0.0f, kBasinTerrainOriginY};
+        const GpuMaterialTableView properties{material_rows, particle_property_rows};
+        const u64 initial_epoch = fixture.m_solver.accounting().m_epoch;
+        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement(
+            initial, {}, initial_epoch, terrain, ETerrainUpdate::replace, properties));
+        fixture.m_solver.publishReplacement();
+
+        const auto inventory = [](const std::span<const GpuParticle> rows) {
+            std::array<double, 2u> total{};
+            for (const GpuParticle &row: rows) {
+                total[0u] += static_cast<double>(row.m_mass);
+                total[1u] += static_cast<double>(row.m_volume);
+            }
+            return total;
+        };
+        const std::array<double, 2u> initial_inventory = inventory(initial);
+        std::vector<u32> detached_ticks(initial.size(), 0u);
+        std::vector<u32> qualified_ticks(initial.size(), std::numeric_limits<u32>::max());
+        ParticleVoidMetrics window_metrics{};
+        double mean_j_total = 0.0;
+        u32 sampled_states = 0u;
+        std::size_t next_scheduled_snapshot = 0u;
+
+        for (u32 tick = 0u; tick <= kDiagnosticTicks; ++tick) {
+            const Array<GpuParticle> rows = tick == 0u ? initial : fixture.publishCompletedTick();
+            PPR_TEST_ASSERT(rows.size() == initial.size());
+
+            const std::array<double, 2u> current_inventory = inventory(rows);
+            PPR_TEST_ASSERT(
+                std::abs(current_inventory[0u] - initial_inventory[0u]) <=
+                std::max(1.0, initial_inventory[0u]) * 1.0e-5);
+            PPR_TEST_ASSERT(
+                std::abs(current_inventory[1u] - initial_inventory[1u]) <=
+                std::max(1.0, initial_inventory[1u]) * 1.0e-5);
+
+            ParticleBasinSample sample = measureParticleBasin_(rows, material);
+            u64 persistent_detached = 0u;
+            for (u32 index = 0u; index < rows.size(); ++index) {
+                if (sample.m_detached[index] != 0u) {
+                    ++detached_ticks[index];
+                    if (detached_ticks[index] == 30u) {
+                        qualified_ticks[index] = tick;
+                    }
+                    if (qualified_ticks[index] != std::numeric_limits<u32>::max() and
+                        tick - qualified_ticks[index] >= 120u) {
+                        ++persistent_detached;
+                    }
+                } else {
+                    detached_ticks[index] = 0u;
+                    qualified_ticks[index] = std::numeric_limits<u32>::max();
+                }
+
+                const GpuParticle &row = rows[index];
+                const float j = row.m_deformation_gradient.m_c0x * row.m_deformation_gradient.m_c1y -
+                                row.m_deformation_gradient.m_c1x * row.m_deformation_gradient.m_c0y;
+                PPR_TEST_ASSERT(
+                    std::isfinite(row.m_position_x) and
+                    std::isfinite(row.m_position_y) and
+                    std::isfinite(row.m_mass) and
+                    std::isfinite(row.m_volume) and
+                    std::isfinite(j));
+            }
+            sample.m_metrics.m_persistent_detached = persistent_detached;
+
+            window_metrics.m_transient_detached = std::max(
+                window_metrics.m_transient_detached, sample.m_metrics.m_transient_detached);
+            window_metrics.m_persistent_detached = std::max(
+                window_metrics.m_persistent_detached, sample.m_metrics.m_persistent_detached);
+            window_metrics.m_isolated = std::max(window_metrics.m_isolated, sample.m_metrics.m_isolated);
+            window_metrics.m_void_cells = std::max(window_metrics.m_void_cells, sample.m_metrics.m_void_cells);
+            window_metrics.m_void_components = std::max(
+                window_metrics.m_void_components, sample.m_metrics.m_void_components);
+            window_metrics.m_largest_void_cells = std::max(
+                window_metrics.m_largest_void_cells, sample.m_metrics.m_largest_void_cells);
+            window_metrics.m_max_gap_cells = std::max(window_metrics.m_max_gap_cells, sample.m_metrics.m_max_gap_cells);
+            window_metrics.m_max_j = std::max(window_metrics.m_max_j, sample.m_metrics.m_max_j);
+            window_metrics.m_kinetic_energy = std::max(
+                window_metrics.m_kinetic_energy, sample.m_metrics.m_kinetic_energy);
+            mean_j_total += static_cast<double>(sample.m_metrics.m_mean_j);
+            ++sampled_states;
+            window_metrics.m_com_x = sample.m_metrics.m_com_x;
+            window_metrics.m_hash = sample.m_metrics.m_hash;
+
+            if (next_scheduled_snapshot < kDiagnosticSnapshotTicks.size() and
+                tick == kDiagnosticSnapshotTicks[next_scheduled_snapshot]) {
+                ++next_scheduled_snapshot;
+            }
+
+            if (tick != kDiagnosticTicks) {
+                const u64 epoch = fixture.m_solver.accounting().m_epoch;
+                PPR_TEST_ASSERT(not fixture.m_solver.submitResidentTick(epoch, kGameSubsteps, kDefaultIterations));
+                PPR_TEST_ASSERT(not fixture.m_solver.drain());
+                const auto completed = fixture.m_solver.pollTick();
+                PPR_TEST_ASSERT(completed and *completed);
+            }
+        }
+
+        PPR_TEST_ASSERT(next_scheduled_snapshot == kDiagnosticSnapshotTicks.size());
+        window_metrics.m_mean_j = static_cast<float>(mean_j_total / static_cast<double>(sampled_states));
+        return window_metrics;
+    }
+
+    PPR_UNIT_TEST (particle_basin_void_diagnostic) {
+        const GpuMaterialProperties water_properties = particleBasinProperties(ESourceMaterial::liquid);
+        const Array<GpuParticle> initial = seedParticleBasin(water_properties);
+        PPR_TEST_ASSERT(initial.size() == 48u * 16u * 4u);
+        PPR_TEST_ASSERT(initial.front().m_volume == 0.25f);
+        PPR_TEST_ASSERT(initial.front().m_mass == 0.25f);
+        PPR_TEST_ASSERT(initial.front().m_material == static_cast<float>(ESourceMaterial::liquid));
+
+        const ParticleVoidMetrics initial_metrics = measureParticleBasin(initial, ESourceMaterial::liquid);
+        PPR_TEST_ASSERT(initial_metrics.m_void_components == 0u);
+
+        constexpr std::array<std::string_view, 5u> family_names{
+            "water", "sand", "clay", "snow/pumice", "pebbles/gravel"};
+        constexpr std::array<ESourceMaterial, 5u> family_materials{
+            ESourceMaterial::liquid, ESourceMaterial::sand, ESourceMaterial::cohesive, ESourceMaterial::compacting,
+            ESourceMaterial::sand};
+        for (std::size_t family = 0u; family < family_names.size(); ++family) {
+            const ParticleVoidMetrics metrics = runParticleBasinDiagnostic(family_materials[family]);
+            std::println(
+                "[particle-basin] family={} material={} particles={} ticks={} snapshot_ticks=0,60,120,180,300,480,600,660 "
+                "substeps={} K={} "
+                "transient_detached_max={} persistent_detached_max={} isolated_max={} void_cells_max={} "
+                "void_components_max={} largest_void_cells_max={} max_gap_cells={} mean_j={} max_j={} com_x={} "
+                "kinetic_energy_max={} hash={:016x}",
+                family_names[family], static_cast<u32>(family_materials[family]), initial.size(), kDiagnosticTicks,
+                kGameSubsteps, kDefaultIterations, metrics.m_transient_detached, metrics.m_persistent_detached,
+                metrics.m_isolated, metrics.m_void_cells, metrics.m_void_components, metrics.m_largest_void_cells,
+                metrics.m_max_gap_cells, metrics.m_mean_j, metrics.m_max_j, metrics.m_com_x, metrics.m_kinetic_energy,
+                metrics.m_hash);
+        }
+    };
 
     PPR_UNIT_TEST (evolved_liquid_pool_has_no_interior_render_holes) {
         Fixture fixture;
@@ -9122,6 +9659,7 @@ namespace pP::tests {
                 detail::MatterGpu::shared_grid_coupling_precedes_support_contact_diagnostic,
                 detail::MatterGpu::mean_occupancy_gate_blind_spot_census_diagnostic,
                 detail::MatterGpu::sand_terrain_friction_is_dissipative_and_preserves_body_and_guardian_order,
+                detail::MatterGpu::particle_basin_void_diagnostic,
                 detail::MatterGpu::evolved_liquid_pool_has_no_interior_render_holes,
                 detail::MatterGpu::all_materials_preserve_inventory_and_publish_finite_state_at_k2,
                 detail::MatterGpu::substance_rows_preserve_defaults_and_reject_invalid_replacements,
