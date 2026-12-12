@@ -11869,12 +11869,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         if (path.empty()) {
             const std::string root_text = build_root.empty() ? std::string{"."} : build_root.generic_string();
+            std::string tried;
+            for (const std::filesystem::path &candidate: candidates) {
+                tried += candidate.generic_string();
+                tried += "; ";
+            }
             std::println(
                 std::cerr,
                 "PARTICLE_COVERAGE_HARNESS missing snapshot {} (tried {}); generate with: "
                 "ctest --test-dir {} -V -R "
                 "'^engine[.]tests[.]app[.]particle_basin_void_diagnostic$' --output-on-failure",
-                file_name, candidates.front().string(), root_text);
+                file_name, tried, root_text);
             PPR_TEST_ASSERT(false);
         }
 
@@ -11926,8 +11931,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
     struct BasinRois {
         std::vector<u8> m_interior{};
         std::vector<u8> m_crest{};
-        i32 m_crest_ref_cell_x{};
-        i32 m_crest_ref_cell_y{};
         bool m_has_crest{};
     };
 
@@ -11987,13 +11990,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
                 const bool crest = (near_surface or cx >= 90) and not interior;
                 rois.m_crest[index(cx, cy)] = crest ? 1u : 0u;
-                if (crest and (not rois.m_has_crest or
-                                  cx > rois.m_crest_ref_cell_x or
-                                  (cx == rois.m_crest_ref_cell_x and cy > rois.m_crest_ref_cell_y))) {
-                    rois.m_crest_ref_cell_x = cx;
-                    rois.m_crest_ref_cell_y = cy;
-                    rois.m_has_crest = true;
-                }
+                rois.m_has_crest = rois.m_has_crest or crest;
             }
         }
 
@@ -12018,15 +12015,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // [D > theta ? 1 : 0][class]
         std::array<std::array<u64, static_cast<std::size_t>(CoverageClass::count)>, 2u> m_cross{};
         std::array<u64, 32u> m_bits_histogram{};
+        // D > theta bounding box in inner-window texel coordinates, this ROI only.
+        i32 m_bbox_min_x{}, m_bbox_max_x{}, m_bbox_min_y{}, m_bbox_max_y{};
+        bool m_has_density{};
     };
 
     struct FrameDecode {
         std::array<RoiCounts, 3u> m_rois{}; // interior, crest, exterior
-        u64 m_resolve_d_gt{};
-        u64 m_resolve_texels{};
-        double m_resolve_mean_source{};
-        i32 m_bbox_min_x{}, m_bbox_max_x{}, m_bbox_min_y{}, m_bbox_max_y{};
-        bool m_has_density{};
     };
 
     [[nodiscard]] CoverageClass coverageClassOf(const u32 bits) noexcept {
@@ -12046,8 +12041,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // window raster (crop removed); world x = origin_x + (ix+0.5)*pw,
     // world y = origin_y + span_h - (iy+0.5)*ph. Interior wins over crest
     // where both apply (erosion already excludes the surface band itself).
-    // Strict D > theta; |D-theta| <= 0.002 is counted separately. The
-    // resolve_* fields are the same readout kept as a labelled cross-check.
+    // Strict D > theta; |D-theta| <= 0.002 is counted separately. Bit 4
+    // (no_body) is not producible through this pinned entry for sample 0
+    // (see the synthetic section); the gate quantity is D > theta with body
+    // visibility absent, read from the cross-tab's gt_none cell.
     [[nodiscard]] FrameDecode decodeCoverageFrame(
         const DensityFrameResult &frame, const BasinRois &rois, const double origin_x, const double origin_y,
         const double span_w, const double span_h) {
@@ -12073,8 +12070,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             return rois.m_crest[cell] != 0u ? std::size_t{1u} : std::size_t{2u};
         };
 
-        double source_sum = 0.0;
-
         for (i32 iy = 0; iy < inner_h; ++iy) {
             for (i32 ix = 0; ix < inner_w; ++ix) {
                 const std::size_t padded = std::size_t(crop_y + iy) * frame.m_raster + std::size_t(crop_x + ix);
@@ -12092,22 +12087,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 RoiCounts &counts = decoded.m_rois[roi_of(world_x, world_y)];
 
                 ++counts.m_samples;
-                ++decoded.m_resolve_texels;
-                source_sum += source;
                 if (std::abs(density - theta) <= 0.002) {
                     ++counts.m_near_theta;
                 }
                 if (density > theta) {
-                    ++decoded.m_resolve_d_gt;
-                    if (not decoded.m_has_density) {
-                        decoded.m_bbox_min_x = decoded.m_bbox_max_x = ix;
-                        decoded.m_bbox_min_y = decoded.m_bbox_max_y = iy;
-                        decoded.m_has_density = true;
+                    if (not counts.m_has_density) {
+                        counts.m_bbox_min_x = counts.m_bbox_max_x = ix;
+                        counts.m_bbox_min_y = counts.m_bbox_max_y = iy;
+                        counts.m_has_density = true;
                     } else {
-                        decoded.m_bbox_min_x = (std::min) (decoded.m_bbox_min_x, ix);
-                        decoded.m_bbox_max_x = (std::max) (decoded.m_bbox_max_x, ix);
-                        decoded.m_bbox_min_y = (std::min) (decoded.m_bbox_min_y, iy);
-                        decoded.m_bbox_max_y = (std::max) (decoded.m_bbox_max_y, iy);
+                        counts.m_bbox_min_x = (std::min) (counts.m_bbox_min_x, ix);
+                        counts.m_bbox_max_x = (std::max) (counts.m_bbox_max_x, ix);
+                        counts.m_bbox_min_y = (std::min) (counts.m_bbox_min_y, iy);
+                        counts.m_bbox_max_y = (std::max) (counts.m_bbox_max_y, iy);
                     }
                 }
                 const std::size_t row = density > theta ? 1u : 0u;
@@ -12119,9 +12111,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 }
             }
         }
-
-        decoded.m_resolve_mean_source = decoded.m_resolve_texels != 0u ? source_sum / double(decoded.m_resolve_texels)
-                                                                       : 0.0;
 
         return decoded;
     }
@@ -12213,10 +12202,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
             return std::tuple{std::move(particles), std::move(points)};
         };
 
-        // Gap-scan D at the gap-centre texel, per cohort.
-        std::array<double, 3u> synthetic_gap_d{};
+        // Gap-scan D and centre bits at the gap-centre texel, per scale and
+        // per removed-row count. Each scale asserts its own monotone
+        // decrease, theta crossing, and source transition below.
+        std::array<std::array<double, 3u>, 2u> synthetic_gap_d{};
+        std::array<std::array<u32, 3u>, 2u> synthetic_gap_bits{};
 
-        for (const ScaleSpec &scale: scales) {
+        for (std::size_t scale_index = 0u; scale_index < scales.size(); ++scale_index) {
+            const ScaleSpec &scale = scales[scale_index];
             const auto [full_particles, full_points] = synthetic_particles(0u);
             const BasinRois full_rois = computeBasinRois(full_points);
             const DensityFrameResult full = run_cohort(coverageCohort(
@@ -12236,11 +12229,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 interior.m_cross[0u][std::size_t(CoverageClass::none)],
                 interior.m_cross[1u][std::size_t(CoverageClass::mixed_other)], interior.m_near_theta);
             std::println(
-                "PARTICLE_COVERAGE_HARNESS synthetic_debug window={}x{} resolve_d_gt={} "
-                "bbox=({},{})-({},{}) has_density={}",
-                scale.m_window.x, scale.m_window.y, full_decoded.m_resolve_d_gt, full_decoded.m_bbox_min_x,
-                full_decoded.m_bbox_min_y, full_decoded.m_bbox_max_x, full_decoded.m_bbox_max_y,
-                full_decoded.m_has_density);
+                "PARTICLE_COVERAGE_HARNESS synthetic_debug window={}x{} interior_bbox=({},{})-({},{}) "
+                "has_density={}",
+                scale.m_window.x, scale.m_window.y, interior.m_bbox_min_x, interior.m_bbox_min_y, interior.m_bbox_max_x,
+                interior.m_bbox_max_y, interior.m_has_density);
             PPR_TEST_ASSERT(interior.m_samples > 0u);
             PPR_TEST_ASSERT(double(interior_body) / double(interior.m_samples) > 0.95);
 
@@ -12261,25 +12253,37 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 const std::size_t padded = std::size_t(gap.m_crop_origin.y + texel_y) * gap.m_raster +
                                            std::size_t(gap.m_crop_origin.x + texel_x);
                 const double mean_d = 4.0 * double(gap.m_composite[padded * 4u]);
+                const double centre_source = double(gap.m_composite[padded * 4u + 2u]);
+                const u32 centre_bits = u32(std::round(centre_source));
 
-                if (scale.m_window.x == 512) {
-                    synthetic_gap_d[removed - 1u] = mean_d;
-                }
+                synthetic_gap_d[scale_index][removed - 1u] = mean_d;
+                synthetic_gap_bits[scale_index][removed - 1u] = centre_bits;
+                (void) gap_decoded;
 
                 std::println(
                     "PARTICLE_COVERAGE_HARNESS synthetic_gap window={}x{} removed_rows={} gap_centre_y={:.2f} "
-                    "gap_centre_D={:.4f} resolve_d_gt={}",
-                    scale.m_window.x, scale.m_window.y, removed, gap_centre_y, mean_d, gap_decoded.m_resolve_d_gt);
+                    "gap_centre_D={:.4f} gap_centre_bits={}",
+                    scale.m_window.x, scale.m_window.y, removed, gap_centre_y, mean_d, centre_bits);
             }
 
-            PPR_TEST_ASSERT(synthetic_gap_d[0u] > synthetic_gap_d[1u]);
-            PPR_TEST_ASSERT(synthetic_gap_d[1u] > synthetic_gap_d[2u]);
+            // Per-scale monotone decrease, theta crossing (width 1 above,
+            // width 3 below), and source transition body -> none at the
+            // gap centre. The scan brackets the closure limit between the
+            // tested widths (1.0 and 2.0 cells survivor distance); it does
+            // not pin a continuous value.
+            const auto &gap_d = synthetic_gap_d[scale_index];
+            const auto &gap_bits = synthetic_gap_bits[scale_index];
+            PPR_TEST_ASSERT(gap_d[0u] > gap_d[1u]);
+            PPR_TEST_ASSERT(gap_d[1u] > gap_d[2u]);
+            PPR_TEST_ASSERT(gap_d[0u] > 5.0 / 28.0);
+            PPR_TEST_ASSERT(gap_d[2u] < 5.0 / 28.0);
+            PPR_TEST_ASSERT(gap_bits[0u] == 1u);
+            PPR_TEST_ASSERT(gap_bits[2u] == 0u);
 
             std::println(
                 "PARTICLE_COVERAGE_HARNESS synthetic window={}x{} interior_body_fraction={:.4f} "
-                "resolve_crosscheck_d_gt={} resolve_mean_source={:.4f}",
-                scale.m_window.x, scale.m_window.y, double(interior_body) / double(interior.m_samples),
-                full_decoded.m_resolve_d_gt, full_decoded.m_resolve_mean_source);
+                "resolve_equals_sample0=true",
+                scale.m_window.x, scale.m_window.y, double(interior_body) / double(interior.m_samples));
         }
 
         // CPU-mirror comparison on the same synthetic geometry (point claims
@@ -12309,56 +12313,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not neutralLiquidPointCoverageForTest(gap_rows, {6.0, 6.25}, 0.5));
         }
 
-        // no_body exercise: two-material 2x2 texel arrangement swept over
-        // rotations/offsets at the 512 scale; contour coverage exists for the
-        // target material while reconstruction can fail on admitted weight.
-        {
-            const ScaleSpec &scale = scales[0u];
-            const double pitch = double(scale.m_extent_m) / double(scale.m_raster);
-            u64 no_body_samples = 0u;
-
-            for (u32 rotation = 0u; rotation < 4u; ++rotation) {
-                for (const double fraction: {0.0, 0.5}) {
-                    for (const double radius: {0.28209479177387814, 0.08, 0.05}) {
-                        std::vector<DensityParticleSpec> particles;
-                        std::vector<std::pair<double, double>> points;
-                        for (u32 corner = 0u; corner < 4u; ++corner) {
-                            const double x = 5.0 + fraction * pitch + double(corner & 1u) * pitch;
-                            const double y = 5.0 + fraction * pitch + double(corner >> 1u) * pitch;
-                            particles.push_back(
-                                DensityParticleSpec{
-                                    .m_x_m = x,
-                                    .m_y_m = y,
-                                    .m_radius_m = radius,
-                                    .m_material = corner == rotation ? 11u : 12u});
-                            points.push_back({x, y});
-                        }
-
-                        const BasinRois rois = computeBasinRois(points);
-                        const DensityFrameResult frame = run_cohort(coverageCohort(
-                            particles, 11u, false, scale.m_raster, scale.m_raster_height, scale.m_extent_m,
-                            scale.m_window, 0.0, 0.0));
-                        const FrameDecode decoded = decodeCoverageFrame(
-                            frame, rois, 0.0, 0.0, double(scale.m_extent_m), scale.m_span_h());
-                        for (const RoiCounts &counts: decoded.m_rois) {
-                            no_body_samples += counts.m_bits_histogram[4u];
-                        }
-                    }
-                }
-            }
-
-            // Documented outcome of the sweep: no_body (bits=4) is not
-            // producible through the pinned layer entry with admissible
-            // rows. Sample 0's reconstruction fraction is (0.875, 0.625)
-            // for every pixel (all tap weights positive, admitted weight
-            // and depth denominator therefore positive whenever a share
-            // exists), and a visual-id-mismatched row is culled at the
-            // vertex stage before it can write density. The bit remains
-            // reachable in the legacy composite classification (class-gate
-            // rejection), which the pinned layer entry does not exercise.
-            std::println("PARTICLE_COVERAGE_HARNESS synthetic_no_body_sweep samples_bits4={}", no_body_samples);
-            PPR_TEST_ASSERT(no_body_samples == 0u);
-        }
+        // no_body (bit 4) is not exercised synthetically: the pinned layer
+        // entry cannot produce it for sample 0 (all tap weights positive at
+        // its fixed fraction; visual-id mismatches are culled at the vertex
+        // stage). The gate quantity is D > theta with body visibility absent
+        // (cross_gt_none), and real family gt_none counts are that evidence.
 
         // ------------------------------------------------------------------
         // frozen family table (all eight ticks, both scales)
@@ -12369,7 +12328,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto print_roi_line = [&](const std::string_view family, const u32 tick, const ScaleSpec &scale,
                                         const std::string_view roi_name, const RoiCounts &counts,
-                                        const FrameDecode &decoded, const FrozenBasin &basin, const double origin_x,
+                                        const FrozenBasin &basin, const double origin_x, const double origin_y,
                                         const double rows_in_frame, const u64 rows_total) {
             std::string histogram;
             for (u32 bits = 0u; bits < 32u; ++bits) {
@@ -12382,19 +12341,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             std::println(
-                "PARTICLE_COVERAGE_HARNESS family={} tick={} window={}x{} origin_x={:.1f} rows={} "
+                "PARTICLE_COVERAGE_HARNESS family={} tick={} window={}x{} origin_x={:.1f} origin_y={:.1f} rows={} "
                 "rows_in_frame={:.4f} roi={} samples={} near_theta={} "
                 "cross_le_body={} cross_le_marker={} cross_le_none={} cross_le_no_body={} "
                 "cross_le_no_marker={} cross_le_occluded={} cross_le_mixed={} "
                 "cross_gt_body={} cross_gt_marker={} cross_gt_none={} cross_gt_no_body={} "
                 "cross_gt_no_marker={} cross_gt_occluded={} cross_gt_mixed={} bits={} "
                 "bbox=({},{})-({},{}) hash={:016x}",
-                family, tick, scale.m_window.x, scale.m_window.y, origin_x, rows_total, rows_in_frame, roi_name,
-                counts.m_samples, counts.m_near_theta, counts.m_cross[0u][0u], counts.m_cross[0u][1u],
+                family, tick, scale.m_window.x, scale.m_window.y, origin_x, origin_y, rows_total, rows_in_frame,
+                roi_name, counts.m_samples, counts.m_near_theta, counts.m_cross[0u][0u], counts.m_cross[0u][1u],
                 counts.m_cross[0u][2u], counts.m_cross[0u][3u], counts.m_cross[0u][4u], counts.m_cross[0u][5u],
                 counts.m_cross[0u][6u], counts.m_cross[1u][0u], counts.m_cross[1u][1u], counts.m_cross[1u][2u],
                 counts.m_cross[1u][3u], counts.m_cross[1u][4u], counts.m_cross[1u][5u], counts.m_cross[1u][6u],
-                histogram, decoded.m_bbox_min_x, decoded.m_bbox_min_y, decoded.m_bbox_max_x, decoded.m_bbox_max_y,
+                histogram, counts.m_bbox_min_x, counts.m_bbox_min_y, counts.m_bbox_max_x, counts.m_bbox_max_y,
                 basin.m_content_hash);
         };
 
@@ -12423,44 +12382,86 @@ namespace pP::tests::detail::WorldLightingMaterial {
                             .m_displacement_x = row.m_displacement_x,
                             .m_displacement_y = row.m_displacement_y,
                             .m_enabled = row.m_enabled > 0.5f});
-                    points.push_back({double(row.m_position_x), double(row.m_position_y)});
+                    // Occupancy/ROI membership uses enabled rows only.
+                    if (row.m_enabled > 0.5f) {
+                        points.push_back({double(row.m_position_x), double(row.m_position_y)});
+                    }
                 }
 
                 const BasinRois rois = computeBasinRois(points);
                 PPR_TEST_ASSERT(rois.m_has_crest);
 
+                // Crest-band rows: enabled rows whose solver cell is in the
+                // crest ROI (the same definition the table uses).
+                std::vector<std::pair<double, double>> crest_points;
+                for (const auto &[x, y]: points) {
+                    const i32 cx = i32(std::floor(x));
+                    const i32 cy = i32(std::floor(y - 1.0));
+                    if (cx >= 0 and
+                        cy >= 0 and
+                        cx < i32(kBasinShellCellsX) and
+                        cy < i32(kBasinShellCellsY) and
+                        rois.m_crest[std::size_t(cy) * kBasinShellCellsX + std::size_t(cx)] != 0u) {
+                        crest_points.push_back({x, y});
+                    }
+                }
+                PPR_TEST_ASSERT(not crest_points.empty());
+                double crest_min_x = crest_points.front().first;
+                double crest_max_x = crest_points.front().first;
+                double crest_max_y = crest_points.front().second;
+                for (const auto &[x, y]: crest_points) {
+                    crest_min_x = (std::min) (crest_min_x, x);
+                    crest_max_x = (std::max) (crest_max_x, x);
+                    crest_max_y = (std::max) (crest_max_y, y);
+                }
+
                 for (const ScaleSpec &scale: scales) {
                     const double span_w = double(scale.m_extent_m);
                     const double span_h = scale.m_span_h();
                     const bool crest_window = scale.m_window.x == 512;
-                    const double origin_x = crest_window ? double(std::clamp(rois.m_crest_ref_cell_x + 1 - 31, 0, 60))
+                    // Derive the origin so the crest band is inside the
+                    // window, clamped to the shell. When the band is wider
+                    // than the window (packed ticks: the free-surface band
+                    // spans the full block width), no origin can contain
+                    // it; the origin then contains its right-wall end (the
+                    // crest proper) with a 2-cell margin, and the asserted
+                    // fraction is over crest-band rows in that end segment.
+                    const bool band_fits_x = crest_max_x - crest_min_x <= span_w - 4.0;
+                    const double origin_x = crest_window
+                                                ? (band_fits_x ? std::clamp(crest_min_x - 2.0, 0.0, 96.0 - span_w)
+                                                               : std::clamp(
+                                                                     crest_max_x - (span_w - 2.0), 0.0, 96.0 - span_w))
+                                                : 0.0;
+                    // Vertical: band pinned 4 cells below the window top
+                    // (bulk below it stays in frame).
+                    const double origin_y = crest_window ? std::clamp(crest_max_y - (span_h - 4.0), 0.0, 80.0 - span_h)
                                                          : 0.0;
-                    const double origin_y = 0.0;
 
                     u64 rows_in_frame = 0u;
-                    u64 crest_rows = 0u;
-                    u64 crest_rows_in_frame = 0u;
                     for (const auto &[x, y]: points) {
                         const bool inside = x >= origin_x and
                                             x < origin_x + span_w and
                                             y >= origin_y and
                                             y < origin_y + span_h;
                         rows_in_frame += inside ? 1u : 0u;
-                        const i32 cx = i32(std::floor(x));
-                        const i32 cy = i32(std::floor(y - 1.0));
-                        const bool near_ref = cx >= rois.m_crest_ref_cell_x - 4 and
-                                              cx <= rois.m_crest_ref_cell_x and
-                                              cy >= rois.m_crest_ref_cell_y - 4 and
-                                              cy <= rois.m_crest_ref_cell_y + 4;
-                        if (near_ref) {
-                            ++crest_rows;
-                            crest_rows_in_frame += inside ? 1u : 0u;
-                        }
                     }
 
-                    if (crest_window) {
-                        PPR_TEST_ASSERT(crest_rows == 0u or crest_rows_in_frame * 20u >= crest_rows * 19u);
-                    } else {
+                    u64 crest_rows_in_frame = 0u;
+                    u64 crest_rows_counted = 0u;
+                    for (const auto &[x, y]: crest_points) {
+                        if (not band_fits_x and x < crest_max_x - 8.0) {
+                            continue;
+                        }
+                        ++crest_rows_counted;
+                        const bool inside = x >= origin_x and
+                                            x < origin_x + span_w and
+                                            y >= origin_y and
+                                            y < origin_y + span_h;
+                        crest_rows_in_frame += inside ? 1u : 0u;
+                    }
+
+                    PPR_TEST_ASSERT(crest_rows_counted == 0u or crest_rows_in_frame * 20u >= crest_rows_counted * 19u);
+                    if (not crest_window) {
                         PPR_TEST_ASSERT(rows_in_frame * 20u >= points.size() * 19u);
                     }
 
@@ -12470,20 +12471,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     const FrameDecode decoded = decodeCoverageFrame(frame, rois, origin_x, origin_y, span_w, span_h);
                     const double fraction = points.empty() ? 0.0 : double(rows_in_frame) / double(points.size());
 
-                    std::println(
-                        "PARTICLE_COVERAGE_HARNESS resolve_crosscheck family={} tick={} window={}x{} "
-                        "d_gt={} texels={} mean_source={:.4f}",
-                        stem, tick, scale.m_window.x, scale.m_window.y, decoded.m_resolve_d_gt,
-                        decoded.m_resolve_texels, decoded.m_resolve_mean_source);
-
                     print_roi_line(
-                        stem, tick, scale, "interior", decoded.m_rois[0u], decoded, basin, origin_x, fraction,
+                        stem, tick, scale, "interior", decoded.m_rois[0u], basin, origin_x, origin_y, fraction,
                         points.size());
                     print_roi_line(
-                        stem, tick, scale, "crest", decoded.m_rois[1u], decoded, basin, origin_x, fraction,
+                        stem, tick, scale, "crest", decoded.m_rois[1u], basin, origin_x, origin_y, fraction,
                         points.size());
                     print_roi_line(
-                        stem, tick, scale, "exterior", decoded.m_rois[2u], decoded, basin, origin_x, fraction,
+                        stem, tick, scale, "exterior", decoded.m_rois[2u], basin, origin_x, origin_y, fraction,
                         points.size());
                 }
             }

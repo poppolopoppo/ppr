@@ -2405,8 +2405,10 @@ ParticleLayerSample particleSurfaceLayerSample(
     // individually (verified: per-sample readTexture returns zeros), so in
     // particle_coverage mode sample 0 writes the record scaled by the
     // sample count and the other samples write zero; the hardware resolve
-    // average is then exactly sample 0's record. Default shading is
-    // untouched (the branch is mode-5 only).
+    // average is then exactly sample 0's record. Limitation: this is a
+    // sample-0 point sample, not a four-sample aggregate, and production
+    // P1 averaging is not exercised by it. Default shading is untouched
+    // (the branch is mode-5 only).
     if (particleCoverageDebugActive())
         return index == 0u ? 4.0 * color : 0.0;
 
@@ -2424,15 +2426,9 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     float depth = g_particle_visibility.Load(int3(pixel, 0));
     float2 pixel_uv = 1.0 / g_grid_frame.m_viewport.zw;
-    // Debug readout (see fragmentParticleSurfaceLayerMsaa): in
-    // particle_coverage mode this entry returns footprint sample 0's record
-    // only, so the 1x target carries one sample's record, not the
-    // production 0.25-sum average over the four footprint samples.
-    if (particleCoverageDebugActive()) {
-        float2 uv0 = input.uv + (kParticleSurfaceSamplePositions[0] - 0.5) * pixel_uv;
-        return particleSurfaceLayerSample(uv0, g_sampler, pixel, extent, 0u, depth).m_color;
-    }
-
+    // P1 aggregation: the four footprint samples average (0.25 * sum). The
+    // particle_coverage sample-0 fallback lives only in the MSAA entry
+    // above; this entry is never used for the debug record.
     float4 color = 0.0;
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = input.uv + (kParticleSurfaceSamplePositions[index] - 0.5) * pixel_uv;
