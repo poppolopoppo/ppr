@@ -524,7 +524,8 @@ export namespace pP {
         material,
         biome,
         temperature,
-        initial_matter
+        initial_matter,
+        particle_coverage
     };
     struct alignas(16) GridDiagnosticColor {
         u32 m_color_rgba{};

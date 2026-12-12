@@ -168,7 +168,9 @@ namespace pP {
     void GridPass::deriveParticleSurfaceLane_(const bool released_scene) noexcept {
         const ParticleSurfaceLane previous = m_world.m_particle_surface;
         m_world.m_particle_surface = {};
-        if (m_world.m_diagnostic_mode != EGridDiagnosticMode::textured or not m_world.m_gpu_particles) {
+        if ((m_world.m_diagnostic_mode != EGridDiagnosticMode::textured and
+                m_world.m_diagnostic_mode != EGridDiagnosticMode::particle_coverage) or
+            not m_world.m_gpu_particles) {
             return;
         }
 

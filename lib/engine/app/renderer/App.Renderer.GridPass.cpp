@@ -1155,12 +1155,13 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::operation_not_permitted));
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            stage.m_diagnostic_mode <= EGridDiagnosticMode::initial_matter and
-                    stage.m_diagnostic_palette.size() <= 65536u and
-                    (stage.m_diagnostic_mode == EGridDiagnosticMode::textured or not stage.m_diagnostic_palette.empty())
-                ? std::error_code{}
-                : std::make_error_code(std::errc::invalid_argument));
+            GridPass, stage.m_diagnostic_mode <= EGridDiagnosticMode::particle_coverage and
+                              stage.m_diagnostic_palette.size() <= 65536u and
+                              (stage.m_diagnostic_mode == EGridDiagnosticMode::textured or
+                                  stage.m_diagnostic_mode == EGridDiagnosticMode::particle_coverage or
+                                  not stage.m_diagnostic_palette.empty())
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             stage.m_diagnostic_mode != EGridDiagnosticMode::material or stage.m_diagnostic_palette.size() == 65536u
@@ -1183,7 +1184,8 @@ namespace pP {
 
     std::error_code GridPass::appendDiagnostic_(const GridStagedUpload &upload) {
         if (m_world.m_diagnostic_mode == EGridDiagnosticMode::textured or
-            m_world.m_diagnostic_mode == EGridDiagnosticMode::material) {
+            m_world.m_diagnostic_mode == EGridDiagnosticMode::material or
+            m_world.m_diagnostic_mode == EGridDiagnosticMode::particle_coverage) {
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, upload.m_diagnostic_indices.empty() ? std::error_code{}
                                                               : std::make_error_code(std::errc::invalid_argument));
@@ -1214,7 +1216,8 @@ namespace pP {
     }
 
     Expected<bool> GridPass::prepareDiagnostic_(rhi::IDevice &device, const u32 chunk_budget) {
-        if (m_world.m_diagnostic_mode == EGridDiagnosticMode::textured) {
+        if (m_world.m_diagnostic_mode == EGridDiagnosticMode::textured or
+            m_world.m_diagnostic_mode == EGridDiagnosticMode::particle_coverage) {
             return true;
         }
         if (not m_world.m_diagnostic_colors) {

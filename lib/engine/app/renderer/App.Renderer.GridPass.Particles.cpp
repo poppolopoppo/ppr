@@ -2051,7 +2051,9 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validateSpatialContent());
         }
 
-        if (m_world.m_diagnostic_mode != EGridDiagnosticMode::textured or not m_world.m_gpu_particles) {
+        if ((m_world.m_diagnostic_mode != EGridDiagnosticMode::textured and
+                m_world.m_diagnostic_mode != EGridDiagnosticMode::particle_coverage) or
+            not m_world.m_gpu_particles) {
             return {};
         }
 

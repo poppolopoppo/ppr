@@ -8688,6 +8688,44 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return density;
     }
 
+    // CPU mirror of the renderer's body-coverage decision for one point: the
+    // contour body is present iff the reconstructed density at the point
+    // exceeds theta and at least one contributing row supplies the label the
+    // reconstruction selects (grid_tiles.slang particleSurfaceReconstruct
+    // fails silently otherwise). The sum reuses densityWeightCells with the
+    // neutral cue, exactly as densityLatticeSample, over the frozen rows
+    // themselves; point, row positions, radii and rest_pitch share one world
+    // unit, and a row without a positive finite radius takes the square-
+    // lattice radius rest_pitch/sqrt(pi) (reference volume rest_pitch^2).
+    // The GPU field additionally passes two separable Gaussian filters, so
+    // this point decision is only claimed where the margin to theta exceeds
+    // the filter's reach, as in the lab-coverage test below.
+    [[nodiscard]] bool particleSurfaceCoverageForTest(
+        const std::span<const ParticleGpu> rows, const Double2 point, const double rest_pitch) noexcept {
+        if (not (rest_pitch > 0.0) or not std::isfinite(rest_pitch)) {
+            return false;
+        }
+
+        const DensityKernel kernel = densityKernel({1.0, 0.0}, 0.0, 0.0);
+        const double fallback_radius = rest_pitch / std::sqrt(kPi);
+        double density = 0.0;
+        bool contributing = false;
+
+        for (const ParticleGpu &row: rows) {
+            const double radius = row.m_radius_m > 0.0f and std::isfinite(row.m_radius_m)
+                                      ? static_cast<double>(row.m_radius_m)
+                                      : fallback_radius;
+            const double weight = densityWeightCells(
+                {point.x - static_cast<double>(row.m_position[0]), point.y - static_cast<double>(row.m_position[1])},
+                radius, kernel);
+
+            density += weight;
+            contributing = contributing or (weight > 0.0 and (row.m_material_flags_temperature & 0xfffu) != 0u);
+        }
+
+        return contributing and density > kDensityThreshold;
+    }
+
     // ------------------------------------------------------------------
     // the documented world-space smoothing operator, evaluated on the CPU
     // ------------------------------------------------------------------
@@ -10141,6 +10179,69 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_lattice V={:.2f} spacing={:.2f} centre={:.12f} "
                 "junction={:.12f} edge={:.12f} bound={:.12f} mean={:.9f}",
                 volume, spacing, centre, junction, edge, interior_bound, mean));
+    };
+
+    PPR_UNIT_TEST (particle_surface_lab_coverage_matches_cpu_mirror) {
+        // Lab spacing restated: 0.5-cell pitch, reference volume 0.25 cell, so
+        // r = sqrt(V/pi) and every row keeps the neutral orientation cue.
+        constexpr double spacing = 0.5;
+        constexpr double radius = 0.28209479177387814;
+
+        const auto lattice_rows = [](const bool remove_two_cell_row) {
+            std::vector<ParticleGpu> rows;
+
+            for (int row = -6; row <= 6; ++row) {
+                const double y = double(row) * spacing;
+                if (remove_two_cell_row and (row == 0 or row == 1)) {
+                    continue;
+                }
+
+                for (int column = -4; column <= 4; ++column) {
+                    const double x = double(column) * spacing;
+                    rows.push_back(
+                        ParticleGpu{
+                            .m_position = {float(x), float(y)},
+                            .m_radius_m = float(radius),
+                            .m_material_flags_temperature = 1u});
+                }
+            }
+
+            return rows;
+        };
+
+        const std::vector<ParticleGpu> frozen_rows = lattice_rows(true);
+        const std::vector<ParticleGpu> full_rows = lattice_rows(false);
+
+        // The removed strip spans rows y=0 and y=0.5 (two cells tall), so the
+        // gap centre sits 0.75 cell from the nearest remaining row; the
+        // outside point is a junction of the surviving lattice below it.
+        const Double2 gap_centre{0.0, 0.25};
+        const Double2 outside_gap{0.25, -1.25};
+        const Double2 lattice_centre{0.0, 0.0};
+
+        // densityLatticeSample sums the unconditional full lattice, so the
+        // removed-row density must be summed over the frozen rows themselves
+        // with the same kernel helpers.
+        const auto frozen_density = [](const std::span<const ParticleGpu> rows, const Double2 point) {
+            const DensityKernel kernel = densityKernel({1.0, 0.0}, 0.0, 0.0);
+            double density = 0.0;
+
+            for (const ParticleGpu &row: rows) {
+                density += densityWeightCells(
+                    {point.x - static_cast<double>(row.m_position[0]),
+                        point.y - static_cast<double>(row.m_position[1])},
+                    static_cast<double>(row.m_radius_m), kernel);
+            }
+
+            return density;
+        };
+
+        PPR_TEST_ASSERT(densityLatticeSample(gap_centre) >= kDensityThreshold);
+        PPR_TEST_ASSERT(frozen_density(frozen_rows, gap_centre) < kDensityThreshold);
+        PPR_TEST_ASSERT(frozen_density(frozen_rows, outside_gap) >= kDensityThreshold);
+        PPR_TEST_ASSERT(not particleSurfaceCoverageForTest(frozen_rows, gap_centre, spacing));
+        PPR_TEST_ASSERT(particleSurfaceCoverageForTest(frozen_rows, outside_gap, spacing));
+        PPR_TEST_ASSERT(particleSurfaceCoverageForTest(full_rows, lattice_centre, spacing));
     };
 
     PPR_UNIT_TEST (particle_surface_label_selection_keeps_the_first_stable_row) {
