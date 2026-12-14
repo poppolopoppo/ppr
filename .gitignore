@@ -61,6 +61,8 @@ Makefile
 cmake_install.cmake
 install_manifest.txt
 compile_commands.json
+# Shared generated bindings when a build directory is at the repository root.
+/imgui_module_bindings/
 /.clice/
 CTestTestfile.cmake
 _deps
@@ -79,9 +81,30 @@ CMakeUserPresets.json
 *.bak
 *.swp
 
+# Host diagnostics that write into the current working directory
+/default_mono.wav
+/default_dual.wav
+/speedcc.fit
+
+# Local source checksum sidecars
+*.cpp.sha
+*.cppm.sha
+*.slang.sha
+
 # Interrupted texture-forge publication
 .forge-pending.json
 .forge-stage/
+
+# Material authoring: rollback copies, rejected exports and catalog caches
+/kb/backup-textures/
+/kb/archive/authored-retake/
+/kb/raw/pages/
+/kb/raw/node_defs/
+/kb/parsed/
+# Keep tracked selections; add new sources explicitly with the source lock.
+/kb/raw/ptex/*.ptex
+/kb/raw/previews/*.webp
+/kb/community-sources/*.ptex
 
 # vcpkg
 vcpkg_installed/
