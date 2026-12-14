@@ -5,7 +5,7 @@
 Read the [game design constraints](../docs/game-design-constraints.md) before
 proposing changes to rendering, simulation, or shared world state.
 
-`app.game` is the reference client for PPR: an interactive generated colony plus headless smoke checks. It owns game state and policy, not engine infrastructure. `demo::TurboLarbin : ApplicationEditor` owns the colony driver, simulation packet, tool/selection/follow state, game input mapping, and display drafts/persistence. The editor base owns window, player, camera, viewport, UI service and both render passes.
+`app.game` is the reference client for PPR: an interactive generated colony plus headless smoke checks. `demo::GameApplication : ApplicationEditor` composes the active session, simulation controller, presentation, display settings and automation. It handles input mapping, tool gestures, selection and camera follow. The editor base owns window, player, camera, viewport, UI service and both render passes.
 
 ## Entry and configuration
 
@@ -30,7 +30,7 @@ proposing changes to rendering, simulation, or shared world state.
 ## Interactive flow
 
 1. Initialize the editor and lane-affine game matter runtime, then request a candidate session. Independent main-owner simulation service admits worker generation and publishes the CPU driver after acknowledged simulation-resource preparation; a loading presentation is telemetry, not admission permission. Kenney assets are staged but no committed fixture scene is loaded.
-2. The main-owner simulation deadline runs independently of render credits/drawable targets, using explicit elapsed admission and pending fixed slices. Presentation update advances platform/input/camera/UI and captures only committed owned `SimFramePacket` state. Preparation validates tick/world-generation coherence and builds owned `GridStagedFrame`; debug instances become `TriangleStagedFrame`. The UI uses client data and result-fed render diagnostics, not live worker caches.
+2. `Game.SimulationController.*` owns wall time, pause, step, speed changes, the next tick deadline and completed-tick measurements. Only fresh admission spends elapsed time; pending GPU completions and held slices use zero elapsed. The session settles frame acknowledgments, finishes pending physics, delivers controls, then admits due work without requiring another frame. Presentation advances platform/input/camera/UI and captures only committed owned `SimFramePacket` state. Preparation validates tick/world-generation coherence and builds owned `GridStagedFrame`; debug instances become `TriangleStagedFrame`. The UI uses client data and result-fed render diagnostics, not live worker caches.
 3. Editor render sends owned frame/pass/UI payloads to the render lane. Grid/triangle pass mutation, upload preparation, encoding and presentation run there. Inline hosts consume the same request structure without transport.
 4. `game.application:session_service` owns typed control/result delivery. The base frame-credit receiver settles immediately; game acknowledgments, UI controls and native close wait for exclusive main service through GPU publication and dependent Scene commit. FIFO controls preserve repeated toggles/steps; native close is an unordered safe-point latch. World/job stamps reject stale orders. Dropped or unapplied presentation payloads remain pending for a real later frame.
 5. Shutdown stops mutating-control admission, detaches/drains matter on the live lane, proves independent frame/control completion while retaining CPU header owners, closes the finite result receiver, drains detached worker owners, and finally delegates service/window teardown. Unknown completion fail-stops before dependent release.
@@ -50,6 +50,45 @@ tick. CPU preparation, queue acceptance and GPU completion do not release it.
 The initial expected publication is held stable while the modal is open.
 
 Controls and panel intents are declared in `Game.Application.cpp` and `ui/ColonyPanel.*`: pause/step/speed/regenerate, inspect/dig/build/demolish, agent selection/follow, grid/edit overlays, help, tool-driven Colony management/tool context, independently visible Performance, Display and Menu Quit. The Display window keeps the switching transaction plus live pixelization, sky, HRC inspection and post controls. Regeneration is confirmed and deferred to an update boundary; Quit and native close share the host's dirty-draft/cancellation/drain path.
+
+`--game-speed` and the live selector request 30/60/90 ticks per wall second
+at 1×/2×/3×. The default 2× is real time. Each game tick runs controls,
+ECS and Box2D once with eight fixed 1/480 s PB-MPM substeps. Rendering
+follows its own deadlines. The driver preserves fractional game credit;
+the session keeps at most one additional overdue wall interval.
+Game time advances only by committed ticks at 1/60 s each. Pauses and world
+changes discard measurement windows. A speed change preserves earned credit
+at the previous rate; overload reports the actual rate without changing the
+selection. `--repro-ticks` stops at the requested joint release.
+
+`GameSession` in `Game.SessionService.*` owns the active and retiring
+drivers and transfers exclusive ownership to `WorldJob` for preview,
+checkpoint and retirement. `Game.WorldSession.*` owns transition policy.
+`Game.Diagnostics.*` aggregates loading and live-frame observations and
+correlates GPU stage retirements and lighting submissions in `GameTelemetry`;
+`Game.DisplaySession.*` owns monitor observations, startup settings,
+the overlay path and display transaction policy. The panel retains its
+editable draft and confirmation state. `Game.WorkshopDocuments.*` owns
+revision-bound Open/Exit requests, source-load tracking, draft edits and
+preview matching. The host applies authorized exits and world changes.
+`Game.Automation.cpp` runs offline validation and writes matter snapshots.
+`Game.Tools.*` maps picks through the camera snapshot. `ToolFeedback` owns
+the projected agent rings, brush, pin and footprint preview scratch.
+`GameActors` owns quad/material handles and stages bodies, paths and grid outlines.
+
+`Game.Presentation.*` reserves a drawable release on a 30 ms wall cadence
+or the slower display period. Unclaimed reservations expire; submitted
+frames wait for their own settlement. The application pacer pumps controls
+and rechecks simulation readiness while delaying redundant client work.
+Two game-owned pose samples drive marker, path, follow and pick coordinates.
+The renderer receives the previous tick and a bounded interpolation fraction
+with the current view. GridPass owns the matching GPU position history.
+Both use sampled releases, which may skip ticks. While the solver owns the
+next tick, an authorized released redraw can finish the sample without
+accessing the solver. Optional stationary redraws start at five per second
+and ramp up only while measured throughput stays within one tick/s of the
+request. Camera-driven redraws remain independent of this budget. Retained C
+repeats the last resolved picture.
 
 When the session has a controlled actor, WASD supplies held fixed-tick commands
 ahead of camera input. Opposing directions cancel. Focus loss, UI keyboard capture,
@@ -98,7 +137,7 @@ See [colony/codemap.md](colony/codemap.md) for the `game.colony.*` modules. Sim 
 
 ## Build and tests
 
-`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and its `:world_job`, `:worldgen_workshop`, `:session_service` partitions, and thin `main.cpp`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `Game.SessionService.Tests.cpp` exercises the actual production inbox through a real render-lane wait pump and stale tool delivery; it is registered in `game.tests`. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
+`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and thin `main.cpp`. The game and tests share the partitions listed in `Game.Application.cppm`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `Game.SessionService.Tests.cpp` exercises the production inbox through a real render-lane wait pump and stale tool delivery. `colony/Content.Pack.Tests.cpp` checks workshop discard authorization against a changed draft revision. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
 
 The game build registers `game.tests`, the split `game.tests.worldgen_preview`
 entry, the bounded `game.tests.lighting_lab` entry, three independently locked GPU lifecycle entries
@@ -126,7 +165,7 @@ this host; GPU quiescence is enforced before releasing resources. Explicit RHI
 validation settings apply before initialization. See [authoring diagnostics](../docs/worldgen-content.md).
 
 The opt-in `--worldgen-acceptance` command is an interactive production-path
-acceptance sequence owned by TurboLarbin: stationary/pan/zoom, a presented seam
+acceptance sequence driven by `Game.WorldAcceptance.*`: stationary/pan/zoom, a presented seam
 edit, preview switches and two acknowledged New Games with resource retirement.
 It requires authored sessions and reports incomplete shutdown as failure. See
 [worldgen authoring and diagnostics](../docs/worldgen-content.md) for scope and
@@ -136,6 +175,14 @@ frame results; neither option reads worker-owned pass state from main.
 The world-work modal displays one stage-local progress bar: measured raster/staged chunk counts when available, otherwise an explicitly indeterminate animation driven by the injected application clock. It does not infer overall completion or number preview/cleanup states as generation steps.
 
 ## Display exercise
+
+The game and tests both build `game.application:terrain_exercise`.
+`Game.TerrainExercise.*` owns the native toolbar, brush-surface and
+continuous-replay probes. It records actual intent, pick and presentation
+evidence. Each turn borrows the current window input services, driver,
+UI and camera data. `ScreenMap::pickTerrain` is shared with production
+gestures, including chrome rejection. Switching actions schedules cleanup
+of held brush input before resetting the evidence.
 
 `app.game --exercise-display --exercise-output=DIR` runs the permanent
 real-window exercise on the ordinary Lighting Lab at 1024 with an isolated
@@ -215,7 +262,7 @@ including explicit use of retired options on the command line.
 
 ## Joint world transition
 
-`Game.SessionService` owns value-only transition phases used by the real host
+`Game.WorldSession` owns value-only transition phases used by the real host
 and focused tests. Replacement snapshots/logically detaches the old driver
 before candidate GPU preparation, keeps the old Runtime owner valid through
 reversible preparation, and treats renderer activation admission as commit

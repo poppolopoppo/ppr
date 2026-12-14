@@ -278,7 +278,9 @@ namespace pP::colony {
         const auto lifetime = allocateWorldLifetimeId();
         PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, lifetime);
 
-        m_timestep.emplace(period, kMaxSlices, sim::EOverrunPolicy::defer);
+        // Count half-units of game time so odd wall intervals at 1x and
+        // 3x retain their fraction across updates and speed changes.
+        m_timestep.emplace(period * 2, kMaxSlices, sim::EOverrunPolicy::defer);
         if (const std::error_code error = registerColonyComponents(m_registry)) [[unlikely]] {
             (void) m_colony.shutdown();
             m_timestep.reset();
@@ -680,7 +682,7 @@ namespace pP::colony {
     }
 
     std::error_code ColonyDriver::setSpeed(const u32 speed, const TimeSpan previous_elapsed) noexcept {
-        if (speed < 1u or speed > 4u or previous_elapsed < TimeSpan{}) [[unlikely]] {
+        if (speed < 1u or speed > 3u or previous_elapsed < TimeSpan{}) [[unlikely]] {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::invalid_argument);
         }
 
@@ -918,8 +920,8 @@ namespace pP::colony {
         if (not m_timestep) {
             return 0.0;
         }
-        const std::chrono::duration<double, std::milli> milliseconds{m_timestep->period()};
-        return static_cast<double>(m_tick_count) * milliseconds.count();
+
+        return static_cast<double>(m_tick_count) * 1000.0 / m_tick_hz;
     }
 
 

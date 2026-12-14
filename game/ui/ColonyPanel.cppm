@@ -74,7 +74,7 @@ export namespace pP::colony {
     enum class EColonyIntent : u8 {
         pause_toggle,
         step,
-        set_speed, // m_arg = 1 | 2 | 3 | 4
+        set_speed, // m_arg = 1 | 2 | 3
         regenerate, // opens the in-game New Game workspace
         // (R and "New world"); true performs it
         select_tool, // m_arg = EColonyTool

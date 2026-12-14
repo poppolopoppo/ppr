@@ -617,6 +617,9 @@ namespace pP::game {
             valueOption("game.tool_spawn_count", "spawn-count", "Particles per spawn stroke (1-4096)."));
         appendOption(
             schema.m_options,
+            valueOption("game.speed", "game-speed", "Game speed: 1/2/3 target 30/60/90 ticks/s (default 2)."));
+        appendOption(
+            schema.m_options,
             valueOption("game.tool_spawn_material", "spawn-material", "Particle material key to spawn."));
         appendOption(
             schema.m_options,

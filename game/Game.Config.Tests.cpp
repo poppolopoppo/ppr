@@ -788,6 +788,7 @@ namespace pP::game::tests::detail::compat {
         const auto normal = resolveCli({}, defaults);
         PPR_TEST_ASSERT(normal and normal->m_game.m_value.m_tool_acceleration_m_s2 == 100.0);
         PPR_TEST_ASSERT(not normal->m_game.m_value.m_experimental_contact);
+        PPR_TEST_ASSERT(normal->m_game.m_value.m_game_speed == 2u);
 
         Diagnostics off{}, on{}, malformed{};
         const auto disabled = resolveCli({"--game.experimental_contact", "false"}, off);
@@ -799,16 +800,18 @@ namespace pP::game::tests::detail::compat {
 
         Diagnostics diagnostics;
         const auto configured = resolveCli(
-            {"--tool-radius=3.5", "--tool-strength=0", "--spawn-count=4096", "--spawn-material=addon:sand"},
+            {"--tool-radius=3.5", "--tool-strength=0", "--spawn-count=4096", "--spawn-material=addon:sand",
+                "--game-speed=3"},
             diagnostics);
         PPR_TEST_ASSERT(configured.has_value());
         const auto &settings = configured->m_game.m_value;
+        PPR_TEST_ASSERT(settings.m_game_speed == 3u);
         PPR_TEST_ASSERT(settings.m_tool_radius_m == 3.5 and settings.m_tool_acceleration_m_s2 == 0.0);
         PPR_TEST_ASSERT(settings.m_tool_spawn_count == 4096u and settings.m_tool_spawn_material == "addon:sand");
 
         for (const auto *const invalid:
             {"--tool-radius=0", "--tool-radius=33", "--tool-strength=-1", "--tool-strength=1001", "--tool-strength=nan",
-                "--spawn-count=0", "--spawn-count=4097", "--spawn-material="}) {
+                "--spawn-count=0", "--spawn-count=4097", "--spawn-material=", "--game-speed=0", "--game-speed=4"}) {
             Diagnostics rejected;
             PPR_TEST_ASSERT(not resolveCli({invalid}, rejected));
             PPR_TEST_ASSERT(rejected.hasErrors());

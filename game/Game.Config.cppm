@@ -88,6 +88,7 @@ export namespace pP::game {
         double m_tool_radius_m{2.0}, m_tool_acceleration_m_s2{100.0};
         u64 m_worldgen_seed{42u};
         u32 m_tool_spawn_count{64u};
+        u32 m_game_speed{2u};
         u32 m_map_size{1024u};
         EGameCommand m_command{EGameCommand::interactive};
         bool m_worldgen_report{}, m_worldgen_acceptance{};
@@ -174,6 +175,12 @@ export namespace pP::game {
                         "game.worldgen_profile", "World-generation profile key", "World generation",
                         EMutability::startup, ESource::all, false},
                     asset::QualifiedName::reference_domain),
+                field(
+                    &GameSettings::m_game_speed,
+                    Metadata{
+                        "game.speed", "Initial game speed multiplier", "Simulation tools", EMutability::startup,
+                        ESource::all, false},
+                    Range<u32>{1u, 3u}),
                 field(
                     &GameSettings::m_experimental_contact,
                     Metadata{

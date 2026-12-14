@@ -946,9 +946,7 @@ namespace pP::colony {
             if (m_matter_pending) {
                 const auto finished = finishMatterPhysics();
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, finished);
-                if (not *finished) {
-                    return {};
-                }
+                return {};
             } else {
                 if (not m_resume_edit_tick) {
                     m_step_stage = "tool";

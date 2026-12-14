@@ -173,9 +173,10 @@ for background motion before the combined cap. This allocation is a
 policy, not a stability constant. The largest legal tool contributes
 at most `1000*3/480² = 0.01302083` cell before falloff. At default
 gravity the contribution is `29.4/480² = 0.00012760` cell. Neither
-depends on the menu. The selector and keys 1–4 request 60/120/180/240
-ticks per wall second. The default 3× matches the old lab; 1× is real
-time. Every tick still advances eight 1/480-second substeps.
+depends on the menu. The selector and keys 1–3 request 30/60/90 ticks
+per wall second. The default 2× is real time. Every tick still advances
+eight 1/480-second substeps. The measurements below used the former
+60/120/180/240 targets.
 
 ### Forced-motion evidence
 

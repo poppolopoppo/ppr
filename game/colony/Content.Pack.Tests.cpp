@@ -15,6 +15,8 @@ import game.colony.content;
 import game.colony.content.authoring;
 import game.colony.worldgen;
 import game.colony.worldgen_preview;
+import game.colony.worldgen_panel;
+import game.ui;
 import game.colony.digtool;
 import game.colony.buildings;
 import game.colony.agents;
@@ -2074,11 +2076,22 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(not session->editBiome(
             "hearth", "definition.temperature.base_k", config::FileValue::floating(301.0), diagnostics));
         const auto submitted = session->draftSnapshot();
+        WorldgenPanelState panel{};
+        WorkshopDocuments documents{panel};
+        PPR_TEST_ASSERT(not documents.requestExit(workshop));
+        PPR_TEST_ASSERT(documents.exiting() and not documents.exitAuthorized());
+
         PPR_TEST_ASSERT(not workshop.validate());
         PPR_TEST_ASSERT(not session->editBiome(
             "hearth", "definition.temperature.base_k", config::FileValue::floating(302.0), diagnostics));
         const auto newer = session->draftSnapshot();
         settle();
+        // Discard authorization belongs to the revision shown in the modal.
+        PPR_TEST_ASSERT(documents.resolve(workshop, ui::EUnsavedAction::discard) == std::errc::operation_not_permitted);
+        PPR_TEST_ASSERT(documents.pending() and not documents.exitAuthorized());
+        PPR_TEST_ASSERT(not documents.resolve(workshop, ui::EUnsavedAction::cancel));
+        PPR_TEST_ASSERT(not documents.pending() and not documents.exitAuthorized());
+
         PPR_TEST_ASSERT(workshop.session() == session and session->revision() == newer.m_revision);
         PPR_TEST_ASSERT(session->validatedRevision() == validated_revision and session->validatedCatalog() == catalog);
         PPR_TEST_ASSERT(

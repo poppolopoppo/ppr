@@ -934,12 +934,14 @@ namespace pP::colony {
 
             flow.place(framedWidth("3x") + fs);
             ImGui::SetNextItemWidth(framedWidth("3x") + fs);
-            constexpr const char *speeds[]{"1x", "2x", "3x", "4x"};
+            constexpr const char *speeds[]{"1x", "2x", "3x"};
             int speed = static_cast<int>(colony.m_speed) - 1;
-            if (ImGui::Combo("##speed", &speed, speeds, 4)) {
+            if (ImGui::Combo("##speed", &speed, speeds, 3)) {
                 intent = ColonyIntent{.m_arg = static_cast<u32>(speed + 1), .m_kind = EColonyIntent::set_speed};
             }
-            ImGui::SetItemTooltip("1x: 60 ticks/s (real-time) | 2x: 120 | 3x: 180 | 4x: 240");
+            ImGui::SetItemTooltip(
+                "Targets: 1x = 30 ticks/s | 2x = 60 (normal) | 3x = 90\n"
+                "Each tick advances eight particle substeps. Performance shows the achieved rate.");
 
             char status[128]{};
             std::snprintf(
@@ -1555,7 +1557,7 @@ namespace pP::colony {
                 std::snprintf(value, sizeof(value), "%u ticks/s", perf.m_requested_hz);
                 textRow("Requested", value);
                 std::snprintf(value, sizeof(value), "%.1f ticks/s (wall clock)", perf.m_tick_hz);
-                textRow("Particles", value);
+                textRow("Completed", value);
 
                 std::snprintf(
                     value, sizeof(value), "%u held + %.2f deferred", perf.m_held_slices, perf.m_deferred_ticks);
@@ -1574,7 +1576,7 @@ namespace pP::colony {
                     textRow("State", value);
                 }
                 std::snprintf(value, sizeof(value), "%ux", perf.m_speed);
-                textRow("Speed", value);
+                textRow("Selected speed", value);
                 ImGui::EndTable();
             }
 

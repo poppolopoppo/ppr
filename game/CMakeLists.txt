@@ -43,6 +43,15 @@ target_sources(app.game
             ui/Game.UI.Model.cppm
             Game.Application.cppm
             Game.SessionService.cppm
+            Game.Presentation.cppm
+            Game.SimulationController.cppm
+            Game.WorldSession.cppm
+            Game.Diagnostics.cppm
+            Game.Tools.cppm
+            Game.WorkshopDocuments.cppm
+            Game.WorldAcceptance.cppm
+            Game.DisplaySession.cppm
+            Game.TerrainExercise.cppm
             Game.WorldgenWorkshop.cppm
             colony/Agents.cppm
             ui/AssetBrowserPanel.cppm
@@ -74,6 +83,16 @@ target_sources(app.game
         ui/Game.UI.cpp
         ui/Game.UI.Model.cpp
         Game.Application.cpp
+        Game.Presentation.cpp
+        Game.SimulationController.cpp
+        Game.WorldSession.cpp
+        Game.Diagnostics.cpp
+        Game.Tools.cpp
+        Game.WorkshopDocuments.cpp
+        Game.WorldAcceptance.cpp
+        Game.DisplaySession.cpp
+        Game.TerrainExercise.cpp
+        Game.Automation.cpp
         Game.SessionService.cpp
         Game.WorldgenWorkshop.cpp
         colony/Agents.cpp
@@ -187,6 +206,15 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
                 ui/ColonyPanel.cppm
                 Game.Application.cppm
                 Game.SessionService.cppm
+                Game.Presentation.cppm
+                Game.SimulationController.cppm
+                Game.WorldSession.cppm
+                Game.Diagnostics.cppm
+                Game.Tools.cppm
+                Game.WorkshopDocuments.cppm
+                Game.WorldAcceptance.cppm
+                Game.DisplaySession.cppm
+                Game.TerrainExercise.cppm
                 Game.WorldgenWorkshop.cppm
                 Game.Config.cppm
                 Game.Display.cppm
@@ -228,6 +256,15 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             Game.WorldgenWorkshop.cpp
             Game.Tests.cpp
             Game.SessionService.cpp
+            Game.Presentation.cpp
+            Game.SimulationController.cpp
+            Game.WorldSession.cpp
+            Game.Diagnostics.cpp
+            Game.Tools.cpp
+            Game.WorkshopDocuments.cpp
+            Game.WorldAcceptance.cpp
+            Game.DisplaySession.cpp
+            Game.TerrainExercise.cpp
             Game.SessionService.Tests.cpp
             Game.Config.Tests.cpp
             Game.Display.Tests.cpp

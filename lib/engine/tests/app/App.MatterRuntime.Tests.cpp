@@ -1315,7 +1315,7 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(source and *source and not driver.releasedBoundary());
         const auto source_boundary = **source;
 
-        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u));
         const auto tick_started = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(not driver.update(2 * period));
         const auto submitted_at = std::chrono::steady_clock::now();
@@ -1329,8 +1329,9 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
         const auto completed_at = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.physicsPending() and driver.tickCount() == 0u);
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        // The successful poll installs the admitted tick immediately. Pause
+        // keeps the other earned slice out of the solver.
+        PPR_TEST_ASSERT(not driver.physicsPending() and driver.tickCount() == 1u and driver.heldSlices() == 1u);
         const auto collected_at = std::chrono::steady_clock::now();
         const auto accounting = *runtime.accounting();
         PPR_TEST_ASSERT(accounting.m_epoch == 2u and identity.m_publication == 0u);
@@ -1373,7 +1374,7 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
         const auto reused_completed_at = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(not driver.physicsPending() and driver.tickCount() == 2u and driver.heldSlices() == 0u);
         const auto reused_collected_at = std::chrono::steady_clock::now();
         const auto reused_accounting = *runtime.accounting();
         PPR_TEST_ASSERT(reused_accounting.m_epoch == accounting.m_epoch + 1u);

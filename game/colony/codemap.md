@@ -85,8 +85,13 @@ operations. CPU metadata belongs to Driver; complete `MatterState` values exist
 at admission and explicit current snapshots, including unsimulated gas. Their
 publication epoch is independent of a live solver's resource epoch.
 `ColonyDriver.Matter.cpp` owns preparation/attachment and the pending final physics
-phase; an admitted prefix runs once, completion jointly commits GPU/Box2D, and
-paused catch-up slices remain held. Terrain edits refresh the interested
+phase; an admitted prefix runs once and completion jointly commits GPU/Box2D.
+Each resident tick samples one Box2D sweep across eight PB-MPM substeps.
+Speed scales only the admission clock: a wall interval earns 1, 2 or 3
+half-units of game time per unit elapsed. The physics step is always 1/60 s.
+Paused Step always advances one tick. `update`
+returns at the joint boundary; the session may resume held work immediately
+with zero elapsed after controls and capture decisions. Terrain edits refresh the interested
 collider blocks before the writer publishes the new boundary; rendering
 consumes the resulting dirty revisions independently.
 WorldJob transfers only detached exact CPU owners. Live native presentation and

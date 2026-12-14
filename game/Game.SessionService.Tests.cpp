@@ -6,6 +6,7 @@ module;
 module game.tests;
 
 import game.application;
+import game.display_exercise;
 import game.colony.agents;
 import game.colony.buildings;
 import game.colony.driver;
@@ -27,6 +28,187 @@ import std;
 #include "colony/Colony.AuthoredFixture.Tests.h"
 
 namespace pP::game::tests::detail {
+    // ------------------------------------------------------------------
+    // Terrain automation without a window or renderer
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action) {
+        TerrainExercise exercise;
+        const colony::ColonyUiState state{};
+        const ui::ChromeBounds chrome{};
+        TerrainExercise::Inputs inputs{.m_map = {}, .m_ui_state = state, .m_ui_chrome = chrome};
+        exercise.startToolbar();
+        exercise.uiFrame().m_frame = 1u;
+        exercise.advance(inputs);
+
+        DisplayExerciseObservation loading{};
+        exercise.observe(inputs, loading);
+        PPR_TEST_ASSERT(not loading.m_action_error and not loading.m_terrain_toolbar_complete);
+
+        inputs.m_world_frame_presented = true;
+        inputs.m_presented_world = {1u, 2u, 3u};
+        ++exercise.uiFrame().m_frame;
+        exercise.advance(inputs);
+
+        DisplayExerciseObservation missing{};
+        exercise.observe(inputs, missing);
+        PPR_TEST_ASSERT(missing.m_action_error == std::errc::state_not_recoverable);
+        PPR_TEST_ASSERT(missing.m_action_message == "toolbar item absent");
+
+        exercise.reset(inputs);
+        DisplayExerciseObservation next{};
+        next.m_action_error = std::make_error_code(std::errc::permission_denied);
+        exercise.observe(inputs, next);
+        PPR_TEST_ASSERT(next.m_action_error == std::errc::permission_denied and next.m_action_message.empty());
+    };
+
+    // ------------------------------------------------------------------
+    // live session pacing
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (presentation_tracks_identity_and_releases_only_matching_frames) {
+        GamePresentation presentation;
+        WorldBoundary boundary{1u, 2u, 3u, EWorldBoundaryPhase::released};
+        const TimePoint start{};
+        constexpr auto delay = std::chrono::milliseconds{10};
+        presentation.reserve(boundary, start, {});
+        presentation.submitted(boundary, 7u);
+        PPR_TEST_ASSERT(presentation.holding(boundary, start + std::chrono::seconds{1}));
+
+        RenderFrameResult result{};
+        result.m_frame_id = 7u;
+        result.m_reservation_epoch = 2u;
+        result.m_presented = true;
+        result.m_scene_source = EFrameSceneSource::live_ab;
+        result.m_world_boundary = boundary;
+        presentation.settle(result, 3u);
+        PPR_TEST_ASSERT(presentation.submitted());
+
+        presentation.settle(result, 2u);
+        PPR_TEST_ASSERT(not presentation.reserved());
+
+        std::array<colony::AgentSummary, 1> agents{};
+        agents[0].m_key = 12u;
+        agents[0].m_x = 1.0f;
+        GridParticleGpuView particles{};
+        particles.m_joint_tick = 3u;
+        presentation.sample(boundary, 3u, 1u, start, delay, agents);
+        presentation.apply(particles);
+        PPR_TEST_ASSERT(particles.m_interpolation == 1.0f);
+
+        ++boundary.m_released_sequence;
+        agents[0].m_x = 5.0f;
+        particles.m_joint_tick = 4u;
+        presentation.sample(boundary, 4u, 1u, start + 2 * delay, delay, agents);
+        presentation.apply(particles);
+        PPR_TEST_ASSERT(particles.m_previous_tick == 3u and particles.m_interpolation == 0.5f);
+        PPR_TEST_ASSERT(presentation.pose(12u, 5.0f, 0.0f).m_x == 3.0f);
+        PPR_TEST_ASSERT(presentation.pose(13u, 5.0f, 0.0f).m_x == 5.0f);
+        PPR_TEST_ASSERT(not presentation.allowRedraw(start, 60u, 50.0));
+        PPR_TEST_ASSERT(presentation.allowRedraw(start, 60u, 60.0));
+        PPR_TEST_ASSERT(not presentation.allowRedraw(start + delay, 60u, 60.0));
+        PPR_TEST_ASSERT(not presentation.allowRedraw(start + delay, 90u, 60.0));
+
+        presentation.sample(boundary, 4u, 1u, start + 3 * delay, delay, agents);
+        presentation.apply(particles);
+        PPR_TEST_ASSERT(particles.m_interpolation == 1.0f);
+
+        ++boundary.m_released_sequence;
+        particles.m_joint_tick = 5u;
+        presentation.sample(boundary, 5u, 2u, start + 4 * delay, delay, agents);
+        presentation.apply(particles);
+        PPR_TEST_ASSERT(particles.m_interpolation == 1.0f);
+    };
+
+    PPR_UNIT_TEST (session_pacing_batches_game_time_and_excludes_paused_time) {
+        SimulationController lifecycle;
+        lifecycle.start();
+        PPR_TEST_ASSERT(lifecycle.scheduled() == TimePoint{});
+
+        lifecycle.schedule(nullptr, TimePoint{}, true);
+        PPR_TEST_ASSERT(lifecycle.scheduled() > TimePoint{});
+
+        lifecycle.stop();
+        PPR_TEST_ASSERT(not lifecycle.scheduled());
+
+        colony::test_fixture::AuthoredFixture authored;
+        colony::ColonyDriver driver;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not driver.shutdown());
+        };
+
+        PPR_TEST_ASSERT(not authored.initialize(driver, {.m_agent_count = 1u, .m_world_generation = 20u}));
+        driver.setPaused(false);
+
+        SimulationController pacing;
+        TimePoint now{};
+        const auto service = [&] {
+            const auto elapsed = pacing.admit(driver, now);
+            PPR_TEST_ASSERT(elapsed.has_value());
+            PPR_TEST_ASSERT(not driver.update(*elapsed));
+        };
+
+        service();
+
+        // A slow device must not change the selection or invent completed time.
+        for (u32 window = 0u; window < 2u; ++window) {
+            PPR_TEST_ASSERT(driver.speed() == 2u);
+            for (u32 turn = 0u; turn < 13u; ++turn) {
+                now += std::chrono::milliseconds{80};
+                service();
+            }
+        }
+
+        PPR_TEST_ASSERT(driver.speed() == 2u and driver.tickCount() == 26u);
+        PPR_TEST_ASSERT(pacing.measuredHz() > 12.0 and pacing.measuredHz() < 13.0);
+        PPR_TEST_ASSERT(pacing.deadline(driver, now) <= now);
+        service();
+        PPR_TEST_ASSERT(pacing.deadline(driver, now) > now);
+
+        driver.setPaused(true);
+        service();
+        PPR_TEST_ASSERT(not pacing.select(driver, 1u, now));
+
+        // No service callback is required between a paused speed selection
+        // and unpausing, even after a long wall-clock interval.
+        const auto paused = driver.tickCount();
+        now += std::chrono::seconds{30};
+        driver.setPaused(false);
+        service();
+        PPR_TEST_ASSERT(driver.tickCount() == paused and pacing.measuredHz() == 0.0);
+
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
+        PPR_TEST_ASSERT(pacing.deadline(driver, now) == now + 2 * period);
+        PPR_TEST_ASSERT(not pacing.select(driver, 3u, now + period));
+        now += period * 2;
+        service();
+        PPR_TEST_ASSERT(driver.tickCount() == paused + 1u);
+        service();
+        PPR_TEST_ASSERT(driver.tickCount() == paused + 2u);
+
+        // Uneven service intervals must earn the same total at the new
+        // rate, including sub-period fractions crossing a render boundary.
+        const auto start = driver.tickCount();
+        for (u32 frame = 0u; frame < 120u; ++frame) {
+            now += frame % 2u == 0u ? period / 4 : period - period / 4;
+            service();
+            if (pacing.deadline(driver, now) <= now) {
+                service();
+            }
+            if (frame % 2u != 0u) {
+                PPR_TEST_ASSERT(driver.tickCount() == start + 3u * ((frame + 1u) / 2u) / 2u);
+            }
+        }
+
+        PPR_TEST_ASSERT(driver.tickCount() == start + 90u and driver.speed() == 3u);
+
+        now += std::chrono::seconds{30};
+        PPR_TEST_ASSERT(not pacing.select(driver, 2u, now));
+        service();
+        PPR_TEST_ASSERT(driver.tickCount() == start + 92u);
+        PPR_TEST_ASSERT(pacing.deadline(driver, now) > now);
+    };
+
     // ------------------------------------------------------------------
     // owned lifecycle wait fixture
     // ------------------------------------------------------------------
@@ -1262,6 +1444,9 @@ namespace pP::game::tests {
 
     const UnitTest session_service = UnitTest::Named("session_service") / [](UnitTest::IRun &_) {
         _.recurse({
+            detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
+            detail::presentation_tracks_identity_and_releases_only_matching_frames,
+            detail::session_pacing_batches_game_time_and_excludes_paused_time,
             detail::retained_workshop_selection_follows_bundle_authority,
             detail::playable_capture_waits_for_first_present_ack_and_closed_progress,
             detail::retained_presentation_matches_current_activation_without_consuming_staging,

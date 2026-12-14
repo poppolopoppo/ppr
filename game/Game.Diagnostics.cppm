@@ -1,0 +1,155 @@
+module;
+
+export module game.application:diagnostics;
+
+import :world_job;
+import engine.core;
+import engine.app;
+import engine.sim;
+import std;
+
+export namespace pP::game {
+    // ------------------------------------------------------------------
+    // World loading and live frame observations
+    // ------------------------------------------------------------------
+
+    struct GameDiagnostics {
+    private:
+        struct WorldgenPhaseObservation {
+            u64 m_updates{}, m_presentations{};
+            TimeSpan m_max_update_gap{}, m_max_update_work{}, m_max_presentation_gap{};
+            TimeSpan m_gap_previous_update_work{};
+            std::optional<RenderExecutionSample> m_gap_last_execution{};
+            TimeSpan m_max_lane_execution{}, m_max_queue_delay{};
+            u64 m_executions{};
+            FrameAdmissionInterval m_gap_admission{};
+            std::optional<RenderCpuObservations> m_max_cpu_frame{};
+            TimePoint m_gap_start{}, m_gap_end{};
+            u32 m_gap_previous_phase{};
+        };
+
+    public:
+        static constexpr u32 kLiveWorldObservation = static_cast<u32>(colony::EWorldJobStage::staging) + 1u;
+
+    private:
+        std::array<WorldgenPhaseObservation, kLiveWorldObservation + 1u> m_worldgen_observations{};
+        std::optional<TimePoint> m_last_update_observed{}, m_last_presentation_observed{};
+        TimeSpan m_last_update_work{};
+        std::optional<TimePoint> m_first_loading_observed{}, m_first_world_observed{};
+        TimeSpan m_max_control_work{};
+        TimeSpan m_max_control_gap{};
+        TimeSpan m_max_render_work{};
+        std::optional<TimePoint> m_last_control_observed{};
+        u64 m_control_polls{}, m_world_commands_observed{}, m_peak_background_outstanding{};
+        TimePoint m_observation_start{};
+        u32 m_last_update_phase{};
+
+    public:
+        void start(TimePoint now) noexcept {
+            m_observation_start = now;
+        }
+
+        [[nodiscard]] TimePoint startedAt() const noexcept {
+            return m_observation_start;
+        }
+
+        void noteCommand() noexcept {
+            ++m_world_commands_observed;
+        }
+
+        void beginControls(TimePoint now) noexcept;
+        void endControls(TimeSpan elapsed) noexcept;
+        void endRender(TimeSpan elapsed) noexcept;
+        void endUpdate(u32 phase, TimeSpan elapsed) noexcept;
+        void observeFrame(u32 phase, const RenderFrameResult &result, bool loading, TimePoint now) noexcept;
+        void observeWorld(TimePoint now) noexcept;
+
+
+        void beginUpdate(
+            TimePoint now, u32 phase, const FrameAdmissionInterval &admission,
+            const std::optional<RenderExecutionSample> &last) noexcept;
+        void report(
+            std::string_view profile, u64 seed, const FrameAdmissionObservations &admission,
+            const ApplicationEditor::RenderDiagnostics &diagnostics) const;
+    };
+
+    // ------------------------------------------------------------------
+    // Frame telemetry and asynchronous GPU stage correlation
+    // ------------------------------------------------------------------
+
+    class GameTelemetry {
+        struct ProfileScopeBatch;
+        std::optional<RenderExecutionSample> m_last_execution{};
+
+        // Newest accepted scene submissions, used to attach the asynchronous
+        // HRC lighting solve to the frame that produced it.
+        struct SceneSubmissionFrame {
+            FenceCompletionValue m_submission{};
+            u64 m_frame{};
+            bool m_valid{};
+        };
+        static constexpr std::size_t kSceneSubmissionFrameCapacity = 8u;
+        std::array<SceneSubmissionFrame, kSceneSubmissionFrameCapacity> m_scene_submission_frames{};
+        u32 m_scene_submission_frame_cursor{};
+        FenceCompletionValue m_last_published_hrc_submission{kFenceValueNone};
+
+        // A live or retained frame's submitted GPU stages retire across editor
+        // drains. Publish its aggregate only when every expected stage has a
+        // measurement so the panel never shows partial A+B or A+B+C work.
+        struct PendingGpuFrame {
+            struct Stage {
+                FenceCompletionValue m_submission{};
+                float m_milliseconds{};
+                std::array<std::optional<float>, kGpuSceneRangeCount> m_scene_ranges{};
+                bool m_expected{};
+                bool m_retired{};
+            };
+            std::array<Stage, kRenderStageCount> m_stages{};
+            u64 m_frame_id{};
+            u32 m_expected{};
+            u32 m_retired{};
+            bool m_active{};
+        };
+        static constexpr std::size_t kPendingGpuFrameCapacity = 8u;
+        std::array<PendingGpuFrame, kPendingGpuFrameCapacity> m_pending_gpu_frames{};
+
+        // Recent frames whose GPU aggregate was published. The HRC solve may
+        // arrive before or after that aggregate; this prevents orphaned
+        // Lighting children when the aggregate was never published at all.
+        static constexpr std::size_t kPublishedGpuFrameCapacity = 8u;
+        std::array<u64, kPublishedGpuFrameCapacity> m_published_gpu_frames{};
+        u32 m_published_gpu_frame_cursor{};
+
+        pP::ui::PerformanceWidget m_performance_widget{};
+        void observeGpuTimings_(const RenderFrameResult &frame);
+        void registerPendingGpuFrame_(const RenderFrameResult &frame) noexcept;
+        void collectPendingGpuStage_(
+            const u64 frame_id, const u32 stage, const FenceCompletionValue submission,
+            const GpuFrameTiming &timing) noexcept;
+        void publishPendingGpuFrame_(const PendingGpuFrame &entry) noexcept;
+        void appendGpuStageScopes_(
+            ProfileScopeBatch &scopes, const PendingGpuFrame::Stage &stage, const u32 index) noexcept;
+        void recordSceneSubmission_(const FenceCompletionValue submission, const u64 frame) noexcept;
+        [[nodiscard]] std::optional<u64> frameForSceneSubmission_(const FenceCompletionValue submission) const noexcept;
+        [[nodiscard]] bool gpuAggregateKnown_(const u64 frame) const noexcept;
+        void publishLightingScopes_(const RenderFrameResult::HrcTimingSample &timing) noexcept;
+        void publishRenderScopes_(const RenderFrameResult &result) noexcept;
+
+    public:
+        [[nodiscard]] float laneExecuteMs() const noexcept {
+            return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
+                                    : 0.0f;
+        }
+
+
+        [[nodiscard]] pP::ui::PerformanceWidget &widget() noexcept {
+            return m_performance_widget;
+        }
+        [[nodiscard]] const std::optional<RenderExecutionSample> &lastExecution() const noexcept {
+            return m_last_execution;
+        }
+        static constexpr std::size_t kMainTickPhaseCount = 4u;
+        void observe(const RenderFrameResult &result);
+        void publishMain(const u64 frame, const float total, const std::span<const float> phases) noexcept;
+    };
+}

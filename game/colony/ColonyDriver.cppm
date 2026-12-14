@@ -376,7 +376,7 @@ export namespace pP::colony {
         u64 m_world_generation{0u};
         u64 m_tick_count{};
         u32 m_tick_hz{60u};
-        static constexpr u32 kDefaultSpeed = 3u;
+        static constexpr u32 kDefaultSpeed = 2u;
         u32 m_speed{kDefaultSpeed};
         bool m_paused{false};
         bool m_rate_limited{};
@@ -791,9 +791,8 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code shutdown();
 
         /// Advances at most five fixed ticks; excess whole slices are deferred.
-        /// A completed Matter tick resumes the next held slice in the same call,
-        /// so a caller that polls once per frame keeps one tick in flight instead
-        /// of paying a second frame per slice.
+        /// A completed Matter tick yields a joint release. Resume held work
+        /// with zero elapsed after servicing controls and capture decisions.
         [[nodiscard]] std::error_code update(TimeSpan elapsed);
 
         void setPaused(bool paused) noexcept;
@@ -808,7 +807,7 @@ export namespace pP::colony {
         /// Only valid while initialized and paused; runs exactly one tick.
         [[nodiscard]] std::error_code stepOne();
 
-        /// Accepts real-time multipliers 1 through 4.
+        /// Modes 1/2/3 advance at half, normal and 1.5 times real time.
         /// Preserve the elapsed interval before a menu change at the old rate.
         [[nodiscard]] std::error_code setSpeed(u32 speed, TimeSpan previous_elapsed = {}) noexcept;
 

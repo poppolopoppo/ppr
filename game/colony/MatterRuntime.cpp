@@ -1482,12 +1482,6 @@ namespace pP::colony {
     Expected<MatterRequest> MatterRuntime::beginResidentTick(
         const WorldUpdateTicket ticket, const MatterIdentity source, Array<matter::GpuBodyBoundary> bodies,
         const u32 body_count, const matter::GpuRadialForce force) {
-        enum class Phase : u8 {
-            prepared,
-            submitted,
-            collected
-        };
-
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GameMatter, not m_world_boundary or m_world_writer == ticket
                             ? std::error_code{}
@@ -1498,8 +1492,8 @@ namespace pP::colony {
         const auto stall = std::make_shared<std::optional<matter::GpuFailure>>();
         return enqueue(
             [state, source, ticket, bodies = std::move(bodies), body_count, force, result, stall,
-                phase = Phase::prepared]() mutable -> Expected<bool> {
-                if (phase == Phase::prepared) {
+                submitted = false]() mutable -> Expected<bool> {
+                if (not submitted) {
                     const hal::ProfileScope scope{"Matter.Continuation.Tick.Submit"};
                     if (not state or
                         not state->m_active or
@@ -1537,19 +1531,11 @@ namespace pP::colony {
                     }
 
                     state->m_submitted = true;
-                    phase = Phase::submitted;
+                    submitted = true;
                     return false;
                 }
 
-                if (phase == Phase::collected) {
-                    const hal::ProfileScope scope{"Matter.Continuation.Tick.Install"};
-                    state->m_active->publishTick();
-                    ++state->m_identity.m_publication;
-                    state->m_submitted = false;
-                    return true;
-                }
-
-                const hal::ProfileScope scope{"Matter.Continuation.Tick.PollCollect"};
+                const hal::ProfileScope scope{"Matter.Continuation.Tick.PollCollectInstall"};
                 const auto outcome = state->m_active->pollTick();
                 PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, outcome);
                 if (outcome->pending()) {
@@ -1568,8 +1554,13 @@ namespace pP::colony {
                         .m_accounting = state->m_active->accounting(),
                         .m_source = source,
                     });
-                phase = Phase::collected;
-                return false;
+
+                // The fence and verdict are final. Install under the same
+                // writer ticket without waiting for another lane wakeup.
+                state->m_active->publishTick();
+                ++state->m_identity.m_publication;
+                state->m_submitted = false;
+                return true;
             },
             result, false, false, stall, ticket);
     }

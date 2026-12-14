@@ -1935,7 +1935,7 @@ namespace pP::game::tests::detail::checkpoint {
 
             driver.setPaused(false);
             const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
-            const auto elapsed = period / speed + TimeSpan{1};
+            const auto elapsed = period * 2 / speed + TimeSpan{1};
             bool checked_query_yield{};
             for (u64 source_tick = 1u; source_tick <= 8u; ++source_tick) {
                 PPR_TEST_ASSERT(tick == source_tick);
@@ -2467,8 +2467,8 @@ namespace pP::game::tests::detail::checkpoint {
         };
 
         replay(1u);
+        replay(2u);
         replay(3u);
-        replay(4u);
     };
 
     // ------------------------------------------------------------------
@@ -3290,7 +3290,7 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(driver.grid().getCell(position)->m_element == 0u);
 
         driver.setPaused(false);
-        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u));
         owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
         owner.completeTick();
         PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 1u and driver.particleCount() == 6u);
@@ -3309,10 +3309,7 @@ namespace pP::game::tests::detail::checkpoint {
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
         const auto start = driver.tickCount();
 
-        // Settle the slice in flight without advancing the clock. Completing a
-        // slice must resume the next held one in the same call: returning to the
-        // caller with an idle pipeline costs a frame per slice and starves the
-        // selected rate.
+        // Settle exactly one joint boundary without advancing wall time.
         const auto release = [&]() {
             const u64 before = driver.particleTicks();
             for (u32 attempt = 0u; driver.physicsPending() and driver.particleTicks() == before and attempt < 64u;
@@ -3322,14 +3319,15 @@ namespace pP::game::tests::detail::checkpoint {
             }
 
             PPR_TEST_ASSERT(driver.particleTicks() - before <= 1u);
-            PPR_TEST_ASSERT(driver.heldSlices() == 0u or driver.physicsPending());
+            PPR_TEST_ASSERT(not driver.physicsPending());
             PPR_TEST_ASSERT(driver.tickCount() == start + driver.particleTicks());
         };
 
-        for (const auto mode: {1u, 2u, 3u, 4u}) {
+        for (const auto mode: {1u, 2u, 3u}) {
             PPR_TEST_ASSERT(not driver.setSpeed(mode));
             const auto before = driver.particleTicks();
             const auto epoch_before = driver.particleEpoch();
+            const auto time_before = driver.simMs();
             // Inject a 300 Hz frame clock, completing each real GPU request
             // before advancing the clock. This tests scheduling, not GPU speed.
             TimeSpan previous{};
@@ -3339,25 +3337,27 @@ namespace pP::game::tests::detail::checkpoint {
                 previous = now;
                 release();
 
-                PPR_TEST_ASSERT(driver.particleTicks() - before == static_cast<u64>(now * mode / period));
+                PPR_TEST_ASSERT(driver.particleTicks() - before == static_cast<u64>(now * mode / (2 * period)));
                 PPR_TEST_ASSERT(driver.particleEpoch() - epoch_before == driver.particleTicks() - before);
             }
 
-            PPR_TEST_ASSERT(driver.particleTicks() - before == mode * 60u);
+            PPR_TEST_ASSERT(driver.particleTicks() - before == mode * 30u);
+            PPR_TEST_ASSERT(std::abs(driver.simMs() - time_before - 500.0 * mode) < 1e-8);
             PPR_TEST_ASSERT(driver.heldSlices() == 0u and not driver.rateLimited());
         }
 
-        // Change speed while a four-slice batch is still in flight. One
-        // additional old-rate period earns four ticks, the next earns one.
-        PPR_TEST_ASSERT(not driver.update(period));
-        PPR_TEST_ASSERT(not driver.setSpeed(1u, period));
-        for (u32 i = 0; i < 9u; ++i) {
+        // Two old-rate intervals earn three ticks each, the new one earns one.
+        const auto prior = driver.tickCount();
+        PPR_TEST_ASSERT(not driver.update(2 * period));
+        PPR_TEST_ASSERT(not driver.setSpeed(1u, 2 * period));
+        for (u32 i = 0; i < 7u; ++i) {
             if (i != 0u) {
                 PPR_TEST_ASSERT(driver.nextTickDelay() == TimeSpan{});
-                PPR_TEST_ASSERT(not driver.update(i == 4u ? period : TimeSpan{}));
+                PPR_TEST_ASSERT(not driver.update(i == 3u ? 2 * period : TimeSpan{}));
             }
 
             release();
+            PPR_TEST_ASSERT(driver.tickCount() == prior + i + 1u);
         }
 
         PPR_TEST_ASSERT(driver.admitsElapsed() and driver.deferredTicks() == 0.0);
@@ -3464,7 +3464,7 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(before.has_value());
 
             driver.setPaused(false);
-            PPR_TEST_ASSERT(not driver.setSpeed(1u));
+            PPR_TEST_ASSERT(not driver.setSpeed(2u));
             owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
             owner.completeTick();
             driver.setPaused(true);
@@ -3510,7 +3510,7 @@ namespace pP::game::tests::detail::checkpoint {
                 PPR_TEST_ASSERT(before.has_value());
 
                 driver.setPaused(false);
-                PPR_TEST_ASSERT(not driver.setSpeed(1u));
+                PPR_TEST_ASSERT(not driver.setSpeed(2u));
                 owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
                 owner.completeTick();
                 driver.setPaused(true);
@@ -3714,7 +3714,7 @@ namespace pP::game::tests::detail::checkpoint {
                 PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
 
-                PPR_TEST_ASSERT(not driver.setSpeed(1u));
+                PPR_TEST_ASSERT(not driver.setSpeed(2u));
                 owner.update(TimeSpan{std::chrono::seconds{1}} / driver.tickHz());
                 const auto writer = owner.m_runtime.worldWriterTicket();
                 PPR_TEST_ASSERT(writer and driver.physicsPending() and not driver.editPending());

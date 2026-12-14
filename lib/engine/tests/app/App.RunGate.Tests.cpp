@@ -3303,7 +3303,7 @@ namespace pP::tests::detail {
                 std::ignore = lumped.shutdown();
             };
             const u64 tick_before = lumped.tickCount();
-            PPR_TEST_ASSERT(not lumped.setSpeed(1u));
+            PPR_TEST_ASSERT(not lumped.setSpeed(2u));
             PPR_TEST_ASSERT(not lumped.update(std::chrono::milliseconds{50}));
             PPR_TEST_ASSERT(lumped.tickCount() == tick_before + 3u);
 
@@ -3312,7 +3312,7 @@ namespace pP::tests::detail {
             PPR_DEFER {
                 std::ignore = split.shutdown();
             };
-            PPR_TEST_ASSERT(not split.setSpeed(1u));
+            PPR_TEST_ASSERT(not split.setSpeed(2u));
             for (u32 i = 0u; i < 50u; ++i) {
                 PPR_TEST_ASSERT(not split.update(std::chrono::milliseconds{1}));
             }

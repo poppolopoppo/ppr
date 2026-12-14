@@ -440,7 +440,7 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not driver.stepOne());
         PPR_TEST_ASSERT(driver.tickCount() == 1u);
 
-        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u));
         driver.setPaused(false);
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
         PPR_TEST_ASSERT(not driver.update(period * 2u));
@@ -530,7 +530,7 @@ namespace pP::game::tests::detail::movement {
         driver.grid().clearAllDirty();
         PPR_TEST_ASSERT(driver.chainCount({12u, 0u}) == 0u);
         PPR_TEST_ASSERT(driver.chainCount({2u, 0u}) > 0u);
-        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u));
         PPR_TEST_ASSERT(not driver.setPlayerCommand({1, 0}));
         for (u32 tick = 0u; tick < 80u; ++tick) {
             PPR_TEST_ASSERT(not driver.update(TimeSpan{std::chrono::seconds{1}} / 60u));
@@ -596,42 +596,42 @@ namespace pP::game::tests::detail::movement {
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
         PPR_TEST_ASSERT(driver.setSpeed(0u) == std::errc::invalid_argument);
-        PPR_TEST_ASSERT(driver.setSpeed(5u) == std::errc::invalid_argument);
-        PPR_TEST_ASSERT(driver.speed() == 3u);
+        PPR_TEST_ASSERT(driver.setSpeed(4u) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(driver.speed() == 2u);
         driver.setPaused(false);
 
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
         u64 expected{};
-        for (const auto mode: {1u, 2u, 3u, 4u}) {
+        for (const auto mode: {1u, 2u, 3u}) {
             PPR_TEST_ASSERT(not driver.setSpeed(mode));
             const auto delay = driver.nextTickDelay();
-            PPR_TEST_ASSERT(delay * mode >= period and (delay - TimeSpan{1}) * mode < period);
+            PPR_TEST_ASSERT(delay * mode >= 2 * period and (delay - TimeSpan{1}) * mode < 2 * period);
 
             for (u32 frame = 0u; frame < 60u; ++frame) {
                 PPR_TEST_ASSERT(not driver.update(period));
             }
 
-            expected += 60u * mode;
+            expected += 30u * mode;
             PPR_TEST_ASSERT(driver.tickCount() == expected);
         }
 
         // The first update leaves one clock unit outstanding. A slow
         // frame then earns eight more ticks, only five serviced at once.
-        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u));
         PPR_TEST_ASSERT(not driver.update(period - TimeSpan{2}));
         PPR_TEST_ASSERT(driver.tickCount() == expected);
 
-        PPR_TEST_ASSERT(not driver.setSpeed(4u, TimeSpan{1}));
-        PPR_TEST_ASSERT(not driver.update(period * 2));
+        PPR_TEST_ASSERT(not driver.setSpeed(2u, TimeSpan{1}));
+        PPR_TEST_ASSERT(not driver.update(period * 8));
         PPR_TEST_ASSERT(driver.tickCount() == expected + 5u);
 
         PPR_TEST_ASSERT(not driver.setSpeed(1u));
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{1}));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{2}));
         PPR_TEST_ASSERT(driver.tickCount() == expected + 9u);
 
         ColonyDriver reference;
         PPR_TEST_ASSERT(not authored.initialize(reference, {.m_seed = 42u, .m_agent_count = 1u}));
-        PPR_TEST_ASSERT(not reference.setSpeed(1u));
+        PPR_TEST_ASSERT(not reference.setSpeed(2u));
         reference.setPaused(false);
         for (u64 tick = 0u; tick < expected + 9u; ++tick) {
             PPR_TEST_ASSERT(not reference.update(period));
@@ -662,21 +662,21 @@ namespace pP::game::tests::detail::movement {
         // elapsed: a speed change neither repeats an interval nor loses one, so
         // the committed ticks follow exactly the requested time.
         PPR_TEST_ASSERT(not driver.update(period));
-        PPR_TEST_ASSERT(driver.tickCount() == start + 3u);
+        PPR_TEST_ASSERT(driver.tickCount() == start + 1u);
 
-        PPR_TEST_ASSERT(not driver.setSpeed(2u, period));
+        PPR_TEST_ASSERT(not driver.setSpeed(1u, period));
         PPR_TEST_ASSERT(not driver.update({}));
-        PPR_TEST_ASSERT(driver.tickCount() == start + 6u);
-
-        PPR_TEST_ASSERT(not driver.update(period / 2));
-        PPR_TEST_ASSERT(driver.tickCount() == start + 7u);
-
-        PPR_TEST_ASSERT(not driver.setSpeed(4u, period / 2));
-        PPR_TEST_ASSERT(not driver.update({}));
-        PPR_TEST_ASSERT(driver.tickCount() == start + 8u);
+        PPR_TEST_ASSERT(driver.tickCount() == start + 2u);
 
         PPR_TEST_ASSERT(not driver.update(period));
-        PPR_TEST_ASSERT(driver.tickCount() == start + 12u);
+        PPR_TEST_ASSERT(driver.tickCount() == start + 2u);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(3u, period));
+        PPR_TEST_ASSERT(not driver.update({}));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 3u);
+
+        PPR_TEST_ASSERT(not driver.update(period * 2));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 6u);
         PPR_TEST_ASSERT(driver.deferredTicks() == 0.0 and not driver.rateLimited());
 
         PPR_TEST_ASSERT(not driver.shutdown());
@@ -689,7 +689,7 @@ namespace pP::game::tests::detail::movement {
         driver.setPaused(false);
 
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
-        PPR_TEST_ASSERT(not driver.setSpeed(4u));
+        PPR_TEST_ASSERT(not driver.setSpeed(3u));
         PPR_TEST_ASSERT(not driver.update(period * 60));
         PPR_TEST_ASSERT(driver.tickCount() == 5u);
         PPR_TEST_ASSERT(driver.rateLimited() and driver.deferredTicks() == 5.0);
@@ -702,10 +702,10 @@ namespace pP::game::tests::detail::movement {
 
         PPR_TEST_ASSERT(not driver.update({}));
         PPR_TEST_ASSERT(driver.tickCount() == 10u);
-        PPR_TEST_ASSERT(not driver.update(period));
+        PPR_TEST_ASSERT(not driver.update(period * 2));
         PPR_TEST_ASSERT(driver.tickCount() == 11u);
 
-        PPR_TEST_ASSERT(not driver.setSpeed(4u, period * 100));
+        PPR_TEST_ASSERT(not driver.setSpeed(3u, period * 100));
         PPR_TEST_ASSERT(driver.rateLimited() and driver.deferredTicks() == 10.0);
         PPR_TEST_ASSERT(not driver.setSpeed(2u, period));
         PPR_TEST_ASSERT(driver.deferredTicks() == 10.0);
