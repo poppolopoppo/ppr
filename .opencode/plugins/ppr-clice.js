@@ -94,11 +94,14 @@ export default {
         return { content: render(root, input.action, data, input.offset ?? 0) }
       },
     }))
-    await ctx.session.hook("context", event => {
+    // Keep the system prefix identical when compaction reuses the agent's prompt.
+    const remind = event => {
       if (event.tools.cpp) event.system.push({
         type: "text",
         text: "PPR: use cpp first for C++ throughout exploration, edits and review. Use refs for fields/tests, read for bodies, fresh:true after edits. Reuse results. Use text search for literals, macros, Slang and gaps.",
       })
-    })
+    }
+    await ctx.session.hook("context", remind)
+    await ctx.session.hook("compaction", remind)
   },
 }

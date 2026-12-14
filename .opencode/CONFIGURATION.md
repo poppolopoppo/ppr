@@ -55,8 +55,8 @@ for a scoped review. These commands do not select a premium model.
 ## clice
 
 OpenCode V2 loads [ppr-clice.js](plugins/ppr-clice.js) as a local server plugin.
-It registers one direct tool, `cpp`. The `context` hook reminds the agent on
-each request where `cpp` is available, including continuations after compaction.
+It registers one direct tool, `cpp`. The `context` and `compaction` hooks use
+the same reminder when `cpp` is available to preserve the cached prompt prefix.
 It leaves summaries, shell commands and model selection alone.
 
 | Action | Target |
