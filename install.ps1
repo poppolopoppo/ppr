@@ -94,7 +94,7 @@ function Install-OpencodeDependencies {
     $npm = Get-CommandPath 'npm'
     if ($null -eq $npm) { Stop-Setup 'npm was not found on PATH. Open a new PowerShell shell and rerun install.ps1.' }
 
-    # opencode.json starts searxng as `node .opencode/node_modules/mcp-searxng/dist/cli.js`,
+    # The optional host overlay starts searxng as `node .opencode/node_modules/mcp-searxng/dist/cli.js`,
     # so the installed entry point is the observable requirement, not the lockfile.
     $entryPoint = Join-Path $opencodeDir 'node_modules\mcp-searxng\dist\cli.js'
     if (Test-Path -LiteralPath $entryPoint -PathType Leaf) {
@@ -106,7 +106,7 @@ function Install-OpencodeDependencies {
     & npm --prefix $opencodeDir install --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { Stop-Setup 'npm install failed in .opencode; inspect the output above, fix it, and rerun install.ps1.' }
     if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) {
-        Stop-Setup 'npm install completed but .opencode\node_modules\mcp-searxng\dist\cli.js is missing; the searxng MCP server in opencode.json would fail to start.'
+        Stop-Setup 'npm install completed but .opencode\node_modules\mcp-searxng\dist\cli.js is missing; the optional SearXNG MCP server would fail to start.'
     }
     Write-Output 'opencode npm dependencies installed.'
 }

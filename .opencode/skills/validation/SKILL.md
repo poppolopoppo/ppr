@@ -9,12 +9,13 @@ description: >
 
 ## Contract
 
-Validation is execution-focused and orchestrator-owned. Apart from the required
+The task owner runs validation unless a separate execution owner is assigned.
+Apart from the required
 `scripts/format_cpp.py --mode fix` pass, it does not edit the working tree. It
 selects and runs the requested checks, records exact results, and treats the
 `code-reviewer` verdict as a release gate rather than duplicating review
-dimensions. In-plan implementation defects go to `@fixer`; unexplained compiler
-ICEs and plan/feasibility blockers go through the coordinator to `@oracle` under
+dimensions. In-plan defects return to the author; unexplained compiler
+ICEs and feasibility blockers require a design decision under
 AGENTS.md's delegated-implementation contract. Only affected checks are repeated,
 and the C++ format phases plus the touched-file semantic check run as one batch
 rather than after individual edits.
@@ -39,11 +40,13 @@ rather than after individual edits.
    semantic-style gate as one shell invocation (Fix, Check, then the semantic
    check) before expensive execution. Confirm the author inspected the formatted
    bodies, declaration groups, and section headers against that contract. Route
-   missing boundaries/headers to the author/fixer, then rerun the batch gate once.
+   missing boundaries/headers to the author, then rerun the batch gate once.
    Mechanical formatting is script-owned; semantic blank lines and headers are
    author-owned. Do not format or recheck after every small edit.
-4. For completed behavior, use one context-owning independent reviewer under
-   `code-reviewer`. Stable-code review may precede or overlap long execution so
+4. For completed behavior, use one independent review under `code-reviewer`.
+   If delegation is unavailable or not authorized, record the self-review
+   separately and identify independent review as pending. Do not automatically
+   spend premium quota. Stable-code review may precede or overlap long execution so
    findings arrive early; it need not wait for the last build, test, or CLion
    result. Keep source-review and execution statuses distinct until final
    reconciliation. Re-review fixes as a delta, widening scope only when their
@@ -180,7 +183,7 @@ pipe a phase straight into `tail`.
 - Exit 0 is required. `DRIFT` means lines are not canonical, `UNSAFE` means the
   formatter would change the code token stream, and `UNSTABLE` means no fixed
   point within the pass budget. Each class blocks validation and is routed to the
-  orchestrator; do not hand-tune mechanical formatting or rerun the formatter hoping
+  task owner; do not hand-tune mechanical formatting or rerun the formatter hoping
   for a different result.
 - Do not use the CLion `reformat_file` router. It does not consistently apply the
   project style, reflows `and`/`or`/`not` chains away from the trailing-operator
@@ -213,7 +216,7 @@ This gate is deterministic only. Design-level readability is not, and lives with
   Default output contains blocker details and advisory counts; use
   `--show-advisories` for detailed advisory inspection. Counts do not prove semantic
   readability, and a single arbitrary blank line is not a readability fix.
-- Route blocking findings to the orchestrator for a bounded fix. Batch the
+- Route blocking findings to the author for a bounded fix. Batch the
   corrections, then rerun the combined gate once.
 - Track semantic grouping/section-header review separately from the three gate
   phase results, using author self-review for local batches and the existing
@@ -242,6 +245,9 @@ Otherwise record `windbg_gate: not_applicable`. Windows-host checks remain unrun
 when that host is unavailable; Linux results do not establish them.
 
 ## Triage
+
+Apply the [root cause investigation sequence](../../../AGENTS.md#working-in-this-repository)
+before proposing a fix. Preserve a minimal failing case for the regression check.
 
 - Build/test failure: preserve the command, preset, toolchain, exit code, and
   relevant log. Distinguish an in-plan defect from an unexplained compiler ICE

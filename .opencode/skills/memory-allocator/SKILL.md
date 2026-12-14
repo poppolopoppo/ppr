@@ -40,10 +40,7 @@ patterns.
 
 ## Execution handoff
 
-This skill defines allocator-selection and lifecycle procedure only. The
-active OMO preset is the sole authority for actor selection, permissions,
-tool access, parallel work, and session reuse. Apply the procedure only
-through the active configuration; this document grants or routes none of them.
+This procedure covers allocator selection and lifetime, not tool permissions.
 
 ---
 

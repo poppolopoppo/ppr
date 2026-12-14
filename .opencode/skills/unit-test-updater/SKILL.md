@@ -16,10 +16,8 @@ observable behavior contract in the pP engine's `PPR_UNIT_TEST` framework.
 
 This skill analyzes unstaged/staged git changes and produces matching unit tests
 for changed observable behavior contracts in the pP engine's
- `PPR_UNIT_TEST` framework. It does
-NOT modify production code. The orchestrator plans coverage and
-delegates all file edits to `@fixer`. It never writes test files
-directly.
+`PPR_UNIT_TEST` framework. The task owner plans coverage and writes tests
+directly. A test-only assignment does not authorize production edits.
 
 ## Mandatory pre-implementation / review checklist
 
@@ -219,7 +217,7 @@ copy a session-specific IDE tool catalog or prescribe a second build route here.
 
 Investigate a failure against the public contract and fixture assumptions.
 Correct an invalid fixture within this skill; route confirmed production defects
-to the orchestrator for an authorized production fix. Do not weaken the intended
+to the task owner for an authorized production fix. Do not weaken the intended
 contract or automatically rerun a failure. Repeat failed and affected checks only
 unless broader evidence was invalidated.
 
@@ -243,21 +241,8 @@ unless broader evidence was invalidated.
 
 ---
 
-## Coordination
+## Verification
 
-| Step | Delegate to | Why |
-|------|-------------|-----|
-| Locate corresponding test files / naming | `@explorer` | Fast codebase recon |
-| Classify changed contracts and test scope | Orchestrator; specialist only for unresolved risk | Reuse the acceptance brief |
-| Write `PPR_UNIT_TEST` bodies + umbrella registration | `@fixer` | Bounded implementation |
-| Verify build/test of new tests | Existing validation owner/lane | Serialize execution and reuse evidence |
-| Convention check | Author; `code-reviewer` at completed behavior | No additional review per test edit |
-
----
-
-## Execution handoff
-
-This skill defines test-analysis and test-update procedure only. The active OMO
-preset is the sole authority for actor selection, permissions, tool access,
-parallel work, validation execution, and session reuse. Apply the procedure only
-through the active configuration; this document grants or routes none of them.
+Keep test bodies and umbrella registration together. Reuse the acceptance
+brief, serialize builds and tests through `validation`, and review the
+completed behavior with `code-reviewer`, not each individual test edit.

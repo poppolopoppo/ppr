@@ -5,7 +5,10 @@ description: Implement an accepted plan using a coordinated team with Sol implem
 
 # Implement with a team
 
-Continue the accepted plan from the current chat. If the plan is referenced elsewhere, read it before delegating. If no accepted plan is available, resolve that missing input before implementation. Follow explicit user overrides and the project's instructions and specialist workflows.
+Only for an explicitly requested team. State that the following roles consume
+Codex quota before dispatch. Check the live model catalog and provider route.
+Continue the accepted plan from the current chat; resolve any missing plan
+before delegating. Follow explicit overrides and project instructions.
 
 ## Responsibilities
 
@@ -13,9 +16,9 @@ The current main agent remains the coordinator and planning owner, using its cur
 
 | Responsibility | Model | Reasoning effort |
 | --- | --- | --- |
-| Implementation and integration | `gpt-6.1-sol` | `high` |
-| Repository exploration, test execution, formatting, and requested profiling | `gpt-6-luna` | `medium` |
-| Independent correctness review | `gpt-6-astra` | `high` |
+| Implementation and integration | `openai/gpt-6.2-sol` | `high` |
+| Repository exploration, test execution, formatting, and requested profiling | `openai/gpt-6-luna` | `medium` |
+| Independent correctness review | `openai/gpt-6.3-astra` | `high` |
 
 Use subagents within the current chat. Set model and effort through the delegation tool's actual parameters, not merely in the task prompt. When overrides require fresh context, provide the accepted plan excerpt and relevant project instructions explicitly. If a required model or delegation capability is unavailable, explain the limitation and obtain agreement before substituting the workflow.
 

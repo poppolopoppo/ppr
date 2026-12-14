@@ -1,17 +1,10 @@
 ---
-description: Plan verification evidence for a non-trivial change through the global verification-planning skill.
+description: Plan verification evidence for a non-trivial PPR change without running it.
 ---
 
-Load the `verification-planning` skill from the current skill catalog for the
-requested change:
+Requested change: $ARGUMENTS
 
-{user's required scope: feature, bug fix, refactor, or behavior change}
-
-This command requires that skill to be exposed and permitted in this session. If
-it is unavailable, report the dependency as blocked; presence in a plugin cache
-does not make it callable. Do not recreate its workflow inline.
-
-When available, let the skill own its research, feasibility, and evidence-plan
-workflow. It plans verification only: it does not implement, build, or gather
-runtime evidence itself. Use it proportionately; small mechanical changes may
-use ordinary project checks instead.
+Plan only. Identify the observable change, constraints, existing evidence,
+smallest discriminating checks and pass criteria using the scope rules in
+`validation`. Call out unavailable hosts and prerequisites. For performance
+work, name the pilot and stop condition. Do not edit, build or execute tests.

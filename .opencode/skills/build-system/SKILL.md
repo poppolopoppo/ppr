@@ -10,9 +10,9 @@ description: >
 ## Contract
 
 This skill is the single build authority: build facts, target kinds, build
-ownership, and the persistent build shell. It does not edit CMake files or run
-builds itself; the orchestrator delegates edits to `@fixer` and execution to
-the validation owner or a builder lane. Tool access and IDE-side diagnostics
+ownership, and the persistent build shell. The task owner applies scoped edits
+and runs checks unless execution has an explicitly assigned owner.
+Tool access and IDE-side diagnostics
 are governed by the `AGENTS.md` guard; the post-change checklist lives in
 `validation`.
 
@@ -96,11 +96,8 @@ presets explicitly select a Linux triplet and are not proof of Darwin readiness.
   build, and test execution on this skill's persistent-shell path.
 - Run configurations may trigger implicit builds. Use only executable targets;
   do not invoke a library as a run configuration.
-- Builds and tests are owned above fixer (orchestrator / builder lane),
-  batched — not per-edit; the builder lane keeps the persistent shell open so
-  Windows vcvars activation is paid once for the whole batch.
-- **Fixer must NOT build or run anything.** Fixer edits and reports; the owner
-  above batches configure/build/test.
+- One owner batches configure/build/test, keeping the persistent shell open
+  for Windows vcvars activation. An edit-only delegate reports without running builds.
 
 ## Target kinds
 
@@ -242,7 +239,7 @@ configure/build evidence to the validation owner.
 - `clang-cl-*` is available for targeted work but is not part of the standard
   validation matrix unless explicitly requested.
 
-## Delegation
+## Compiler investigation and execution ownership
 
 For an authorized module compiler-ICE investigation, retain the exact command,
 working directory, response/module-map inputs, toolchain, and first diagnostic.
@@ -260,14 +257,6 @@ within the same approved case; it does not establish that the source reproduces
 or avoids an ICE. Respect an explicit invocation limit, and obtain a new design
 decision before adding cases or changing production APIs.
 
-| Work | Owner |
-|---|---|
-| Find existing CMake/preset patterns | `@explorer` |
-| Apply bounded CMake/preset edits | `@fixer` (edit only; no build/run) |
-| Configure, build, and test | validation owner / builder lane |
-| Capture and measure build performance | validation owner / builder lane |
-| Apply bounded performance edits | `@fixer` (edit only; no build/run) |
-| Interpret build-performance evidence once | reviewer / `@oracle`; validation incorporates the verdict |
-| Diagnose a persistent toolchain or linker failure | `@oracle` with persistent-shell or debugger evidence |
-
-Benchmark execution — including workload-file touching, `vcperf` start/stop, `cmake --build`, and trace-export commands — belongs to the orchestrator/builder lane, never read-only `@explorer`; a cheaper model may be used within that authorized execution lane.
+The execution owner also owns workload-file touches, `vcperf` start/stop,
+`cmake --build` and trace export. Keep read-only exploration separate.
+Reuse profiler and debugger evidence for diagnosis and validation.

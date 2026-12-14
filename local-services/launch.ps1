@@ -4,7 +4,6 @@ param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$projectRoot = Split-Path -Parent $PSScriptRoot
 $reportPath = Join-Path $PSScriptRoot 'runtime-report.txt'
 $machineName = 'podman-machine-default'
 $connectionName = 'podman-machine-default'
@@ -142,12 +141,12 @@ function Start-SearXNG([hashtable] $secrets) {
 }
 
 # Official WinDbg MCP is owned by an interactive debugger session.
-# Only validate the configured proxy here; do not launch targets or change settings.
+# Check the Windows app alias independently of the client's optional registration.
 function Verify-WinDbgMcp {
-    $config = Get-Content -LiteralPath (Join-Path $projectRoot 'opencode.json') -Raw | ConvertFrom-Json
-    $proxy = $config.mcp.servers.WinDbg.command[0]
-    if (-not (Test-Path -LiteralPath $proxy -PathType Leaf)) {
-        throw 'Official WinDbg MCP proxy not found. Install/update WinDbg and check opencode.json.'
+    $proxy = Get-Command 'DbgX.Mcp.Proxy.exe' -CommandType Application -ErrorAction SilentlyContinue
+    $aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\Microsoft.WinDbg_8wekyb3d8bbwe\DbgX.Mcp.Proxy.exe'
+    if (-not $proxy -and -not (Test-Path -LiteralPath $aliasPath -PathType Leaf)) {
+        throw 'Official WinDbg MCP proxy not found. Install/update WinDbg and check the Windows app execution alias.'
     }
     Record 'windbg_mcp_proxy' 'available'
     Record 'windbg_mcp_session' 'not_checked_start_service_in_windbg'

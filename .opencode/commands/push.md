@@ -4,7 +4,7 @@ description: Run git-push-planner to inspect unpushed commits and prepare a safe
 
 Load `git-push-planner` for the current branch's unpushed commits.
 
-{user's optional scope: commits, base branch, or focus area}
+Scope: $ARGUMENTS
 
 Follow the skill's workflow; do not recreate it inline. It inspects history,
 checks commit messages and secrets, and writes a proposed plan. It does **not**

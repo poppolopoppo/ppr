@@ -11,7 +11,7 @@ description: >
 
 This is the single authority for PPR module partition naming, exported API
 boundaries, imports, umbrella re-exports, and module-source registration. It
-guides the orchestrator; `@fixer` performs bounded source and CMake edits.
+applies to the task owner and any explicitly assigned implementer.
 
 ## Module and file rules
 
@@ -140,10 +140,7 @@ For a new, moved, split, renamed, or removed partition:
    target dependencies.
 6. Add or update behavioral tests when the public behavior changes.
 
-## Delegation
+## Verification
 
-| Work | Owner |
-|---|---|
-| Locate an existing module/CMake pattern | `@explorer` |
-| Implement bounded module, umbrella, and CMake changes | `@fixer` |
-| Build and run requested checks | validation owner / build worker |
+Follow the nearest module and CMake pattern. Keep source, umbrella and target
+registration changes together; run affected checks through `validation`.

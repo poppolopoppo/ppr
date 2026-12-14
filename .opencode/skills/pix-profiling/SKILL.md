@@ -9,8 +9,8 @@ This is a Windows PIX/DirectX procedure. A Linux session requires a connected
 Windows capture host to use it. Do not treat a Linux build or missing PIX
 connection as trace validation; report the required capture as unavailable.
 
-Use the connected PozLabs `pix-mcp` server. `opencode.json` under `mcp.servers`
-describes the repository's OpenCode registration; another client's live connection
+Use the connected PozLabs `pix-mcp` server. The [host overlay](../../CONFIGURATION.md#host-integrations)
+describes optional OpenCode registration; another client's live connection
 must be verified separately. The upstream
 [README](https://github.com/PozLabs/pix-mcp/blob/main/README.md) and
 [SETUP](https://github.com/PozLabs/pix-mcp/blob/main/SETUP.md) own server capabilities

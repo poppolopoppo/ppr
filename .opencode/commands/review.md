@@ -4,7 +4,7 @@ description: Run the code-reviewer skill against the current git diff
 
 Launch the `code-reviewer` skill against the current git changes.
 
-{user's optional scope: specific files or focus areas follow the command}
+Scope: $ARGUMENTS
 
 The skill owns scope, evidence collection, findings, and its resolution gate.
 Do not restate its workflow here.

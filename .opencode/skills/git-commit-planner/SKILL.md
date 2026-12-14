@@ -28,8 +28,7 @@ Use the shared [commit-message convention](references/commit-message-convention.
 as the single canonical source. Do not duplicate or reinterpret that
 convention here. Do not apply Conventional Commit `type(scope):` rules.
 
-`@oracle` is for grouping judgment only; never code review. Route review
-requests to `code-reviewer` instead.
+Keep grouping separate from code review. Use `code-reviewer` for review requests.
 
 Analysis budget: `hunk skim` only. Use native `git status --short`,
 `git diff --cached --stat`, and a skim of staged hunks sufficient to group concerns.
@@ -56,36 +55,33 @@ replays a commit-plan payload.
 
 1. Native Git status + staged diff stat + hunk skim; apply hygiene
    gates (exit on zero staged, stop on conflicts).
-2. Orchestrator inline secret scan of the staged diff before drafting;
+2. Scan the staged diff inline for secrets before drafting;
    on an actual credential hit stop and require removal and rotation
    before any draft:
    ```sh
    git diff --cached -p | rg -i '(api[_-]?key|secret|password|token|credential|bearer|private[_-]?key)' -C 1
    ```
-3. Orchestrator inline heuristic split (no `@oracle`, no `@explorer`).
+3. Split by concern inline.
 4. Draft message per the canonical convention; present files + message.
 5. With commit authorization, run `git commit` per commit-path semantics above.
 
-No `@oracle`, no `@explorer`, no `.slim/*.json`, no `scripts/` in this
-tier.
+No delegation, `.slim/*.json` or helper scripts in this tier.
 
 ## Tier 1 — multi-commit (delta on Tier 0)
 
 Tier 0 procedure, plus an in-memory ordered multi-commit plan (paths +
 messages) for push-planner reuse. Triggers on EITHER heuristic
 condition: <=10 paths with 2+ concerns, or 11-15 paths with any concern
-count. `@oracle` opt-in only when grouping is genuinely ambiguous, for
-grouping judgment only. Tier 1 never writes `.slim/commit-plan.json`.
+count. Ask for clarification only when grouping is genuinely ambiguous.
+Tier 1 never writes `.slim/commit-plan.json`.
 
 ## Tier 2 — over-cap (over 15 paths or 204800 bytes `git diff --cached` size heuristic)
 
 1. Batch discovery: run the bundled [commit_plan.py discover](scripts/commit_plan.py), present at
    most 8 chunks. If too fragmented (>8 chunks, single-file splinters,
-   or chunks violating the atomicity heuristic), the orchestrator merges
-   small batches into bigger logical commits inline via
-   native Git status + staged diff stat + hunk skim. Never delegate
-   grouping to `@explorer`. `@oracle` off by default; opt-in only for
-   genuinely ambiguous grouping judgment.
+   or chunks violating the atomicity heuristic), merge small batches into
+   bigger logical commits inline via native Git status + staged diff stat
+   + hunk skim. Resolve genuine ambiguity before execution.
 2. Order along the PPR layer order (`engine.core` -> `engine.math` /
    `engine.shader` -> `engine.rhi` -> `engine.app` -> `app.game`;
    see `AGENTS.md`). Refactor before feature. Mechanical bulk (renames,
@@ -189,9 +185,8 @@ needs a Windows host; the executable-hook fixture is POSIX-specific.
 
 | Step | Owner |
 |------|-------|
-| Enumerate, secret-scan, and split (Tier 0/1) | Orchestrator via native Git status + staged diff; inline only |
-| Grouping judgment | Orchestrator; `@oracle` opt-in Tier 1 only when ambiguous, off by default Tier 2; grouping only, never review |
-| Messages and presentation | Orchestrator per the canonical convention |
-| Batch discovery (Tier 2) | Orchestrator via the bundled discovery helper above; merge inline if too fragmented |
+| Enumerate, secret-scan, and split (Tier 0/1) | Task owner via native Git status + staged diff; inline only |
+| Messages and presentation | Task owner per the canonical convention |
+| Batch discovery (Tier 2) | Task owner via the bundled discovery helper above; merge inline if too fragmented |
 | Authorized execution | Agent via `git commit` one-by-one per commit-path semantics |
 | Verified replay (explicit request only) | Agent via the bundled builder and replay helpers above; never silently |

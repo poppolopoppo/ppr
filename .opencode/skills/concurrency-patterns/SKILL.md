@@ -50,10 +50,7 @@ composing the right primitive for a given scenario.
 
 ## Execution handoff
 
-This skill defines concurrency and teardown procedure only. The active OMO
-preset is the sole authority for actor selection, permissions, tool access,
-parallel work, and session reuse. Apply the procedure only through the active
-configuration; this document grants or routes none of them.
+This procedure covers concurrency and teardown, not tool permissions.
 
 ---
 

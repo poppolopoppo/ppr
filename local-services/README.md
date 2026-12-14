@@ -73,11 +73,11 @@ proxy registration and `--help` checks do not establish usable debugger stacks
 or complete profiling evidence.
 
 WinDbg 1.2610.1001.0 or newer includes the MCP service and stdio proxy. The
-`WinDbg` registration in `opencode.json` invokes the installed app alias
+optional `WinDbg` [host registration](../.opencode/CONFIGURATION.md#host-integrations) invokes the installed app alias
 `DbgX.Mcp.Proxy.exe` directly with no arguments. Codex uses the same proxy.
 No separate .NET tool or debugger daemon is installed by this stack.
 
-`launch.ps1` validates that the configured proxy exists. It does not start a
+`launch.ps1` checks PATH and the per-user Windows app alias. It does not start a
 WinDbg session, open a target, or alter security settings. In WinDbg, enable
 MCP in Settings and start MCP Service before loading a target. Discover
 `list_sessions`, select the intended session, and verify `get_target_state`.
@@ -101,7 +101,7 @@ Leave debugger protections unchanged unless an authorized operator decides other
 - Keep the pinned official release as the default. A source build is an explicit tooling experiment: verify its live schema and result compatibility in the intended client before adopting it. Compare deployed executable paths, hashes, and timestamps; the package version alone cannot distinguish a rebuild, and the idempotent installer can retain an existing executable at the pinned version. Building elsewhere does not update this deployed path.
 - Follow the [PIX profiling skill](../.opencode/skills/pix-profiling/SKILL.md) for capture setup, elevation verification, and response-error triage.
 - Named CPU scopes can also be inspected without UI through the [read-only timing-query procedure and helper](../.opencode/skills/pix-profiling/references/timing-queries.md), using the trusted installed `PixStorage.dll`. Preserve the original capture; marker JSON does not reconstruct sampled callstacks.
-- opencode (`opencode.json`, native V2 shape): `{"mcp":{"servers":{"pix-mcp":{"type":"local","command":["local-services/pix/pix-mcp.exe"],"disabled":false,"timeout":{"catalog":60000,"execution":60000}}}}}`.
+- OpenCode: configure `pix-mcp` in the [host overlay](../.opencode/CONFIGURATION.md#host-integrations).
 - The 60000ms execution setting above is a connection configuration example, not
   enough allowance for a 60-65s timing capture. Check the actual client's effective
   tool deadline and budget attachment/finalization/response overhead. Codex uses
@@ -111,4 +111,4 @@ Leave debugger protections unchanged unless an authorized operator decides other
 
 ## OpenCode environment
 
-OpenCode's SearXNG MCP reads `SEARXNG_URL=http://127.0.0.1:8080` (`opencode.json`).
+The optional SearXNG MCP reads `SEARXNG_URL=http://127.0.0.1:8080` from the host overlay.

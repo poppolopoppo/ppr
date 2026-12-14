@@ -14,9 +14,8 @@ and relevant untracked or ignored replacements; do not edit or stage files.
 Do not absorb unrelated working-tree changes into a review. This skill owns the
 review workflow and finding format; domain skills own their specialized
 mechanics. Report only findings supported by the current diff and targeted
-source evidence. `@fixer` applies bounded fixes; `@oracle` adjudicates a
-disputed finding. The orchestrator owns final validation and the overall
-verdict.
+source evidence. The author applies bounded fixes. The task owner resolves
+disputed findings against evidence and owns final validation and the verdict.
 
 ## Review process
 
@@ -54,7 +53,7 @@ targeted fix deltas and reopen broader scope only when those deltas affect it.
    teardown paths, module interfaces, and tests needed to prove or refute a
    concern. Prefer project-aware search and targeted reads; avoid repeatedly
    loading the full diff or full files.
-4. Escalate to a targeted domain specialist or `@oracle` only for an actual
+4. Request specialist judgment within the authorized scope only for an actual
    ambiguity or a high-risk finding needing specialist judgment, and pass the
    already gathered evidence rather than re-running discovery.
 5. For every finding, cite `file:line`, the violated contract, the concrete
@@ -62,7 +61,7 @@ targeted fix deltas and reopen broader scope only when those deltas affect it.
    findings against current source before presenting them.
 6. Stable-code review may happen before or alongside long validation. Mark the
    source review **passed**, **blocked**, or **proportionately reviewed**, and
-   identify any execution evidence still pending. The orchestrator reconciles
+   identify any execution evidence still pending. The task owner reconciles
    final evidence; do not launch another full review merely because test logs
    arrived. Confirmed Errors and Warnings block; Suggestions are advisory.
 

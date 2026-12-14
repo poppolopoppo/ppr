@@ -44,14 +44,11 @@ Validate subjects, bodies, and trailers against the single canonical source:
 [`../git-commit-planner/references/commit-message-convention.md`](../git-commit-planner/references/commit-message-convention.md).
 Do not duplicate or reinterpret that convention here.
 
-## Routing
+## Scope
 
-| Step | Owner | Responsibility |
-|------|-------|----------------|
-| Repository and unpushed-history enumeration | Orchestrator | CLion Git state plus Git history commands |
-| Secret-pattern scan | `@explorer` background task | Scan unpushed diffs only |
-| Cleanup and dependency-order judgment | `@oracle` background task | Decide whether commits remain independent, squash, drop, or reword |
-| Message validation and current-plan presentation | Orchestrator | Apply the canonical convention and emit the plan |
+The task owner inspects Git history, scans only the unpushed diffs for
+secrets, checks dependency order and messages, and presents the plan inline.
+Keep, squash, drop and reword are proposals, not authorization to rewrite.
 
 ## 1. Establish the push range and gates
 
