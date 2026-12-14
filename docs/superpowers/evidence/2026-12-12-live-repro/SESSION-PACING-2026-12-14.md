@@ -1,5 +1,72 @@
 # Live session pacing — 2026-12-14
 
+## Retirement polling experiment — latency versus cadence
+
+Compared `ca1f59cc` with a 500 µs rather than 2 ms idle lane wait
+only while renderer submissions remained outstanding. Same two-frame
+limit and CPU settlement plus GPU retirement conditions. Linux Release,
+Lighting Lab overview, one pair per workload, zero lost trace records.
+Use [1,8) seconds from first successful present except uncapped, where
+both samples use [1,6): cold startup left only 6.6 s of active ticks
+before the control's `--exit-after 23` capture pause.
+
+| Mode | Returns/s, control → trial | Return p95 ms | Commits/s |
+|---|---:|---:|---:|
+| 1080p 2× uncapped | 127.2 → 132.4 | 17.83 → 17.12 | 60.0 → 60.0 |
+| 1080p 2× Follow VSync | 119.1 → 87.6 | 17.23 → 22.89 | 59.6 → 52.0 |
+| 4K 3× Follow VSync | 107.0 → 112.9 | 19.19 → 19.55 | 53.6 → 56.4 |
+
+At 4K, median commit-to-live-enqueue time went from 10.12 to 9.52 ms
+while `frame_credit` rejections rose from 4,733 to 9,952. These count
+admission probes, not distinct blocked frames or time spent waiting.
+After reverting, the rebuilt game matched the control executable byte
+for byte.
+
+Return intervals measure cadence. For a latency proxy, join each joint
+commit by owner, world and boundary sequence to its first successful
+present return. Join that frame ID to enqueue, lane claim and present
+selection. This excludes input before commit and scanout after return.
+Mean times in ms for 1080p 2× Follow VSync, all commits matched:
+
+| Seconds | Poll | Commit → enqueue | Queue | Claim → present selection | Selection → return | Total | Returns/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [1,3) | 2 ms | 4.85 | 0.01 | 1.86 | 1.47 | 8.20 | 119.5 |
+| [1,3) | 500 µs | 4.41 | 0.04 | 1.77 | 1.98 | 8.20 | 119.5 |
+| [8,16) | 2 ms | 5.45 | 0.04 | 1.98 | 1.19 | 8.66 | 119.2 |
+| [8,16) | 500 µs | 0.66 | 3.15 | 1.80 | 10.45 | 16.06 | 61.6 |
+
+The trial switched cadence mid-run. Earlier enqueue did not imply earlier
+presentation. This pair cannot establish why the switch occurred or how
+much of the enqueue delay was specifically retirement detection.
+
+Reverse-order repeat (2 ms, 500 µs, 500 µs, 2 ms), 1080p 2× Follow
+VSync, [1,8) seconds, `--exit-after 30`. All 1,468 commits matched;
+zero lost trace records. Latency is commit to first present return.
+
+| Poll | Returns/s | Matched | Mean ms | p95 ms |
+|---|---:|---:|---:|---:|
+| 2 ms | 66.1 | 322 | 14.73 | 24.56 |
+| 500 µs | 62.0 | 326 | 15.91 | 25.00 |
+| 500 µs | 117.3 | 411 | 10.19 | 13.52 |
+| 2 ms | 116.9 | 409 | 9.93 | 13.89 |
+
+Both intervals saw both cadences. The second 500 µs run fell from
+120 returns in second 7 to 66 in second 8 without a settings change.
+The large difference in the original comparison did not track the
+poll interval. There is no consistent tail benefit to justify faster
+polling. Separating GPU completion from detection requires timestamping
+both for the same fence; these traces only show downstream effects.
+
+Separately, Nsight Systems `retire.nsys-rep` captured four seconds of
+4K 3× Follow VSync on the control. The timed capture stopped the game
+with status 143. `frame_summary` found alternating long and short returns
+(p95 23.014 ms). In the slowest interval (353, 25.371 ms),
+`graphics_api_summary` reported five Vulkan workload rows totaling
+20.323 ms; `thread_scheduling` reported 11.880 ms on CPU and 13.492 ms
+blocked for RenderLane. These timelines can overlap. `callstack_summary`
+had no blocked stacks and 18 of 21 lane samples had broken backtraces.
+The capture cannot attribute the delay to a particular fence or pass.
+
 ## Vulkan acquisition experiment — rejected
 
 Follow VSync, Lighting Lab, 12,288 particles, same camera and [1,8) s
