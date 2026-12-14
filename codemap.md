@@ -25,7 +25,8 @@ A real-time C++23 engine built on C++20 modules, with ten production libraries. 
 
 ## Supporting directories
 
-- `scripts/` holds repository checks, diagnostics and data utilities; `scripts/tests/`
+- `scripts/` holds the [Linux harness bootstrap](.opencode/CONFIGURATION.md#linux-bootstrap),
+  repository checks, diagnostics and data utilities; `scripts/tests/`
   contains their tests and fixtures. [PB-MPM reference tooling](scripts/pbmpm/README.md)
   has its own Node dependencies. There is no root npm application.
 - [Texture Forge](tools/texture-forge/README.md) is the offline toolchain.

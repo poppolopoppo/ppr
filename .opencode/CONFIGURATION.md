@@ -52,6 +52,32 @@ for a scoped review. These commands do not select a premium model.
   opt-in, enable the installed plugin by ID in the host overlay and verify the
   effective registry. Session archaeology is denied while Reflect is unavailable.
 
+## Linux bootstrap
+
+From the checkout root with Git, OpenCode V2, Python 3.10+ and `venv`
+available, use [setup_harness.py](../scripts/setup_harness.py):
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+python3 scripts/setup_harness.py
+python3 scripts/setup_harness.py --check
+```
+
+The installer supports glibc Linux x86_64 and aarch64. It installs the
+hash-locked metrics wheels in a user venv and, if absent from PATH, verifies
+the release archive SHA-256 and installs clice under `~/.local/opt` with a
+`~/.local/bin/clice` link. Existing clice binaries are version checked. Make
+`~/.local/bin` available to the OpenCode service as well. A custom
+`PPR_METRICS_PYTHON` is verified, never provisioned.
+
+Run after building `app.game` with `clang-rel` (or pass `--preset clang-dev`
+for a Dev build). The preset flag selects the index to prepare, not the
+checkout default; see [clice](#clice) to select Dev for tools. If build inputs
+are missing, installation can still finish, but the index check fails: build
+and rerun. Setup checks the live plugin registry and runs local metrics and
+hierarchy smoke checks. `--check` skips downloads, installs and explicit
+indexing. Any failed component returns a nonzero exit.
+
 ## clice
 
 OpenCode V2 loads [ppr-clice.js](plugins/ppr-clice.js) as a local server plugin.
