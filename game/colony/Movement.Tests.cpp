@@ -440,6 +440,7 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not driver.stepOne());
         PPR_TEST_ASSERT(driver.tickCount() == 1u);
 
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
         driver.setPaused(false);
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
         PPR_TEST_ASSERT(not driver.update(period * 2u));
@@ -529,6 +530,7 @@ namespace pP::game::tests::detail::movement {
         driver.grid().clearAllDirty();
         PPR_TEST_ASSERT(driver.chainCount({12u, 0u}) == 0u);
         PPR_TEST_ASSERT(driver.chainCount({2u, 0u}) > 0u);
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
         PPR_TEST_ASSERT(not driver.setPlayerCommand({1, 0}));
         for (u32 tick = 0u; tick < 80u; ++tick) {
             PPR_TEST_ASSERT(not driver.update(TimeSpan{std::chrono::seconds{1}} / 60u));
@@ -587,6 +589,128 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not registry.get<Plan>(actor));
         PPR_TEST_ASSERT(metreToFineCell({10.5, 20.5}, 1u)->m_x == 10u);
         PPR_TEST_ASSERT(metreToFineCell({10.5, 20.5}, 2u).error() == std::errc::invalid_argument);
+    };
+
+    PPR_UNIT_TEST (colony_speed_modes_preserve_fractional_ticks) {
+        colony::test_fixture::AuthoredFixture authored;
+        ColonyDriver driver;
+        PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
+        PPR_TEST_ASSERT(driver.setSpeed(0u) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(driver.setSpeed(5u) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(driver.speed() == 3u);
+        driver.setPaused(false);
+
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
+        u64 expected{};
+        for (const auto mode: {1u, 2u, 3u, 4u}) {
+            PPR_TEST_ASSERT(not driver.setSpeed(mode));
+            const auto delay = driver.nextTickDelay();
+            PPR_TEST_ASSERT(delay * mode >= period and (delay - TimeSpan{1}) * mode < period);
+
+            for (u32 frame = 0u; frame < 60u; ++frame) {
+                PPR_TEST_ASSERT(not driver.update(period));
+            }
+
+            expected += 60u * mode;
+            PPR_TEST_ASSERT(driver.tickCount() == expected);
+        }
+
+        // The first update leaves one clock unit outstanding. A slow
+        // frame then earns eight more ticks, only five serviced at once.
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.update(period - TimeSpan{2}));
+        PPR_TEST_ASSERT(driver.tickCount() == expected);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(4u, TimeSpan{1}));
+        PPR_TEST_ASSERT(not driver.update(period * 2));
+        PPR_TEST_ASSERT(driver.tickCount() == expected + 5u);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{1}));
+        PPR_TEST_ASSERT(driver.tickCount() == expected + 9u);
+
+        ColonyDriver reference;
+        PPR_TEST_ASSERT(not authored.initialize(reference, {.m_seed = 42u, .m_agent_count = 1u}));
+        PPR_TEST_ASSERT(not reference.setSpeed(1u));
+        reference.setPaused(false);
+        for (u64 tick = 0u; tick < expected + 9u; ++tick) {
+            PPR_TEST_ASSERT(not reference.update(period));
+        }
+
+        PPR_TEST_ASSERT(driver.tickCount() == reference.tickCount());
+        for (const auto &[entity, body]: driver.registry().view<sim::BodyState>()) {
+            const auto *const other = reference.registry().get<sim::BodyState>(entity);
+            PPR_TEST_ASSERT(other != nullptr);
+            PPR_TEST_ASSERT(body.m_x == other->m_x and body.m_y == other->m_y);
+            PPR_TEST_ASSERT(body.m_velocity_x == other->m_velocity_x and body.m_velocity_y == other->m_velocity_y);
+        }
+
+        PPR_TEST_ASSERT(not reference.shutdown());
+        PPR_TEST_ASSERT(not driver.shutdown());
+    };
+
+    PPR_UNIT_TEST (colony_rate_change_neither_duplicates_nor_drops_a_tick) {
+        colony::test_fixture::AuthoredFixture authored;
+        ColonyDriver driver;
+        PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
+        driver.setPaused(false);
+
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
+        const auto start = driver.tickCount();
+
+        // Every interval is charged once, at the rate that was selected while it
+        // elapsed: a speed change neither repeats an interval nor loses one, so
+        // the committed ticks follow exactly the requested time.
+        PPR_TEST_ASSERT(not driver.update(period));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 3u);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(2u, period));
+        PPR_TEST_ASSERT(not driver.update({}));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 6u);
+
+        PPR_TEST_ASSERT(not driver.update(period / 2));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 7u);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(4u, period / 2));
+        PPR_TEST_ASSERT(not driver.update({}));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 8u);
+
+        PPR_TEST_ASSERT(not driver.update(period));
+        PPR_TEST_ASSERT(driver.tickCount() == start + 12u);
+        PPR_TEST_ASSERT(driver.deferredTicks() == 0.0 and not driver.rateLimited());
+
+        PPR_TEST_ASSERT(not driver.shutdown());
+    };
+
+    PPR_UNIT_TEST (overload_preserves_two_batches_and_resumes_without_catch_up) {
+        colony::test_fixture::AuthoredFixture authored;
+        ColonyDriver driver;
+        PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
+        driver.setPaused(false);
+
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
+        PPR_TEST_ASSERT(not driver.setSpeed(4u));
+        PPR_TEST_ASSERT(not driver.update(period * 60));
+        PPR_TEST_ASSERT(driver.tickCount() == 5u);
+        PPR_TEST_ASSERT(driver.rateLimited() and driver.deferredTicks() == 5.0);
+        PPR_TEST_ASSERT(driver.nextTickDelay() == TimeSpan{});
+
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
+        PPR_TEST_ASSERT(not driver.update({}));
+        PPR_TEST_ASSERT(driver.tickCount() == 10u);
+        PPR_TEST_ASSERT(not driver.rateLimited() and driver.deferredTicks() == 0.0);
+
+        PPR_TEST_ASSERT(not driver.update({}));
+        PPR_TEST_ASSERT(driver.tickCount() == 10u);
+        PPR_TEST_ASSERT(not driver.update(period));
+        PPR_TEST_ASSERT(driver.tickCount() == 11u);
+
+        PPR_TEST_ASSERT(not driver.setSpeed(4u, period * 100));
+        PPR_TEST_ASSERT(driver.rateLimited() and driver.deferredTicks() == 10.0);
+        PPR_TEST_ASSERT(not driver.setSpeed(2u, period));
+        PPR_TEST_ASSERT(driver.deferredTicks() == 10.0);
+
+        PPR_TEST_ASSERT(not driver.shutdown());
     };
 
     PPR_UNIT_TEST (fixed_tick_control_bypasses_planning_and_clears_held_commands) {
@@ -921,6 +1045,9 @@ namespace pP::game::tests {
                 detail::movement::moving_interest_materializes_new_terrain_without_edits_and_retires_old_owners,
                 detail::movement::metric_actor_targets_and_ladders_use_fine_cells_without_scaling_speed_or_body,
                 detail::movement::frontier_landing_copper_shaft_reaches_a_floor_gallery,
+                detail::movement::colony_speed_modes_preserve_fractional_ticks,
+                detail::movement::colony_rate_change_neither_duplicates_nor_drops_a_tick,
+                detail::movement::overload_preserves_two_batches_and_resumes_without_catch_up,
                 detail::movement::fixed_tick_control_bypasses_planning_and_clears_held_commands,
                 detail::movement::unplanned_actor_is_idle_but_missing_required_state_fails,
                 detail::movement::movement_preserves_falling_momentum_and_restores_ladder_gravity,

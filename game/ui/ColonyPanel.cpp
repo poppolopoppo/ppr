@@ -682,7 +682,8 @@ namespace pP::colony {
             }
 
             if (ImGui::Button("Reset rendering tuning")) {
-                tuning = GridRenderTuning{};
+                tuning = GridRenderTuning{
+                    .m_particle_radius = tuning.m_particle_radius, .m_particle_threshold = tuning.m_particle_threshold};
             }
             ImGui::SetItemTooltip("Restores the default tuning for this session.");
         }
@@ -789,6 +790,34 @@ namespace pP::colony {
 
             if (ImGui::BeginTabItem("Tuning")) {
                 drawGridRenderTuning_(state.m_grid_tuning);
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Physics")) {
+                auto &physics = state.m_particle_tuning;
+                auto &grid = state.m_grid_tuning;
+                ImGui::SeparatorText("Particle simulation");
+                editDebugSlider_("Gravity", physics.m_gravity_scale, 0.0f, 3.0f, "%.2fx");
+                editDebugSlider_("Fluid viscosity", physics.m_viscosity_scale, 0.0f, 1.0f, "%.2fx");
+                ImGui::SetItemTooltip("Scales each liquid's calibrated viscosity.");
+                editDebugSlider_("Free travel", physics.m_step_limit, 0.00625f, 0.25f, "%.5f cell/substep");
+                ImGui::Text(
+                    "%.2f m/s (maximum 0.25 cell/substep = 40 m/s)", 160.0 * static_cast<double>(physics.m_step_limit));
+                if (state.m_experimental_contact) {
+                    ImGui::TextWrapped(
+                        "Experimental contact: free travel is limited after impulses. Relative travel "
+                        "including terrain recovery is checked separately.");
+                }
+
+                ImGui::SeparatorText("Particle surface");
+                editDebugSlider_("Draw radius", grid.m_particle_radius, 0.5f, 2.0f, "%.2fx");
+                editDebugSlider_("Density threshold", grid.m_particle_threshold, 0.05f, 0.5f, "%.4f");
+                if (ImGui::Button("Reset physics")) {
+                    physics = {};
+                    grid.m_particle_radius = GridRenderTuning{}.m_particle_radius;
+                    grid.m_particle_threshold = GridRenderTuning{}.m_particle_threshold;
+                }
+
                 ImGui::EndTabItem();
             }
 
@@ -905,11 +934,12 @@ namespace pP::colony {
 
             flow.place(framedWidth("3x") + fs);
             ImGui::SetNextItemWidth(framedWidth("3x") + fs);
-            constexpr const char *speeds[]{"1x", "2x", "3x"};
+            constexpr const char *speeds[]{"1x", "2x", "3x", "4x"};
             int speed = static_cast<int>(colony.m_speed) - 1;
-            if (ImGui::Combo("##speed", &speed, speeds, 3)) {
+            if (ImGui::Combo("##speed", &speed, speeds, 4)) {
                 intent = ColonyIntent{.m_arg = static_cast<u32>(speed + 1), .m_kind = EColonyIntent::set_speed};
             }
+            ImGui::SetItemTooltip("1x: 60 ticks/s (real-time) | 2x: 120 | 3x: 180 | 4x: 240");
 
             char status[128]{};
             std::snprintf(
@@ -1522,15 +1552,27 @@ namespace pP::colony {
 
             sectionHeader("Simulation", "Simulated time, not CPU cost. Ticks and sim time restart on regen.");
             if (beginLabelTable("##perf_simulation", label_width)) {
+                std::snprintf(value, sizeof(value), "%u ticks/s", perf.m_requested_hz);
+                textRow("Requested", value);
+                std::snprintf(value, sizeof(value), "%.1f ticks/s (wall clock)", perf.m_tick_hz);
+                textRow("Particles", value);
+
                 std::snprintf(
-                    value, sizeof(value), "%.1f Hz · fixed step (0 before the first tick)",
-                    static_cast<double>(perf.m_tick_hz));
-                textRow("Tick rate", value);
+                    value, sizeof(value), "%u held + %.2f deferred", perf.m_held_slices, perf.m_deferred_ticks);
+                textRow("Debt (ticks)", value);
+
                 std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(perf.m_tick_count));
                 textRow("Ticks", value);
                 std::snprintf(value, sizeof(value), "%.1f ms", static_cast<double>(perf.m_sim_ms));
                 textRow("Simulated", value);
-                textRow("State", perf.m_paused ? "Paused" : "Running");
+                if (perf.m_paused or not perf.m_rate_limited) {
+                    textRow("State", perf.m_paused ? "Paused" : "Running");
+                } else {
+                    // Name the unmet rate: a stalled mode must never read as success.
+                    std::snprintf(
+                        value, sizeof(value), "Slowed: %.0f of %u ticks/s", perf.m_tick_hz, perf.m_requested_hz);
+                    textRow("State", value);
+                }
                 std::snprintf(value, sizeof(value), "%ux", perf.m_speed);
                 textRow("Speed", value);
                 ImGui::EndTable();

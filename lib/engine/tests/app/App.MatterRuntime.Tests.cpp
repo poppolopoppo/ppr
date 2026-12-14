@@ -1315,6 +1315,7 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(source and *source and not driver.releasedBoundary());
         const auto source_boundary = **source;
 
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
         const auto tick_started = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(not driver.update(2 * period));
         const auto submitted_at = std::chrono::steady_clock::now();

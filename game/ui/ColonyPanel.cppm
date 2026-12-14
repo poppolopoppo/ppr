@@ -74,7 +74,7 @@ export namespace pP::colony {
     enum class EColonyIntent : u8 {
         pause_toggle,
         step,
-        set_speed, // m_arg = 1 | 2 | 3
+        set_speed, // m_arg = 1 | 2 | 3 | 4
         regenerate, // opens the in-game New Game workspace
         // (R and "New world"); true performs it
         select_tool, // m_arg = EColonyTool
@@ -203,9 +203,11 @@ export namespace pP::colony {
         PostProcessSettings m_post_process{};
         // Rendering debug overrides live for this session only.
         GridRenderTuning m_grid_tuning{};
+        ParticleTuning m_particle_tuning{};
         u32 m_pixel_scale{3u};
         SceneRenderSettings m_scene_render_settings{};
         bool m_msaa_upsampling{true};
+        bool m_experimental_contact{};
 
         /// Live sky and post display settings, session-only: the host applies
         /// the post settings to the independent post state every frame and the retained
@@ -295,12 +297,14 @@ export namespace pP::colony {
         u32 m_window_def{};
         /// Failed observation refresh retains explicitly stale display values.
         bool m_statistics_stale{true};
-        /// Slice 6 simulation: m_sim_ms is SIMULATED time (tick * period),
-        /// never CPU; m_tick_hz is derived (1000 * ticks / simMs), 0 before
-        /// the first tick.
+        /// Completed ticks per wall second; m_sim_ms is tick * fixed period.
         double m_tick_hz{};
+        double m_deferred_ticks{};
+        u32 m_held_slices{};
+        u32 m_requested_hz{};
         u64 m_tick_count{};
         double m_sim_ms{};
+        bool m_rate_limited{};
         bool m_paused{};
         u32 m_speed{};
         /// Slice 6 presentation: translator submitted chunks, GridPass staged

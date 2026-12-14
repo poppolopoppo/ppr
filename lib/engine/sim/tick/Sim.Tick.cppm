@@ -59,6 +59,10 @@ export namespace pP::sim {
             return m_period;
         }
 
+        [[nodiscard]] constexpr TimeSpan backlog() const noexcept {
+            return m_backlog;
+        }
+
         [[nodiscard]] constexpr u32 maxSlices() const noexcept {
             return m_max_slices;
         }

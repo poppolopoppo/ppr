@@ -940,13 +940,13 @@ namespace pP::colony {
     // held ticks
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::runHeldTicks(const bool yield_after_matter_release) {
+    std::error_code ColonyDriver::runHeldTicks() {
         while (m_held_slices != 0u) {
             const bool single_step = m_update ? m_update->m_single_step : m_pending_single_steps != 0u;
             if (m_matter_pending) {
                 const auto finished = finishMatterPhysics();
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, finished);
-                if (not *finished or yield_after_matter_release) {
+                if (not *finished) {
                     return {};
                 }
             } else {

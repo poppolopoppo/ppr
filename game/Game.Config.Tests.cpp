@@ -787,6 +787,15 @@ namespace pP::game::tests::detail::compat {
         Diagnostics defaults;
         const auto normal = resolveCli({}, defaults);
         PPR_TEST_ASSERT(normal and normal->m_game.m_value.m_tool_acceleration_m_s2 == 100.0);
+        PPR_TEST_ASSERT(not normal->m_game.m_value.m_experimental_contact);
+
+        Diagnostics off{}, on{}, malformed{};
+        const auto disabled = resolveCli({"--game.experimental_contact", "false"}, off);
+        const auto enabled = resolveCli({"--game.experimental_contact", "true"}, on);
+        PPR_TEST_ASSERT(disabled and not disabled->m_game.m_value.m_experimental_contact);
+        PPR_TEST_ASSERT(enabled and enabled->m_game.m_value.m_experimental_contact);
+        PPR_TEST_ASSERT(not resolveCli({"--game.experimental_contact", "invalid"}, malformed));
+        PPR_TEST_ASSERT(malformed.hasErrors());
 
         Diagnostics diagnostics;
         const auto configured = resolveCli(

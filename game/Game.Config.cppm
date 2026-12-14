@@ -74,6 +74,7 @@ export namespace pP::game {
         std::optional<double> m_exit_after{};
         std::optional<std::string> m_config{};
         std::optional<std::string> m_capture_frame{};
+        std::optional<u64> m_repro_ticks{};
         std::optional<std::string> m_worldgen_root{};
         std::optional<std::string> m_worldgen_pack_set{};
         std::optional<std::string> m_worldgen_output{};
@@ -90,6 +91,7 @@ export namespace pP::game {
         u32 m_map_size{1024u};
         EGameCommand m_command{EGameCommand::interactive};
         bool m_worldgen_report{}, m_worldgen_acceptance{};
+        bool m_experimental_contact{};
         /// Profiling-only: start an injected Nsight GPU Trace once the
         /// acceptance reaches the sustained episode, then let the tool collect
         /// the labelled per-pass work.
@@ -173,6 +175,12 @@ export namespace pP::game {
                         EMutability::startup, ESource::all, false},
                     asset::QualifiedName::reference_domain),
                 field(
+                    &GameSettings::m_experimental_contact,
+                    Metadata{
+                        "game.experimental_contact", "Experimental liquid pair contact", "Simulation tools",
+                        EMutability::startup, ESource::all, false},
+                    boolean_domain),
+                field(
                     &GameSettings::m_tool_radius_m,
                     Metadata{
                         "game.tool_radius_m", "Simulation brush radius in metres", "Simulation tools",
@@ -232,6 +240,12 @@ export namespace pP::game {
                         "game.capture_frame", "Write the final interactive frame to this PNG path", "Capture",
                         EMutability::startup, ESource::cli, false},
                     PathDomain{1024u, false}),
+                field(
+                    &GameSettings::m_repro_ticks,
+                    Metadata{
+                        "game.repro_ticks", "Diagnostic: pause, snapshot and capture after this many simulation ticks",
+                        "Capture", EMutability::startup, ESource::cli, false},
+                    Range<u64>{1u, (std::numeric_limits<u64>::max)()}),
             };
         }
     };

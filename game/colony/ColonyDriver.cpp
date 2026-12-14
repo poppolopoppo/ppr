@@ -30,6 +30,14 @@ namespace pP::colony {
 
     namespace {
         constexpr u32 kMaxSlices = 5u;
+
+        // One active batch and one reserve. Only unadmitted wall time can
+        // be refused; never shorten a held slice or an earlier rate's credit.
+        TimeSpan admissionRoom(const sim::FixedTimestep &clock, const u32 held, const TimeSpan earned) noexcept {
+            const auto capacity = clock.period() * static_cast<TimeSpan::rep>(2u * kMaxSlices - held);
+            return std::max(TimeSpan{}, capacity - clock.backlog() - earned);
+        }
+
         constexpr std::string_view kPathfindStep = "pathfind";
         constexpr std::string_view kAiPlanStep = "aiplan";
         constexpr std::string_view kMoveStep = "movestep";
@@ -270,7 +278,7 @@ namespace pP::colony {
         const auto lifetime = allocateWorldLifetimeId();
         PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, lifetime);
 
-        m_timestep.emplace(period, kMaxSlices, sim::EOverrunPolicy::clamp);
+        m_timestep.emplace(period, kMaxSlices, sim::EOverrunPolicy::defer);
         if (const std::error_code error = registerColonyComponents(m_registry)) [[unlikely]] {
             (void) m_colony.shutdown();
             m_timestep.reset();
@@ -459,7 +467,12 @@ namespace pP::colony {
         const std::error_code error = m_colony.shutdown();
         m_seed = 0u;
         m_tick_count = 0u;
-        m_speed = 1u;
+        m_particle_ticks = 0u;
+        m_rate_limited = false;
+        m_earned_limited = false;
+        m_speed = kDefaultSpeed;
+        m_earned_time = {};
+        m_particle_tuning = {};
         m_paused = false;
         m_initial_matter_baseline_valid = true;
         return error;
@@ -469,7 +482,7 @@ namespace pP::colony {
     // tick control
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::update(const TimeSpan elapsed, const bool yield_after_matter_release) {
+    std::error_code ColonyDriver::update(const TimeSpan elapsed) {
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation, not m_matter_terminal and not m_stopping
                                    ? std::error_code{}
@@ -541,7 +554,7 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEdit(false));
                 return {};
             }
-            return runHeldTicks(yield_after_matter_release);
+            return runHeldTicks();
         }
 
         if (m_paused) {
@@ -550,26 +563,24 @@ namespace pP::colony {
 
         const hal::ProfileScope scope_update{"Colony.Update"};
 
-        const auto speed = static_cast<TimeSpan::rep>(m_speed);
-        if (elapsed > TimeSpan::max() / speed) [[unlikely]] {
-            return std::make_error_code(std::errc::value_too_large);
-        }
+        // Only new elapsed time is scaled; both fractional and deferred ticks survive.
+        const auto rate = static_cast<TimeSpan::rep>(m_speed);
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation,
+            elapsed >= TimeSpan{} and elapsed <= (TimeSpan::max() - m_timestep->backlog() - m_earned_time) / rate
+                ? std::error_code{}
+                : std::make_error_code(std::errc::value_too_large));
 
-        // Cap only the whole-slice portion, retaining the exact fractional
-        // remainder. This prevents overflow when a stalled frame is enormous.
-        TimeSpan scaled = elapsed * speed;
-        const TimeSpan budget = m_timestep->period() * static_cast<TimeSpan::rep>(kMaxSlices);
-        if (scaled > budget) {
-            scaled = budget + scaled % m_timestep->period();
-        }
+        const auto room = admissionRoom(*m_timestep, m_held_slices, m_earned_time);
+        const auto requested = elapsed * rate;
+        const auto report = m_timestep->advance(m_earned_time + std::min(requested, room));
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, report);
 
-        const auto report = m_timestep->advance(scaled);
-        if (not report) [[unlikely]] {
-            return report.error();
-        }
-
+        m_rate_limited = m_earned_limited or requested > room;
+        m_earned_limited = false;
+        m_earned_time = {};
         m_held_slices = report->m_slices;
-        return runHeldTicks(yield_after_matter_release);
+        return runHeldTicks();
     }
 
     void ColonyDriver::setPaused(const bool paused) noexcept {
@@ -668,10 +679,21 @@ namespace pP::colony {
         return {};
     }
 
-    std::error_code ColonyDriver::setSpeed(const u32 speed) noexcept {
-        if (speed < 1u or speed > 3u) [[unlikely]] {
-            return std::make_error_code(std::errc::invalid_argument);
+    std::error_code ColonyDriver::setSpeed(const u32 speed, const TimeSpan previous_elapsed) noexcept {
+        if (speed < 1u or speed > 4u or previous_elapsed < TimeSpan{}) [[unlikely]] {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::invalid_argument);
         }
+
+        const auto rate = static_cast<TimeSpan::rep>(m_speed);
+        const auto backlog = m_timestep ? m_timestep->backlog() : TimeSpan{};
+        if (previous_elapsed > (TimeSpan::max() - backlog - m_earned_time) / rate) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::value_too_large);
+        }
+
+        const auto requested = previous_elapsed * rate;
+        const auto room = m_timestep ? admissionRoom(*m_timestep, m_held_slices, m_earned_time) : TimeSpan{};
+        m_earned_limited = m_earned_limited or requested > room;
+        m_earned_time += std::min(requested, room);
         m_speed = speed;
         return {};
     }
@@ -679,6 +701,29 @@ namespace pP::colony {
     // ------------------------------------------------------------------
     // driver queries
     // ------------------------------------------------------------------
+
+    double ColonyDriver::deferredTicks() const noexcept {
+        if (not m_timestep) {
+            return 0.0;
+        }
+
+        return static_cast<double>((m_timestep->backlog() + m_earned_time).count()) /
+               static_cast<double>(m_timestep->period().count());
+    }
+
+    TimeSpan ColonyDriver::nextTickDelay() const noexcept {
+        if (not m_timestep or m_paused or m_matter_stalled) {
+            return TimeSpan{std::chrono::seconds{1}} / 60;
+        }
+
+        const auto remaining = m_timestep->period() - m_timestep->backlog() - m_earned_time;
+        if (m_held_slices != 0u or remaining <= TimeSpan{}) {
+            return {};
+        }
+
+        // Round up so an early wake cannot repeatedly earn zero ticks.
+        return TimeSpan{1 + (remaining.count() - 1) / static_cast<TimeSpan::rep>(m_speed)};
+    }
 
     sim::ChunkGrid &ColonyDriver::grid() noexcept {
         return m_colony.grid();
@@ -1499,6 +1544,10 @@ namespace pP::colony {
             m_coupling_open = true;
 
             matter::GpuRadialForce force{};
+            force.m_gravity_scale = m_particle_tuning.m_gravity_scale;
+            force.m_viscosity_scale = m_particle_tuning.m_viscosity_scale;
+            force.m_step_limit = m_particle_tuning.m_step_limit;
+
             if (m_radial_force.m_acceleration_m_s2 != 0.0) {
                 const double cell = m_matter->m_cell_metres;
                 force.m_center_x = static_cast<float>(m_radial_force.m_x_m / cell + static_cast<double>(kMatterOrigin));

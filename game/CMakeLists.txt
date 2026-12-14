@@ -372,7 +372,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_edit_gpu
-        FILTER "game/checkpoint_gpu/attached_dig_preparation_retry_publishes_inventory_once_without_render_ack"
+        FILTER "game/checkpoint_gpu/attached_dig_preparation_retry_publishes_inventory_once_without_render_ack,game/checkpoint_gpu/resident_particle_rates_preserve_ticks_across_releases"
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180

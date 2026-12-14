@@ -3061,7 +3061,18 @@ namespace pP::tests::detail {
             // frames, K busy frames (collection grows, update/render/input-
             // dispatch counts frozen), gate opens, exact effective_dt with
             // ordered exactly-once delivery and single advancements.
-            SaturatingHarness harness{"RunGateSaturation"};
+            // Observation reads during a busy wait must not advance time.
+            // Supply exactly one step per admission attempt.
+            struct ManualClock final : ITimerClock {
+                TimePoint m_now{};
+
+                TimePoint now() const noexcept override {
+                    return m_now;
+                }
+            } clock;
+
+            SaturatingHarness harness{"RunGateSaturation", nullptr, &clock};
+            harness.m_on_controls = [&] { clock.m_now += kFrameStep; };
             PPR_TEST_ASSERT(not harness.boot());
             PPR_DEFER {
                 std::ignore = harness.teardown();
@@ -3117,8 +3128,8 @@ namespace pP::tests::detail {
             // pump indices are 1-based; sizes[2..4] cover busy pumps 3..5.
             PPR_TEST_ASSERT(platform.m_batch_sizes.size() == platform.m_pumps);
             PPR_TEST_ASSERT(platform.m_batch_sizes[2] < platform.m_batch_sizes[4]);
-            // Exact carry: the third admitted dt is (busy + 1) steps, where
-            // busy counts admitted-update pump gaps minus the admitted one.
+
+            // Exact carry across the busy collections.
             const u32 busy_frames = (platform.m_update_pumps[2] - platform.m_update_pumps[1]) - 1u;
             PPR_TEST_ASSERT(busy_frames >= 1u);
             PPR_TEST_ASSERT(harness.m_update_dts.size() == 3u);
@@ -3292,6 +3303,7 @@ namespace pP::tests::detail {
                 std::ignore = lumped.shutdown();
             };
             const u64 tick_before = lumped.tickCount();
+            PPR_TEST_ASSERT(not lumped.setSpeed(1u));
             PPR_TEST_ASSERT(not lumped.update(std::chrono::milliseconds{50}));
             PPR_TEST_ASSERT(lumped.tickCount() == tick_before + 3u);
 
@@ -3300,6 +3312,7 @@ namespace pP::tests::detail {
             PPR_DEFER {
                 std::ignore = split.shutdown();
             };
+            PPR_TEST_ASSERT(not split.setSpeed(1u));
             for (u32 i = 0u; i < 50u; ++i) {
                 PPR_TEST_ASSERT(not split.update(std::chrono::milliseconds{1}));
             }

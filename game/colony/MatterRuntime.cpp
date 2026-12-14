@@ -951,6 +951,7 @@ namespace pP::colony {
         bool m_submitted{};
         bool m_quarantined{};
         bool m_append_prepared{};
+        bool m_experimental_contact{};
         bool m_snapshot{}, m_snapshot_copied{};
     };
 
@@ -1320,7 +1321,7 @@ namespace pP::colony {
     Expected<MatterRequest> MatterRuntime::beginInitialize(
         RenderLane *const lane, rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
         std::filesystem::path content_root, const ITimerClock &occupancy_clock,
-        const ITimerClock *const observation_clock) {
+        const ITimerClock *const observation_clock, const bool experimental_contact) {
         if (m_state) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::already_connected);
         }
@@ -1337,6 +1338,7 @@ namespace pP::colony {
         state->m_shaders = &shaders;
         state->m_content_root = std::move(content_root);
         state->m_observation_clock = observation_clock;
+        state->m_experimental_contact = experimental_contact;
         state->m_occupancy_clock = &occupancy_clock;
         m_lane = lane;
         m_state = state;
@@ -1373,7 +1375,7 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(
                     GameMatter, candidate->initialize(
                                     *state->m_device, *state->m_queue, *state->m_shaders, state->m_content_root,
-                                    source.m_profile, state->m_observation_clock));
+                                    source.m_profile, state->m_observation_clock, state->m_experimental_contact));
 
                 auto indices = matterPropertyIndices(source);
                 PPR_RETURN_ERROR_ON_FAIL(GameMatter, indices);

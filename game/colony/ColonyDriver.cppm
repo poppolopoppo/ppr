@@ -360,6 +360,7 @@ export namespace pP::colony {
         std::optional<EditCandidate> m_edit{};
         std::optional<ParticleToolCommand> m_pending_particle_tool{};
         RadialForce m_radial_force{};
+        ParticleTuning m_particle_tuning{};
         u32 m_held_slices{};
         // Accepted single steps belong to this world's driver and survive waits.
         u32 m_pending_single_steps{};
@@ -367,14 +368,19 @@ export namespace pP::colony {
 
         Colony m_colony{};
         std::optional<sim::FixedTimestep> m_timestep{};
+        TimeSpan m_earned_time{};
+        u64 m_particle_ticks{};
         u64 m_seed{};
         // Publication identity of each adopted authored world. A replacement
         // reusing the seed cannot match the retired world's acknowledgment.
         u64 m_world_generation{0u};
         u64 m_tick_count{};
         u32 m_tick_hz{60u};
-        u32 m_speed{1u};
+        static constexpr u32 kDefaultSpeed = 3u;
+        u32 m_speed{kDefaultSpeed};
         bool m_paused{false};
+        bool m_rate_limited{};
+        bool m_earned_limited{};
         bool m_initial_matter_baseline_valid{true};
         std::optional<sim::Entity> m_controlled{};
         PlayerCommand m_player_command{};
@@ -573,7 +579,7 @@ export namespace pP::colony {
         void commitEditRevisions(const EditCandidate &candidate) noexcept;
 
         void commitDoorBinding_() noexcept;
-        [[nodiscard]] std::error_code runHeldTicks(bool yield_after_matter_release = false);
+        [[nodiscard]] std::error_code runHeldTicks();
         [[nodiscard]] std::error_code admitUpdate(EUpdateMode mode);
         [[nodiscard]] std::error_code sealUpdate();
         [[nodiscard]] std::error_code releaseUpdate();
@@ -652,6 +658,21 @@ export namespace pP::colony {
         [[nodiscard]] u64 terrainRevision() const noexcept;
         [[nodiscard]] u64 lastCoverageRevision() const noexcept;
         [[nodiscard]] u64 particleEpoch() const noexcept;
+        [[nodiscard]] u64 particleTicks() const noexcept {
+            return m_particle_ticks;
+        }
+
+        [[nodiscard]] u32 heldSlices() const noexcept {
+            return m_held_slices;
+        }
+
+        [[nodiscard]] bool rateLimited() const noexcept {
+            return m_rate_limited or m_earned_limited;
+        }
+
+        [[nodiscard]] double deferredTicks() const noexcept;
+        [[nodiscard]] TimeSpan nextTickDelay() const noexcept;
+
         [[nodiscard]] const OccupancyStats &occupancyStats() const noexcept;
 
         // Borrowed diagnostics for the released-state differential fixture.
@@ -679,6 +700,13 @@ export namespace pP::colony {
         /// Consecutive recoverable rejections in the current frozen interval.
         [[nodiscard]] u32 matterStallCount() const noexcept;
         [[nodiscard]] const MatterState *matterState() const noexcept;
+
+        /// Diagnostic-only view of the live GPU row state. Unlike matterState()
+        /// this does not require the CPU reconstruction snapshot to be current;
+        /// the rows are the exact state the renderer last received.
+        [[nodiscard]] const MatterState *liveMatterState() const noexcept {
+            return m_matter ? &*m_matter : nullptr;
+        }
         [[nodiscard]] std::optional<GridParticleGpuView> particleView() const noexcept;
         [[nodiscard]] std::shared_ptr<const MatterPhysicalLedger> particlePhysicalLedger() const noexcept;
         /// Game adapter binds the acknowledged presentation bundle to the
@@ -762,10 +790,11 @@ export namespace pP::colony {
 
         [[nodiscard]] std::error_code shutdown();
 
-        /// Advances at most five fixed ticks; excess whole slices are dropped.
-        /// Interactive callers may yield at a completed Matter tick to
-        /// offer that release to rendering before consuming more held slices.
-        [[nodiscard]] std::error_code update(TimeSpan elapsed, bool yield_after_matter_release = false);
+        /// Advances at most five fixed ticks; excess whole slices are deferred.
+        /// A completed Matter tick resumes the next held slice in the same call,
+        /// so a caller that polls once per frame keeps one tick in flight instead
+        /// of paying a second frame per slice.
+        [[nodiscard]] std::error_code update(TimeSpan elapsed);
 
         void setPaused(bool paused) noexcept;
 
@@ -779,8 +808,9 @@ export namespace pP::colony {
         /// Only valid while initialized and paused; runs exactly one tick.
         [[nodiscard]] std::error_code stepOne();
 
-        /// Accepts only speeds 1, 2, or 3.
-        [[nodiscard]] std::error_code setSpeed(u32 speed) noexcept;
+        /// Accepts real-time multipliers 1 through 4.
+        /// Preserve the elapsed interval before a menu change at the old rate.
+        [[nodiscard]] std::error_code setSpeed(u32 speed, TimeSpan previous_elapsed = {}) noexcept;
 
         [[nodiscard]] const sim::ChunkGrid &grid() const noexcept;
 
@@ -836,6 +866,11 @@ export namespace pP::colony {
 
         /// A zero acceleration clears the current brush even before initialization.
         [[nodiscard]] std::error_code setRadialForce(RadialForce force);
+
+        void setParticleTuning(const ParticleTuning tuning) noexcept {
+            m_particle_tuning = tuning;
+        }
+
         /// Admits one discrete inventory edit, including while simulation is paused.
         [[nodiscard]] std::error_code requestParticleTool(ParticleToolCommand command);
 

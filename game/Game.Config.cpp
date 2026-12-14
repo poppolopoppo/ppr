@@ -603,6 +603,10 @@ namespace pP::game {
             valueOption(
                 "game.map_size", "map-size", "Square map edge: 1024 for rendered games; 2048/4096 for authoring."));
         appendOption(
+            schema.m_options, valueOption(
+                                  "game.experimental_contact", "game.experimental_contact",
+                                  "Enable experimental liquid pair contact (true/false)."));
+        appendOption(
             schema.m_options, valueOption("game.tool_radius_m", "tool-radius", "Simulation brush radius in metres."));
         appendOption(
             schema.m_options, valueOption(
@@ -625,6 +629,10 @@ namespace pP::game {
             schema.m_options, valueOption(
                                   "game.capture_frame", "capture-frame",
                                   "Write the final interactive frame to a PNG file before exiting."));
+        appendOption(
+            schema.m_options, valueOption(
+                                  "game.repro_ticks", "repro-ticks",
+                                  "Diagnostic: pause, snapshot and capture after N simulation ticks."));
 
         for (auto &option: displayCliOptions()) {
             schema.m_options.push_back(std::move(option));

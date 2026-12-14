@@ -595,6 +595,10 @@ namespace pP::game::tests::detail::checkpoint {
             requireSuccess(m_driver->stepOne(), "stepOne");
         }
 
+        void waitForSubmission() {
+            PPR_TEST_ASSERT(not make_error_code(m_queue->waitOnHost()));
+        }
+
         void drain() {
             // Attached tick/snapshot requests can use ordinary Driver service.
             // Detached transition requests must be taken by their exact advance.
@@ -1957,7 +1961,7 @@ namespace pP::game::tests::detail::checkpoint {
                 const auto step = std::format("growth source tick {}", source_tick);
                 admit(step, source_tick == 8u);
                 admit(std::format("physical tick from {}", source_tick), true);
-                PPR_TEST_ASSERT(not driver.update(elapsed, true));
+                PPR_TEST_ASSERT(not driver.update(elapsed));
                 for (;;) {
                     const auto current_tick = driver.tickCount();
                     PPR_TEST_ASSERT(current_tick == source_tick or current_tick == source_tick + 1u);
@@ -1993,7 +1997,7 @@ namespace pP::game::tests::detail::checkpoint {
                         not driver.releasedStateForTest().m_numerical) {
                         const auto refused = driver.terrainBrushObservation().m_refused;
                         const auto released = driver.releasedBoundary();
-                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}, true));
+                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
                         PPR_TEST_ASSERT(driver.tickCount() == source_tick);
                         PPR_TEST_ASSERT(driver.terrainBrushObservation().m_refused == refused);
                         const auto writer = owner.m_runtime.worldWriterTicket();
@@ -2001,7 +2005,7 @@ namespace pP::game::tests::detail::checkpoint {
                             driver.releasedBoundary() == released or (writer and writer->m_source == *released));
                         checked_query_yield = true;
                     } else {
-                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}, true));
+                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
                     }
 
                     std::this_thread::yield();
@@ -2464,6 +2468,7 @@ namespace pP::game::tests::detail::checkpoint {
 
         replay(1u);
         replay(3u);
+        replay(4u);
     };
 
     // ------------------------------------------------------------------
@@ -3285,10 +3290,77 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(driver.grid().getCell(position)->m_element == 0u);
 
         driver.setPaused(false);
+        PPR_TEST_ASSERT(not driver.setSpeed(1u));
         owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
         owner.completeTick();
         PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 1u and driver.particleCount() == 6u);
         PPR_TEST_ASSERT(driver.matterState()->m_next_id == committed_id + 3u);
+    };
+
+    PPR_UNIT_TEST (resident_particle_rates_preserve_ticks_across_releases) {
+        Fixture fixture;
+        const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        GpuOwner owner;
+        owner.initialize();
+        owner.restore(fixture.m_catalog, checkpoint, 3u);
+        auto &driver = *owner.m_driver;
+        driver.setPaused(false);
+
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60;
+        const auto start = driver.tickCount();
+
+        // Settle the slice in flight without advancing the clock. Completing a
+        // slice must resume the next held one in the same call: returning to the
+        // caller with an idle pipeline costs a frame per slice and starves the
+        // selected rate.
+        const auto release = [&]() {
+            const u64 before = driver.particleTicks();
+            for (u32 attempt = 0u; driver.physicsPending() and driver.particleTicks() == before and attempt < 64u;
+                ++attempt) {
+                owner.waitForSubmission();
+                PPR_TEST_ASSERT(not driver.update({}));
+            }
+
+            PPR_TEST_ASSERT(driver.particleTicks() - before <= 1u);
+            PPR_TEST_ASSERT(driver.heldSlices() == 0u or driver.physicsPending());
+            PPR_TEST_ASSERT(driver.tickCount() == start + driver.particleTicks());
+        };
+
+        for (const auto mode: {1u, 2u, 3u, 4u}) {
+            PPR_TEST_ASSERT(not driver.setSpeed(mode));
+            const auto before = driver.particleTicks();
+            const auto epoch_before = driver.particleEpoch();
+            // Inject a 300 Hz frame clock, completing each real GPU request
+            // before advancing the clock. This tests scheduling, not GPU speed.
+            TimeSpan previous{};
+            for (u32 frame = 1u; frame <= 300u; ++frame) {
+                const auto now = period * static_cast<TimeSpan::rep>(frame) / 5;
+                PPR_TEST_ASSERT(not driver.update(now - previous));
+                previous = now;
+                release();
+
+                PPR_TEST_ASSERT(driver.particleTicks() - before == static_cast<u64>(now * mode / period));
+                PPR_TEST_ASSERT(driver.particleEpoch() - epoch_before == driver.particleTicks() - before);
+            }
+
+            PPR_TEST_ASSERT(driver.particleTicks() - before == mode * 60u);
+            PPR_TEST_ASSERT(driver.heldSlices() == 0u and not driver.rateLimited());
+        }
+
+        // Change speed while a four-slice batch is still in flight. One
+        // additional old-rate period earns four ticks, the next earns one.
+        PPR_TEST_ASSERT(not driver.update(period));
+        PPR_TEST_ASSERT(not driver.setSpeed(1u, period));
+        for (u32 i = 0; i < 9u; ++i) {
+            if (i != 0u) {
+                PPR_TEST_ASSERT(driver.nextTickDelay() == TimeSpan{});
+                PPR_TEST_ASSERT(not driver.update(i == 4u ? period : TimeSpan{}));
+            }
+
+            release();
+        }
+
+        PPR_TEST_ASSERT(driver.admitsElapsed() and driver.deferredTicks() == 0.0);
     };
 
     PPR_UNIT_TEST (particle_occupied_wall_order_is_rejected_then_succeeds_after_evolution) {
@@ -3392,6 +3464,7 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(before.has_value());
 
             driver.setPaused(false);
+            PPR_TEST_ASSERT(not driver.setSpeed(1u));
             owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
             owner.completeTick();
             driver.setPaused(true);
@@ -3437,6 +3510,7 @@ namespace pP::game::tests::detail::checkpoint {
                 PPR_TEST_ASSERT(before.has_value());
 
                 driver.setPaused(false);
+                PPR_TEST_ASSERT(not driver.setSpeed(1u));
                 owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
                 owner.completeTick();
                 driver.setPaused(true);
@@ -3640,6 +3714,7 @@ namespace pP::game::tests::detail::checkpoint {
                 PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
 
+                PPR_TEST_ASSERT(not driver.setSpeed(1u));
                 owner.update(TimeSpan{std::chrono::seconds{1}} / driver.tickHz());
                 const auto writer = owner.m_runtime.worldWriterTicket();
                 PPR_TEST_ASSERT(writer and driver.physicsPending() and not driver.editPending());
@@ -5258,7 +5333,10 @@ namespace pP::game::tests::detail::checkpoint {
             owner.update(TimeSpan{});
             PPR_TEST_ASSERT(driver.tickCount() == endpoint);
 
-            if (endpoint % 60u == 0u or (dig_requested and endpoint % 10u == 0u) or endpoint == last_endpoint)
+            if (endpoint % 60u == 0u or
+                endpoint == 320u or
+                (dig_requested and endpoint % 10u == 0u) or
+                endpoint == last_endpoint)
                 observe();
         }
 
@@ -5702,6 +5780,7 @@ namespace pP::game::tests {
             detail::checkpoint::shipped_liquids_have_distinct_loaded_gpu_responses,
             detail::checkpoint::terrain_position_rejection_freezes_matter_until_a_committed_mutation,
             detail::checkpoint::attached_dig_preparation_retry_publishes_inventory_once_without_render_ack,
+            detail::checkpoint::resident_particle_rates_preserve_ticks_across_releases,
             detail::checkpoint::particle_occupied_wall_order_is_rejected_then_succeeds_after_evolution,
             detail::checkpoint::identically_restored_attached_owners_preserve_columns_and_resume_the_same_tick,
             detail::checkpoint::saved_schedule_controls_restored_ticks_after_append_and_replacement,

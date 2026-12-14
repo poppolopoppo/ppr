@@ -8,6 +8,12 @@ export namespace pP::colony {
     // physical brush settings and commands
     // ------------------------------------------------------------------
 
+    struct ParticleTuning {
+        float m_gravity_scale{1.0f};
+        float m_viscosity_scale{1.0f};
+        float m_step_limit{0.25f};
+    };
+
     struct ToolSettings {
         std::string m_spawn_material{"water"};
         double m_radius_m{2.0};

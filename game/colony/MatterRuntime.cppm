@@ -252,7 +252,7 @@ export namespace pP::colony {
         [[nodiscard]] Expected<MatterRequest> beginInitialize(
             RenderLane *lane, rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
             std::filesystem::path content_root, const ITimerClock &occupancy_clock,
-            const ITimerClock *observation_clock = nullptr);
+            const ITimerClock *observation_clock = nullptr, bool experimental_contact = false);
         [[nodiscard]] Expected<MatterRequest> beginPrepareResidentWorld(
             const MatterState &state, Array<u32> terrain, Array<u32> packed_tiles = {});
         [[nodiscard]] Expected<MatterRequest> beginPublishWorld(MatterIdentity identity);

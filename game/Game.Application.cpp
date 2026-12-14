@@ -10,6 +10,7 @@ import engine.core;
 import engine.asset;
 import engine.image;
 import engine.math;
+import engine.matter;
 import engine.mesh;
 import engine.rhi;
 import engine.shader;
@@ -49,6 +50,51 @@ namespace demo {
     // ------------------------------------------------------------------
     // headless worldgen validation
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // diagnostic matter snapshot
+    // ------------------------------------------------------------------
+
+    // Test-only companion to the final-frame capture. The live rows are the
+    // only evidence that can reproduce a solver-side defect at the same state
+    // the renderer presented, so keep the format deliberately trivial.
+    struct LiveMatterHeader {
+        std::array<char, 8u> m_magic{{'P', 'P', 'R', 'M', 'A', 'T', 'T', 'R'}};
+        u32 m_version{2u};
+        u32 m_gpu_count{};
+        u32 m_record_count{};
+        u32 m_gpu_row_size{};
+        u32 m_record_row_size{};
+        u32 m_world_edge{};
+        double m_cell_metres{};
+    };
+
+    [[nodiscard]] std::error_code writeLiveMatterSnapshot(
+        const std::filesystem::path &path, const colony::MatterState &state) {
+        std::ofstream stream{path, std::ios::binary | std::ios::trunc};
+        if (not stream)
+            return std::make_error_code(std::errc::no_such_file_or_directory);
+
+        // The GPU row mirror can be empty between readbacks; the physical
+        // records are the retained solver inventory and are always available.
+        const LiveMatterHeader header{
+            .m_gpu_count = static_cast<u32>(state.m_particles.size()),
+            .m_record_count = static_cast<u32>(state.m_records.size()),
+            .m_gpu_row_size = static_cast<u32>(sizeof(matter::GpuParticle)),
+            .m_record_row_size = static_cast<u32>(sizeof(sim::MatterParticle)),
+            .m_world_edge = state.m_world_edge,
+            .m_cell_metres = state.m_cell_metres};
+        stream.write(reinterpret_cast<const char *>(&header), sizeof(header));
+        stream.write(
+            reinterpret_cast<const char *>(state.m_particles.data()),
+            static_cast<std::streamsize>(state.m_particles.size() * sizeof(matter::GpuParticle)));
+        stream.write(
+            reinterpret_cast<const char *>(state.m_records.data()),
+            static_cast<std::streamsize>(state.m_records.size() * sizeof(sim::MatterParticle)));
+        if (not stream)
+            return std::make_error_code(std::errc::io_error);
+        return {};
+    }
 
     int reportWorldgenFailure(
         const std::string_view operation, const std::error_code error, const config::Diagnostics &diagnostics) {
@@ -473,6 +519,9 @@ namespace demo {
         std::optional<PresentationCaptureWindow> m_presentation_capture{};
         TimePoint m_next_capture_opportunity{};
         std::optional<TimePoint> m_last_client_update{};
+        std::optional<TimePoint> m_rate_start{};
+        u64 m_rate_world{}, m_rate_tick{};
+        double m_observed_tick_hz{};
 
         game::SessionService m_session_service{};
         std::unique_ptr<colony::WorldJob> m_world_job{};
@@ -556,7 +605,7 @@ namespace demo {
         // binding table below), then both tool buttons and the tool cursor. The tool
         // slots derive from the colony count, so adding a binding row
         // never collides with them.
-        static constexpr std::size_t kColonyKeyActions = 15u;
+        static constexpr std::size_t kColonyKeyActions = 16u;
         static constexpr std::size_t kToolActions = 3u;
         static constexpr std::size_t kActionCount = kColonyKeyActions + kToolActions;
         static constexpr std::size_t kToolPressAction = kColonyKeyActions;
@@ -1011,6 +1060,8 @@ namespace demo {
         std::optional<EGridDiagnosticMode> m_preview_pending{};
         bool m_preview_job{};
         bool m_inspection_capture_requested{};
+        std::optional<u64> m_repro_ticks{};
+        bool m_repro_capture_pending{};
         EGridDiagnosticMode m_committed_preview_mode{EGridDiagnosticMode::textured};
         float m_committed_temperature_min_k{200.0f};
         float m_committed_temperature_max_k{400.0f};
@@ -1451,6 +1502,19 @@ namespace demo {
         /// Apply the authored lab framing, subject to the live camera bounds.
         [[nodiscard]] std::error_code frameRenderedOverview_() {
             const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
+
+            // The diagnostic repro profile focuses the two liquid basins so a
+            // capture shows the falling split streams and the resulting pool,
+            // not the whole lab overview where the basin interiors are dark.
+            const auto *const prepared = m_driver->preparedWorld();
+            if (prepared != nullptr and colony::isLightingLabProfile(prepared->descriptor().m_profile)) {
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setPlaneHeight(220.0f * cell_metres));
+                m_pan_controller->focusOn(float2{260.0f * cell_metres, 72.0f * cell_metres});
+                m_pan_controller->resetInputState();
+                m_driver->setPaused(false);
+                return {};
+            }
+
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_pan_controller->setPlaneHeight(colony::kLightingLabOverviewVerticalSpanCells * cell_metres));
 
@@ -2779,7 +2843,7 @@ namespace demo {
         void initializeInput_() {
             m_colony_mapping = std::make_unique<InputMapping>("colony_input_mapping");
 
-            // Chord-free keys: the colony set (Space, N, 1-3, R, G, H, V, F,
+            // Chord-free keys: the colony set (Space, N, 1-4, R, G, H, V, F,
             // Esc plus I, B, F1, F3) stays disjoint from the camera set
             // (WASD/QE, arrows, page keys, MMB/RMB/wheel, gamepad); every
             // key here was checked repo-wide and is bound nowhere else (F
@@ -2820,6 +2884,12 @@ namespace demo {
                     .m_description = "ColonySpeed3",
                     .m_label = "3",
                     .m_tip = "Run at 3x speed"},
+                {.m_kind = colony::EColonyIntent::set_speed,
+                    .m_arg = 4u,
+                    .m_key = InputKey::four,
+                    .m_description = "ColonySpeed4",
+                    .m_label = "4",
+                    .m_tip = "Run at 4x speed"},
                 {.m_kind = colony::EColonyIntent::regenerate,
                     .m_arg = 0u,
                     .m_key = InputKey::r,
@@ -3016,7 +3086,7 @@ namespace demo {
             }
         }
 
-        void applyIntent_(const colony::ColonyIntent intent) {
+        void applyIntent_(const colony::ColonyIntent intent, const std::optional<TimePoint> delivered = {}) {
             if (not m_driver or m_world_modal) {
                 return;
             }
@@ -3061,12 +3131,17 @@ namespace demo {
                     break;
 
                 case colony::EColonyIntent::set_speed:
-                    if (intent.m_arg < 1u or intent.m_arg > 3u) {
-                        postNotice_("Speed must be 1x, 2x, or 3x", std::errc::invalid_argument);
+                    if (intent.m_arg < 1u or intent.m_arg > 4u) {
+                        postNotice_("Speed must be 1x, 2x, 3x, or 4x", std::errc::invalid_argument);
                         break;
                     }
                     if (not m_input_error) {
-                        m_input_error = m_driver->setSpeed(intent.m_arg);
+                        const bool running = delivered and m_simulation_anchor and not m_driver->paused();
+                        const TimeSpan elapsed = running ? *delivered - *m_simulation_anchor : TimeSpan{};
+                        m_input_error = m_driver->setSpeed(intent.m_arg, elapsed);
+                        if (running and not m_input_error) {
+                            m_simulation_anchor = delivered;
+                        }
                     }
                     break;
 
@@ -7542,15 +7617,29 @@ namespace demo {
             const u32 preview_w = preview_rect ? m_build_preview.m_max.m_x - m_build_preview.m_min.m_x + 1u : 0u;
             const u32 preview_h = preview_rect ? m_build_preview.m_max.m_y - m_build_preview.m_min.m_y + 1u : 0u;
 
-            // Slice 6 simulation read-outs: tick rate is derived from the
-            // driver's own counters (1000 * ticks / simMs); simMs is
-            // SIMULATED time (tick * period), never CPU. The dig pending
-            // estimate is issued-minus-applied clamped at zero (an upper
-            // bound - the driver FIFO sheds under overflow).
+            // Use wall time between published samples. Dividing by simulated
+            // time would report the fixed integrator rate at every speed.
             const u64 tick_count = world.m_tick;
+            const u64 particle_ticks = m_driver->particleTicks();
             const double sim_ms = world.m_sim_ms;
-            const double tick_hz = tick_count > 0u and sim_ms > 0.0 ? 1000.0 * static_cast<double>(tick_count) / sim_ms
-                                                                    : 0.0;
+            if (not m_rate_start or world.m_generation != m_rate_world or particle_ticks < m_rate_tick) {
+                m_rate_world = world.m_generation;
+                m_rate_tick = particle_ticks;
+                m_rate_start = m_last_client_update;
+                m_observed_tick_hz = 0.0;
+            } else if (m_last_client_update and *m_last_client_update - *m_rate_start >= std::chrono::seconds{1}) {
+                const double seconds = time::seconds(*m_last_client_update - *m_rate_start);
+                m_observed_tick_hz = static_cast<double>(particle_ticks - m_rate_tick) / seconds;
+                m_rate_start = m_last_client_update;
+                m_rate_tick = particle_ticks;
+            }
+
+            // A rate the GPU pipeline cannot deliver is a shortfall even while
+            // the driver still has room to admit: report the achieved rate
+            // against the selected one instead of a "Running" that hides it.
+            const u32 requested_hz = m_driver->tickHz() * m_driver->speed();
+            const bool rate_unmet = m_observed_tick_hz > 0.0 and m_observed_tick_hz + 1.0 < requested_hz;
+
             const auto &frame_statistics = m_performance_widget.frameStatistics();
             const u64 dig_applied = world.m_dug;
             const u64 dig_pending_est = m_dig_issued >= dig_applied ? m_dig_issued - dig_applied : 0u;
@@ -7629,9 +7718,13 @@ namespace demo {
                         .m_window_samples = m_performance_widget.sampleCount(),
                         .m_window_def = static_cast<u32>(ui::PerformanceWidget::kWindow),
                         .m_statistics_stale = false,
-                        .m_tick_hz = tick_hz,
+                        .m_tick_hz = m_observed_tick_hz,
+                        .m_deferred_ticks = m_driver->deferredTicks(),
+                        .m_held_slices = m_driver->heldSlices(),
+                        .m_requested_hz = requested_hz,
                         .m_tick_count = tick_count,
                         .m_sim_ms = sim_ms,
+                        .m_rate_limited = m_driver->rateLimited() or rate_unmet,
                         .m_paused = m_ui_presentation.m_paused,
                         .m_speed = m_ui_presentation.m_speed,
                         // Read render-owned counts from completed lane results.
@@ -7777,6 +7870,7 @@ namespace demo {
             // exposure on the independent post owner.
             game::applyPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_post);
             m_requested_seed = settings.m_worldgen_seed;
+            m_ui_state.m_experimental_contact = settings.m_experimental_contact;
             m_ui_state.m_tools = {
                 settings.m_tool_spawn_material, settings.m_tool_radius_m, settings.m_tool_acceleration_m_s2,
                 settings.m_tool_spawn_count};
@@ -7807,6 +7901,10 @@ namespace demo {
         /// readback capability, so it must run before initialize()/run(). The
         /// first graceful exit captures one presented frame to this path before
         /// the process actually exits; an unset path leaves the run unchanged.
+        void setReproTicks(const u64 ticks) noexcept {
+            m_repro_ticks = ticks;
+        }
+
         [[nodiscard]] std::error_code setCaptureFramePath(std::filesystem::path path) {
             PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             m_capture_frame_path = std::move(path);
@@ -9291,7 +9389,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code updateDriver_(const TimeSpan elapsed, const TimePoint now) {
             const auto before = m_driver->presentationBoundary();
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_driver->update(elapsed, true));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_driver->update(elapsed));
             if (m_display_exercise) {
                 ++m_exercise_driver_updates;
             }
@@ -9307,7 +9405,10 @@ namespace demo {
                 const TimeSpan slice = TimeSpan{std::chrono::seconds{1}} / m_driver->tickHz();
                 const auto target = getTargetFrameTime().value_or(TimeSpan{});
                 const auto next_frame = m_last_client_update.value_or(now) + target;
+                // Keep the release visible to control and capture requests,
+                // but reserve a render only at the end of the admitted batch.
                 if (m_world_frame_presented and
+                    (m_driver->heldSlices() == 0u or m_driver->paused()) and
                     not m_world_modal and
                     not m_workshop_open and
                     not displayController().admissionSuspended() and
@@ -9366,8 +9467,28 @@ namespace demo {
                                      m_world_command or
                                      m_workshop_open or
                                      m_session_service.retriesPending();
-                m_simulation_deadline = now + (pending ? TimeSpan{std::chrono::milliseconds{1}}
-                                                       : TimeSpan{std::chrono::seconds{1}} / 60);
+                const bool running = m_driver and
+                                     m_driver_ready and
+                                     not m_driver->paused() and
+                                     not m_driver->matterStalled() and
+                                     m_world_frame_presented and
+                                     not m_world_modal;
+                if (pending) {
+                    // The lane's readiness signal supersedes this retry for GPU work.
+                    m_simulation_deadline = now + std::chrono::milliseconds{1};
+                } else if (running and
+                           m_simulation_anchor and
+                           (m_driver->admitsElapsed() or m_driver->heldSlices() != 0u)) {
+                    // Only fresh admission moves the anchor. A release must
+                    // not charge the time spent waiting for the GPU twice.
+                    m_simulation_deadline = *m_simulation_anchor + m_driver->nextTickDelay();
+                } else {
+                    const auto interval = running ? TimeSpan{std::chrono::seconds{1}} /
+                                                        m_driver->tickHz() /
+                                                        m_driver->speed()
+                                                  : TimeSpan{std::chrono::seconds{1}} / 60;
+                    m_simulation_deadline = now + std::max(TimeSpan{1}, interval);
+                }
             };
 
             if (m_runtime_request) {
@@ -9430,8 +9551,20 @@ namespace demo {
             // An owned door must reach its coordinator below: ordinary update
             // deliberately does nothing while that transaction quiesces Driver.
             if (m_driver and (m_driver->matterServicePending() or m_driver->editPending())) {
+                const bool completing_tick = m_driver->physicsPending();
                 PPR_RETURN_ERROR_ON_FAIL(Demo, updateDriver_({}, now));
-                return {};
+
+                // A completed tick yields to the presentation decision above.
+                // With no reservation, keep processing this service turn so
+                // deliveries and repro stops still precede the next slice.
+                if (not completing_tick or m_driver->physicsPending() or m_presentation_capture or m_driver->paused()) {
+                    return {};
+                }
+
+                if (m_driver->heldSlices() == 0u and
+                    (not m_simulation_anchor or now < *m_simulation_anchor + m_driver->nextTickDelay())) {
+                    return {};
+                }
             }
 
             auto batch = m_session_service.beginService(now);
@@ -9549,6 +9682,23 @@ namespace demo {
             }
 
             if (m_driver and m_driver_ready) {
+                const auto *const repro_world = m_driver->preparedWorld();
+                if (m_repro_ticks and
+                    repro_world != nullptr and
+                    colony::isLightingLabProfile(repro_world->descriptor().m_profile) and
+                    not m_repro_capture_pending and
+                    m_driver->tickCount() >= *m_repro_ticks) {
+                    m_repro_capture_pending = true;
+                    m_driver->setPaused(true);
+                    m_inspection_capture_requested = true;
+                    getTimerManager().scheduleAfter(TimeDuration{8.0}, [&](const TimePoint) -> std::error_code {
+                        requestExit();
+                        return default_value_v;
+                    });
+                    m_simulation_anchor = now;
+                    return {};
+                }
+
                 if (m_world_modal and not m_driver->physicsPending() and not m_driver->editPending()) {
                     // Keep the expected initial joint publication stable until
                     // its actual resident presentation acknowledges the modal.
@@ -9609,7 +9759,7 @@ namespace demo {
                                       value.m_world == m_driver->worldGeneration() and
                                       m_world_frame_presented and
                                       not m_world_modal) {
-                                      applyIntent_(value.m_intent);
+                                      applyIntent_(value.m_intent, now);
                                   }
                               } else if constexpr (std::is_same_v<T, colony::WorkshopIntent>) {
                                   applyWorkshopIntent_(value, edit_rejected);
@@ -9740,6 +9890,9 @@ namespace demo {
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();
             auto shader_service = getServices().get<IShaderService>();
+            // A compile failure is a build error, never a retryable load state:
+            // log the diagnostic chain and terminate instead of loading forever.
+            shader::setFatalOnCompileError(true);
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, rhi_service.isValid() and shader_service.isValid()
                           ? std::error_code{}
@@ -9749,7 +9902,8 @@ namespace demo {
                 Demo, graphics_queue != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
             auto request = m_matter_runtime.beginInitialize(
                 renderLane(), rhi_service->getDevice(), *graphics_queue, *shader_service, getContentDir().path(),
-                *m_observation_clock, m_worldgen_report ? m_observation_clock : nullptr);
+                *m_observation_clock, m_worldgen_report ? m_observation_clock : nullptr,
+                m_ui_state.m_experimental_contact);
             PPR_RETURN_ERROR_ON_FAIL(Demo, request);
             m_runtime_request = *request;
             m_simulation_deadline = TimePoint{};
@@ -9833,6 +9987,20 @@ namespace demo {
                 PPR_LOG(Demo, warning, "auto-exit timeout setup", {{"timeout_s", m_auto_exit_seconds->count()}});
 
                 getTimerManager().scheduleAfter(m_auto_exit_seconds.value(), [&](const TimePoint) -> std::error_code {
+                    const auto *const prepared = m_driver ? m_driver->preparedWorld() : nullptr;
+                    if (prepared != nullptr and colony::isLightingLabProfile(prepared->descriptor().m_profile)) {
+                        // Take one demand snapshot so the live-matter companion
+                        // records the presented state rather than the last
+                        // CPU mirror, then exit after the readback settles.
+                        m_driver->setPaused(true);
+                        m_inspection_capture_requested = true;
+                        getTimerManager().scheduleAfter(TimeDuration{8.0}, [&](const TimePoint) -> std::error_code {
+                            requestExit();
+                            return default_value_v;
+                        });
+                        return default_value_v;
+                    }
+
                     requestExit();
                     return default_value_v;
                 });
@@ -10555,6 +10723,18 @@ namespace demo {
             }
             if (not capture_error) {
                 capture_error = writeSurfacePng(*result.m_surface_pixels, *m_capture_frame_path);
+
+                // Best-effort companion snapshot: a capture failure still
+                // reports the PNG, but a live-matter failure is diagnostics only.
+                if (const auto *const matter = m_driver->liveMatterState(); matter != nullptr) {
+                    auto matter_path = *m_capture_frame_path;
+                    matter_path.replace_extension(".pprbasin");
+                    if (const auto matter_error = writeLiveMatterSnapshot(matter_path, *matter); matter_error) {
+                        PPR_LOG(
+                            Demo, warning, "live matter snapshot failed",
+                            {{"path", matter_path.string()}, {"error", matter_error.message()}});
+                    }
+                }
             }
 
             if (capture_error) {
@@ -11186,6 +11366,8 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code refreshRadialForce_() {
+            m_driver->setParticleTuning(m_ui_state.m_particle_tuning);
+
             colony::RadialForce force{};
             const bool radial_tool = m_ui_state.m_tool == colony::EColonyTool::push or
                                      m_ui_state.m_tool == colony::EColonyTool::pull;
@@ -11842,6 +12024,9 @@ int runGame(const int argc, char *argv[]) try {
     }
     if (settings.m_exit_after.has_value()) {
         app.setAutoExitSeconds(pP::TimeDuration{*settings.m_exit_after});
+    }
+    if (settings.m_repro_ticks.has_value()) {
+        app.setReproTicks(*settings.m_repro_ticks);
     }
     if (settings.m_capture_frame.has_value()) {
         if (const auto error = app.setCaptureFramePath(*settings.m_capture_frame)) {

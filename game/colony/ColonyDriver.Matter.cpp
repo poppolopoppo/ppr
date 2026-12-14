@@ -933,6 +933,7 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(m_step_error));
 
         ++m_matter->m_identity.m_publication;
+        ++m_particle_ticks;
         if (m_matter->m_profile.m_particle_count != 0u) {
             ++m_particle_epoch;
             m_numerical_occupancy.reset();
