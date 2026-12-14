@@ -311,6 +311,12 @@ export namespace pP {
         [[nodiscard]] virtual std::optional<TimePoint> nextSimulationDeadline() const noexcept;
         [[nodiscard]] virtual std::error_code serviceSimulation(TimePoint now);
 
+        /// Optional client backpressure for redundant frames. Re-evaluated
+        /// after service and during pacing; cannot override a slower display.
+        [[nodiscard]] virtual TimeSpan minimumClientPeriod() const noexcept {
+            return {};
+        }
+
         // Test-seam construction: scripted platform + injected clock (the
         // production ctor delegates with IPlatform::create() and the steady
         // clock). The clock outlives the application (non-owning view).

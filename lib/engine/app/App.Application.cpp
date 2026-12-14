@@ -1816,8 +1816,10 @@ namespace pP {
             if (isExitRequested())
                 break;
 
-            const std::optional<TimeSpan> target = getTargetFrameTime();
-            const TimeSpan period = target.value_or(TimeSpan{});
+            const auto effective_period = [this]() noexcept {
+                return std::max(getTargetFrameTime().value_or(TimeSpan{}), minimumClientPeriod());
+            };
+            const TimeSpan period = effective_period();
             const TimePoint previous_tick = m_last_admitted_tick.value_or(m_application_clock.now());
 
             if (period <= TimeSpan{}) {
@@ -1829,22 +1831,23 @@ namespace pP {
             }
 
             bool simulation_due = false;
-            m_pacer.waitForTarget(period, previous_tick, [this, target, &simulation_due]() noexcept -> bool {
-                if (isExitRequested()) {
-                    return true;
-                }
+            m_pacer.waitForTarget(
+                period, previous_tick, [this, period, &effective_period, &simulation_due]() noexcept -> bool {
+                    if (isExitRequested()) {
+                        return true;
+                    }
 
-                if (getTargetFrameTime() != target)
-                    return true;
+                    if (effective_period() != period)
+                        return true;
 
-                const auto deadline = nextSimulationDeadline();
-                simulation_due = deadline and m_observation_clock.now() >= *deadline;
-                return simulation_due;
-            });
+                    const auto deadline = nextSimulationDeadline();
+                    simulation_due = deadline and m_observation_clock.now() >= *deadline;
+                    return simulation_due;
+                });
             if (isExitRequested()) {
                 break;
             }
-            if (getTargetFrameTime() != target) {
+            if (effective_period() != period) {
                 continue;
             }
 
