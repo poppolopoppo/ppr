@@ -1,0 +1,60 @@
+{
+  "id": "chalk",
+  "family": "sediment",
+  "palette": [
+    [
+      0.0,
+      [
+        0.62,
+        0.6,
+        0.55
+      ]
+    ],
+    [
+      0.5,
+      [
+        0.82,
+        0.8,
+        0.75
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.96,
+        0.95,
+        0.92
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 14,
+    "beds_x": 2,
+    "beds_y": 8,
+    "lam_x": 4,
+    "lam_y": 20,
+    "lam_width": 0.05,
+    "grain": 0.08,
+    "relief": 0.25,
+    "rough": 0.88,
+    "rough_var": 0.16,
+    "speckle": 0.03
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 2.5,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "bedded-sediment"
+  ],
+  "graph": "chalk.ptex",
+  "rendered_by": "fallback"
+}

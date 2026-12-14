@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_albedo.png",
+      "seam_h": 0.032879,
+      "seam_v": 0.017719,
+      "interior_h": 0.082353,
+      "interior_v": 0.086275,
+      "ratio_h": 0.3992,
+      "ratio_v": 0.2054,
+      "ratio_max": 0.3992,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_ao.png",
+      "seam_h": 0.008241,
+      "seam_v": 0.00792,
+      "interior_h": 0.023529,
+      "interior_v": 0.023529,
+      "ratio_h": 0.3503,
+      "ratio_v": 0.3366,
+      "ratio_max": 0.3503,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_emissive.png",
+      "seam_h": 0.003339,
+      "seam_v": 0.002773,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.2839,
+      "ratio_v": 0.2357,
+      "ratio_max": 0.2839,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_height.png",
+      "seam_h": 0.032904,
+      "seam_v": 0.018735,
+      "interior_h": 0.101961,
+      "interior_v": 0.101961,
+      "ratio_h": 0.3227,
+      "ratio_v": 0.1837,
+      "ratio_max": 0.3227,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_normal.png",
+      "seam_h": 0.022983,
+      "seam_v": 0.01972,
+      "interior_h": 0.058824,
+      "interior_v": 0.058824,
+      "ratio_h": 0.3907,
+      "ratio_v": 0.3352,
+      "ratio_max": 0.3907,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_roughness.png",
+      "seam_h": 0.016452,
+      "seam_v": 0.008931,
+      "interior_h": 0.031373,
+      "interior_v": 0.031373,
+      "ratio_h": 0.5244,
+      "ratio_v": 0.2847,
+      "ratio_max": 0.5244,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/uranium_ore/uranium_ore_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

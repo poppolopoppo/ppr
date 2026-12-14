@@ -1,0 +1,247 @@
+{
+  "stem": "chlorine",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_albedo.png",
+        "seam_h": 0.00194,
+        "seam_v": 0.00242,
+        "interior_h": 0.023529,
+        "interior_v": 0.023529,
+        "ratio_h": 0.0825,
+        "ratio_v": 0.1029,
+        "ratio_max": 0.1029,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_ao.png",
+        "seam_h": 0.00026,
+        "seam_v": 0.00046,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.0664,
+        "ratio_v": 0.1172,
+        "ratio_max": 0.1172,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_height.png",
+        "seam_h": 0.001547,
+        "seam_v": 0.002099,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.0789,
+        "ratio_v": 0.107,
+        "ratio_max": 0.107,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_normal.png",
+        "seam_h": 0.000572,
+        "seam_v": 0.000914,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.0729,
+        "ratio_v": 0.1165,
+        "ratio_max": 0.1165,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_roughness.png",
+        "seam_h": 0.00046,
+        "seam_v": 0.00049,
+        "interior_h": 0.007843,
+        "interior_v": 0.003922,
+        "ratio_h": 0.0586,
+        "ratio_v": 0.125,
+        "ratio_max": 0.125,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "chlorine",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/chlorine",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_albedo.png",
+        "mean_r": 0.656409,
+        "mean_g": 0.849465,
+        "mean_b": 0.530927,
+        "std": 0.165122,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.00194,
+          "seam_v": 0.00242,
+          "interior_h": 0.023529,
+          "interior_v": 0.023529,
+          "ratio_h": 0.0825,
+          "ratio_v": 0.1029,
+          "ratio_max": 0.1029
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.0039,
+        "mean_y": -0.003924,
+        "mean_z": 0.999389,
+        "std": 0.473637,
+        "seam": {
+          "seam_h": 0.000572,
+          "seam_v": 0.000914,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.0729,
+          "ratio_v": 0.1165,
+          "ratio_max": 0.1165
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_roughness.png",
+        "min": 0.745098,
+        "max": 0.870588,
+        "mean": 0.839379,
+        "std": 0.03109,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.00046,
+          "seam_v": 0.00049,
+          "interior_h": 0.007843,
+          "interior_v": 0.003922,
+          "ratio_h": 0.0586,
+          "ratio_v": 0.125,
+          "ratio_max": 0.125
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_height.png",
+        "min": 0.427451,
+        "max": 0.858824,
+        "mean": 0.755548,
+        "std": 0.106846,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001547,
+          "seam_v": 0.002099,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.0789,
+          "ratio_v": 0.107,
+          "ratio_max": 0.107
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_ao.png",
+        "min": 0.839216,
+        "max": 0.94902,
+        "mean": 0.927793,
+        "std": 0.021354,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.00026,
+          "seam_v": 0.00046,
+          "interior_h": 0.003922,
+          "interior_v": 0.003922,
+          "ratio_h": 0.0664,
+          "ratio_v": 0.1172,
+          "ratio_max": 0.1172
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/chlorine/chlorine_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/chlorine/gates/contact_sheet.png"
+}

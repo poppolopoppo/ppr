@@ -1,0 +1,247 @@
+{
+  "stem": "dirt",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_albedo.png",
+        "seam_h": 0.008104,
+        "seam_v": 0.01132,
+        "interior_h": 0.035294,
+        "interior_v": 0.039216,
+        "ratio_h": 0.2296,
+        "ratio_v": 0.2887,
+        "ratio_max": 0.2887,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_ao.png",
+        "seam_h": 0.018137,
+        "seam_v": 0.022687,
+        "interior_h": 0.078431,
+        "interior_v": 0.078431,
+        "ratio_h": 0.2313,
+        "ratio_v": 0.2893,
+        "ratio_max": 0.2893,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_height.png",
+        "seam_h": 0.007475,
+        "seam_v": 0.00792,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.3813,
+        "ratio_v": 0.4039,
+        "ratio_max": 0.4039,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_normal.png",
+        "seam_h": 0.017708,
+        "seam_v": 0.027931,
+        "interior_h": 0.109804,
+        "interior_v": 0.109804,
+        "ratio_h": 0.1613,
+        "ratio_v": 0.2544,
+        "ratio_max": 0.2544,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_roughness.png",
+        "seam_h": 0.012914,
+        "seam_v": 0.014905,
+        "interior_h": 0.043137,
+        "interior_v": 0.043137,
+        "ratio_h": 0.2994,
+        "ratio_v": 0.3455,
+        "ratio_max": 0.3455,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "dirt",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/dirt",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_albedo.png",
+        "mean_r": 0.305983,
+        "mean_g": 0.218689,
+        "mean_b": 0.139778,
+        "std": 0.071613,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.008104,
+          "seam_v": 0.01132,
+          "interior_h": 0.035294,
+          "interior_v": 0.039216,
+          "ratio_h": 0.2296,
+          "ratio_v": 0.2887,
+          "ratio_max": 0.2887
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004033,
+        "mean_y": -0.00438,
+        "mean_z": 0.978491,
+        "std": 0.478398,
+        "seam": {
+          "seam_h": 0.017708,
+          "seam_v": 0.027931,
+          "interior_h": 0.109804,
+          "interior_v": 0.109804,
+          "ratio_h": 0.1613,
+          "ratio_v": 0.2544,
+          "ratio_max": 0.2544
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_roughness.png",
+        "min": 0.533333,
+        "max": 0.843137,
+        "mean": 0.67241,
+        "std": 0.043906,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.012914,
+          "seam_v": 0.014905,
+          "interior_h": 0.043137,
+          "interior_v": 0.043137,
+          "ratio_h": 0.2994,
+          "ratio_v": 0.3455,
+          "ratio_max": 0.3455
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_height.png",
+        "min": 0.078431,
+        "max": 0.662745,
+        "mean": 0.357775,
+        "std": 0.123129,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.007475,
+          "seam_v": 0.00792,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.3812,
+          "ratio_v": 0.4039,
+          "ratio_max": 0.4039
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_ao.png",
+        "min": 0.470588,
+        "max": 0.996078,
+        "mean": 0.921975,
+        "std": 0.069129,
+        "clip_low": 0.0,
+        "clip_high": 0.047058,
+        "seam": {
+          "seam_h": 0.018137,
+          "seam_v": 0.022687,
+          "interior_h": 0.078431,
+          "interior_v": 0.078431,
+          "ratio_h": 0.2313,
+          "ratio_v": 0.2893,
+          "ratio_max": 0.2893
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dirt/dirt_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/dirt/gates/contact_sheet.png"
+}

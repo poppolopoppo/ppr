@@ -1,0 +1,128 @@
+{
+  "stem": "brine",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/brine",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_albedo.png",
+      "mean_r": 0.483536,
+      "mean_g": 0.655225,
+      "mean_b": 0.714757,
+      "std": 0.16273,
+      "black": 0.0,
+      "white": 0.014526,
+      "seam": {
+        "seam_h": 0.035565,
+        "seam_v": 0.024602,
+        "interior_h": 0.094118,
+        "interior_v": 0.109804,
+        "ratio_h": 0.3779,
+        "ratio_v": 0.2241,
+        "ratio_max": 0.3779
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": 0.514224,
+      "mean_y": -0.539468,
+      "mean_z": 0.514224,
+      "std": 0.554278,
+      "seam": {
+        "seam_h": 0.062311,
+        "seam_v": 0.019271,
+        "interior_h": 0.015686,
+        "interior_v": 0.015686,
+        "ratio_h": 3.9723,
+        "ratio_v": 1.2285,
+        "ratio_max": 3.9723
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_roughness.png",
+      "min": 0.12549,
+      "max": 0.309804,
+      "mean": 0.191972,
+      "std": 0.03153,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.005101,
+        "seam_v": 0.005438,
+        "interior_h": 0.011765,
+        "interior_v": 0.015686,
+        "ratio_h": 0.4336,
+        "ratio_v": 0.3467,
+        "ratio_max": 0.4336
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_height.png",
+      "min": 0.4,
+      "max": 0.980392,
+      "mean": 0.610663,
+      "std": 0.097971,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.014997,
+        "seam_v": 0.017004,
+        "interior_h": 0.043137,
+        "interior_v": 0.047059,
+        "ratio_h": 0.3477,
+        "ratio_v": 0.3613,
+        "ratio_max": 0.3613
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_ao.png",
+      "min": 0.8,
+      "max": 0.933333,
+      "mean": 0.894141,
+      "std": 0.017359,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.003799,
+        "seam_v": 0.002865,
+        "interior_h": 0.011765,
+        "interior_v": 0.011765,
+        "ratio_h": 0.3229,
+        "ratio_v": 0.2435,
+        "ratio_max": 0.3229
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/brine/brine_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

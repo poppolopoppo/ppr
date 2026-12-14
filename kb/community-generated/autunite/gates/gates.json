@@ -1,0 +1,247 @@
+{
+  "stem": "autunite",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_albedo.png",
+        "seam_h": 0.04592,
+        "seam_v": 0.032904,
+        "interior_h": 0.12549,
+        "interior_v": 0.129412,
+        "ratio_h": 0.3659,
+        "ratio_v": 0.2543,
+        "ratio_max": 0.3659,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_ao.png",
+        "seam_h": 0.002528,
+        "seam_v": 0.002926,
+        "interior_h": 0.007843,
+        "interior_v": 0.011765,
+        "ratio_h": 0.3223,
+        "ratio_v": 0.2487,
+        "ratio_max": 0.3223,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_height.png",
+        "seam_h": 0.013404,
+        "seam_v": 0.020159,
+        "interior_h": 0.043137,
+        "interior_v": 0.066667,
+        "ratio_h": 0.3107,
+        "ratio_v": 0.3024,
+        "ratio_max": 0.3107,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_normal.png",
+        "seam_h": 0.007904,
+        "seam_v": 0.009676,
+        "interior_h": 0.031373,
+        "interior_v": 0.043137,
+        "ratio_h": 0.252,
+        "ratio_v": 0.2243,
+        "ratio_max": 0.252,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_roughness.png",
+        "seam_h": 0.058885,
+        "seam_v": 0.045113,
+        "interior_h": 0.188235,
+        "interior_v": 0.219608,
+        "ratio_h": 0.3128,
+        "ratio_v": 0.2054,
+        "ratio_max": 0.3128,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "autunite",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/autunite",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_albedo.png",
+        "mean_r": 0.442973,
+        "mean_g": 0.476725,
+        "mean_b": 0.304541,
+        "std": 0.19521,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.04592,
+          "seam_v": 0.032904,
+          "interior_h": 0.12549,
+          "interior_v": 0.129412,
+          "ratio_h": 0.3659,
+          "ratio_v": 0.2543,
+          "ratio_max": 0.3659
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004176,
+        "mean_y": -0.003892,
+        "mean_z": 0.991785,
+        "std": 0.475536,
+        "seam": {
+          "seam_h": 0.007904,
+          "seam_v": 0.009676,
+          "interior_h": 0.031373,
+          "interior_v": 0.043137,
+          "ratio_h": 0.252,
+          "ratio_v": 0.2243,
+          "ratio_max": 0.252
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_roughness.png",
+        "min": 0.101961,
+        "max": 0.94902,
+        "mean": 0.472351,
+        "std": 0.198054,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.058885,
+          "seam_v": 0.045113,
+          "interior_h": 0.188235,
+          "interior_v": 0.219608,
+          "ratio_h": 0.3128,
+          "ratio_v": 0.2054,
+          "ratio_max": 0.3128
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_height.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.535209,
+        "std": 0.185492,
+        "clip_low": 0.003265,
+        "clip_high": 0.004471,
+        "seam": {
+          "seam_h": 0.013404,
+          "seam_v": 0.020159,
+          "interior_h": 0.043137,
+          "interior_v": 0.066078,
+          "ratio_h": 0.3107,
+          "ratio_v": 0.3051,
+          "ratio_max": 0.3107
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_ao.png",
+        "min": 0.729412,
+        "max": 0.960784,
+        "mean": 0.877209,
+        "std": 0.030167,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.002528,
+          "seam_v": 0.002926,
+          "interior_h": 0.007843,
+          "interior_v": 0.011765,
+          "ratio_h": 0.3223,
+          "ratio_v": 0.2487,
+          "ratio_max": 0.3223
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/autunite/autunite_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/autunite/gates/contact_sheet.png"
+}

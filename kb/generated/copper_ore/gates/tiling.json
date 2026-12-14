@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/copper_ore/copper_ore_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_albedo.png",
+      "seam_h": 0.000388,
+      "seam_v": 0.006398,
+      "interior_h": 0.019608,
+      "interior_v": 0.015686,
+      "ratio_h": 0.0198,
+      "ratio_v": 0.4079,
+      "ratio_max": 0.4079,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_ao.png",
+      "seam_h": 0.001134,
+      "seam_v": 0.003508,
+      "interior_h": 0.019608,
+      "interior_v": 0.015686,
+      "ratio_h": 0.0578,
+      "ratio_v": 0.2236,
+      "ratio_max": 0.2236,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_height.png",
+      "seam_h": 0.001563,
+      "seam_v": 0.009758,
+      "interior_h": 0.058824,
+      "interior_v": 0.047059,
+      "ratio_h": 0.0266,
+      "ratio_v": 0.2074,
+      "ratio_max": 0.2074,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.02117,
+      "interior_h": 0.160784,
+      "interior_v": 0.062745,
+      "ratio_h": 0.0,
+      "ratio_v": 0.3374,
+      "ratio_max": 0.3374,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_normal.png",
+      "seam_h": 0.006301,
+      "seam_v": 0.009641,
+      "interior_h": 0.031373,
+      "interior_v": 0.027451,
+      "ratio_h": 0.2008,
+      "ratio_v": 0.3512,
+      "ratio_max": 0.3512,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_roughness.png",
+      "seam_h": 0.000169,
+      "seam_v": 0.008379,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.0215,
+      "ratio_v": 1.0684,
+      "ratio_max": 1.0684,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/copper_ore/copper_ore_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

@@ -1,0 +1,31 @@
+{
+  "id": "water",
+  "source_id": "487",
+  "seed": 1062,
+  "seed_applied": false,
+  "source_title": "Stylized Water",
+  "source_author": "LumiNinja",
+  "source_license": "CC0",
+  "family": "water",
+  "recipe_cards": [
+    "water-ripples",
+    "tiling-safe-warp"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Stylized Water; 1197/667 were unsuitable or too heavy to export.",
+  "representation": "particle",
+  "graph_seed": 1062,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 0.95,
+  "absorption": 0.05
+}

@@ -1,0 +1,30 @@
+{
+  "id": "ash",
+  "source_id": "879",
+  "seed": 1004,
+  "seed_applied": true,
+  "source_title": "Scorched land",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "dirt-composite"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "particle",
+  "graph_seed": 1004,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

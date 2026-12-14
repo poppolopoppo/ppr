@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_albedo.png",
+      "seam_h": 0.051159,
+      "seam_v": 0.056653,
+      "interior_h": 0.196078,
+      "interior_v": 0.192157,
+      "ratio_h": 0.2609,
+      "ratio_v": 0.2948,
+      "ratio_max": 0.2948,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_ao.png",
+      "seam_h": 0.004121,
+      "seam_v": 0.002711,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.3503,
+      "ratio_v": 0.2305,
+      "ratio_max": 0.3503,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_height.png",
+      "seam_h": 0.018015,
+      "seam_v": 0.016636,
+      "interior_h": 0.054902,
+      "interior_v": 0.054902,
+      "ratio_h": 0.3281,
+      "ratio_v": 0.303,
+      "ratio_max": 0.3281,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_normal.png",
+      "seam_h": 0.009094,
+      "seam_v": 0.008405,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.3313,
+      "ratio_v": 0.3062,
+      "ratio_max": 0.3313,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_roughness.png",
+      "seam_h": 0.004841,
+      "seam_v": 0.00455,
+      "interior_h": 0.015686,
+      "interior_v": 0.015686,
+      "ratio_h": 0.3086,
+      "ratio_v": 0.29,
+      "ratio_max": 0.3086,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/azurite/azurite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

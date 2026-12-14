@@ -1,0 +1,247 @@
+{
+  "stem": "crude_oil",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_albedo.png",
+        "seam_h": 0.006847,
+        "seam_v": 0.0077,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.3492,
+        "ratio_v": 0.3927,
+        "ratio_max": 0.3927,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_ao.png",
+        "seam_h": 0.045787,
+        "seam_v": 0.041468,
+        "interior_h": 0.117647,
+        "interior_v": 0.109804,
+        "ratio_h": 0.3892,
+        "ratio_v": 0.3777,
+        "ratio_max": 0.3892,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_height.png",
+        "seam_h": 0.065686,
+        "seam_v": 0.070328,
+        "interior_h": 0.203922,
+        "interior_v": 0.2,
+        "ratio_h": 0.3221,
+        "ratio_v": 0.3516,
+        "ratio_max": 0.3516,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_normal.png",
+        "seam_h": 0.226598,
+        "seam_v": 0.222335,
+        "interior_h": 0.690196,
+        "interior_v": 0.666667,
+        "ratio_h": 0.3283,
+        "ratio_v": 0.3335,
+        "ratio_max": 0.3335,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_roughness.png",
+        "seam_h": 0.026317,
+        "seam_v": 0.028523,
+        "interior_h": 0.086275,
+        "interior_v": 0.082353,
+        "ratio_h": 0.305,
+        "ratio_v": 0.3464,
+        "ratio_max": 0.3464,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "crude_oil",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/crude_oil",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_albedo.png",
+        "mean_r": 0.076556,
+        "mean_g": 0.069494,
+        "mean_b": 0.066504,
+        "std": 0.017489,
+        "black": 0.00386,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.006847,
+          "seam_v": 0.0077,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.3492,
+          "ratio_v": 0.3927,
+          "ratio_max": 0.3927
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004153,
+        "mean_y": -0.004024,
+        "mean_z": 0.605297,
+        "std": 0.541806,
+        "seam": {
+          "seam_h": 0.226598,
+          "seam_v": 0.222335,
+          "interior_h": 0.690196,
+          "interior_v": 0.666667,
+          "ratio_h": 0.3283,
+          "ratio_v": 0.3335,
+          "ratio_max": 0.3335
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_roughness.png",
+        "min": 0.07451,
+        "max": 0.513726,
+        "mean": 0.33006,
+        "std": 0.08535,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.026317,
+          "seam_v": 0.028523,
+          "interior_h": 0.086275,
+          "interior_v": 0.082353,
+          "ratio_h": 0.305,
+          "ratio_v": 0.3464,
+          "ratio_max": 0.3464
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_height.png",
+        "min": 0.239216,
+        "max": 1.0,
+        "mean": 0.530946,
+        "std": 0.153287,
+        "clip_low": 0.0,
+        "clip_high": 0.000671,
+        "seam": {
+          "seam_h": 0.065686,
+          "seam_v": 0.070328,
+          "interior_h": 0.203922,
+          "interior_v": 0.2,
+          "ratio_h": 0.3221,
+          "ratio_v": 0.3516,
+          "ratio_max": 0.3516
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_ao.png",
+        "min": 0.666667,
+        "max": 1.0,
+        "mean": 0.95625,
+        "std": 0.049346,
+        "clip_low": 0.0,
+        "clip_high": 0.406357,
+        "seam": {
+          "seam_h": 0.045787,
+          "seam_v": 0.041468,
+          "interior_h": 0.117647,
+          "interior_v": 0.109804,
+          "ratio_h": 0.3892,
+          "ratio_v": 0.3777,
+          "ratio_max": 0.3892
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/crude_oil_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/crude_oil/gates/contact_sheet.png"
+}

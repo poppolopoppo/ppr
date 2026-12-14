@@ -1,0 +1,59 @@
+{
+  "id": "sulfur",
+  "family": "crust",
+  "palette": [
+    [
+      0.0,
+      [
+        0.28,
+        0.18,
+        0.02
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.72,
+        0.56,
+        0.08
+      ]
+    ],
+    [
+      0.8,
+      [
+        0.92,
+        0.82,
+        0.2
+      ]
+    ],
+    [
+      1.0,
+      [
+        1.0,
+        0.95,
+        0.48
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 24,
+    "rough": 0.86
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 4.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "roughness-from-mask"
+  ],
+  "graph": "sulfur.ptex",
+  "rendered_by": "fallback"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "copper_ore",
+  "source_id": "983",
+  "seed": 1020,
+  "seed_applied": false,
+  "source_title": "Pyrite vein",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Pyrite/copper vein.",
+  "representation": "terrain",
+  "graph_seed": 1020,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

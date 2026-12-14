@@ -1,0 +1,63 @@
+{
+  "id": "bedrock",
+  "family": "jointed",
+  "palette": [
+    [
+      0.0,
+      [
+        0.08,
+        0.07,
+        0.06
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.25,
+        0.23,
+        0.2
+      ]
+    ],
+    [
+      0.8,
+      [
+        0.45,
+        0.42,
+        0.37
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.62,
+        0.58,
+        0.52
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 16,
+    "columns": 4,
+    "rows": 3,
+    "joint_gain": 7,
+    "joint_depth": 0.3,
+    "rough": 0.8
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 5.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "rock-planar-break"
+  ],
+  "graph": "bedrock.ptex",
+  "rendered_by": "fallback"
+}

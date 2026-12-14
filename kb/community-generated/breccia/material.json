@@ -1,0 +1,33 @@
+{
+  "id": "breccia",
+  "source_id": "1096",
+  "seed": 1009,
+  "seed_applied": false,
+  "source_title": "Stylized scree rocks",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "scatter-pebbles",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Angular scree structure alone, natural cement matrix.",
+  "representation": "terrain",
+  "graph_seed": 1009,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

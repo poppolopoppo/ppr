@@ -1,0 +1,29 @@
+{
+  "id": "anhydrite",
+  "source_id": "783",
+  "seed": 1003,
+  "seed_applied": false,
+  "source_title": "ground HxH style",
+  "source_author": "aaws424",
+  "source_license": "CC-BY",
+  "family": "clay",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "783 ground HxH style alone, pale neutral grade; source roughness is flat, so roughness derives from height.",
+  "representation": "terrain",
+  "graph_seed": 1003,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

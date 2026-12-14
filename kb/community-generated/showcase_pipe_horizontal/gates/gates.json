@@ -1,0 +1,247 @@
+{
+  "stem": "showcase_pipe_horizontal",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_albedo.png",
+        "seam_h": 0.020021,
+        "seam_v": 0.153814,
+        "interior_h": 0.321569,
+        "interior_v": 0.341176,
+        "ratio_h": 0.0623,
+        "ratio_v": 0.4508,
+        "ratio_max": 0.4508,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_ao.png",
+        "seam_h": 0.013006,
+        "seam_v": 0.160754,
+        "interior_h": 0.14902,
+        "interior_v": 0.152941,
+        "ratio_h": 0.0873,
+        "ratio_v": 1.0511,
+        "ratio_max": 1.0511,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_height.png",
+        "seam_h": 0.021477,
+        "seam_v": 0.30913,
+        "interior_h": 0.32549,
+        "interior_v": 0.34902,
+        "ratio_h": 0.066,
+        "ratio_v": 0.8857,
+        "ratio_max": 0.8857,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.800797,
+        "interior_h": 0.0,
+        "interior_v": 0.25098,
+        "ratio_h": 0.0,
+        "ratio_v": 3.1907,
+        "ratio_max": 3.1907,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_normal.png",
+        "seam_h": 0.027844,
+        "seam_v": 0.287352,
+        "interior_h": 0.431373,
+        "interior_v": 0.572549,
+        "ratio_h": 0.0645,
+        "ratio_v": 0.5019,
+        "ratio_max": 0.5019,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_roughness.png",
+        "seam_h": 0.036152,
+        "seam_v": 0.086657,
+        "interior_h": 0.196078,
+        "interior_v": 0.25098,
+        "ratio_h": 0.1844,
+        "ratio_v": 0.3453,
+        "ratio_max": 0.3453,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "showcase_pipe_horizontal",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_albedo.png",
+        "mean_r": 0.448146,
+        "mean_g": 0.443602,
+        "mean_b": 0.440617,
+        "std": 0.207629,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.020021,
+          "seam_v": 0.153814,
+          "interior_h": 0.321569,
+          "interior_v": 0.341176,
+          "ratio_h": 0.0623,
+          "ratio_v": 0.4508,
+          "ratio_max": 0.4508
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003196,
+        "mean_y": -0.002272,
+        "mean_z": 0.674903,
+        "std": 0.532428,
+        "seam": {
+          "seam_h": 0.027844,
+          "seam_v": 0.287352,
+          "interior_h": 0.431373,
+          "interior_v": 0.572549,
+          "ratio_h": 0.0645,
+          "ratio_v": 0.5019,
+          "ratio_max": 0.5019
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_roughness.png",
+        "min": 0.152941,
+        "max": 0.788235,
+        "mean": 0.420548,
+        "std": 0.11403,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.036152,
+          "seam_v": 0.086657,
+          "interior_h": 0.196078,
+          "interior_v": 0.25098,
+          "ratio_h": 0.1844,
+          "ratio_v": 0.3453,
+          "ratio_max": 0.3453
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_height.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.623566,
+        "std": 0.304812,
+        "clip_low": 0.016556,
+        "clip_high": 0.078461,
+        "seam": {
+          "seam_h": 0.021477,
+          "seam_v": 0.30913,
+          "interior_h": 0.32549,
+          "interior_v": 0.34902,
+          "ratio_h": 0.066,
+          "ratio_v": 0.8857,
+          "ratio_max": 0.8857
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_ao.png",
+        "min": 0.415686,
+        "max": 1.0,
+        "mean": 0.8576,
+        "std": 0.144078,
+        "clip_low": 0.0,
+        "clip_high": 0.333328,
+        "seam": {
+          "seam_h": 0.013006,
+          "seam_v": 0.160754,
+          "interior_h": 0.14902,
+          "interior_v": 0.152941,
+          "ratio_h": 0.0873,
+          "ratio_v": 1.0511,
+          "ratio_max": 1.0511
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_metallic.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.639441,
+        "std": 0.478389,
+        "clip_low": 0.356323,
+        "clip_high": 0.635376,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.800797,
+          "interior_h": 0.0,
+          "interior_v": 0.25098,
+          "ratio_h": 0.0,
+          "ratio_v": 3.1907,
+          "ratio_max": 3.1907
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/showcase_pipe_horizontal/gates/contact_sheet.png"
+}

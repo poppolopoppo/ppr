@@ -1,0 +1,247 @@
+{
+  "stem": "polluted_ice",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_albedo.png",
+        "seam_h": 0.010279,
+        "seam_v": 0.001675,
+        "interior_h": 0.023529,
+        "interior_v": 0.011765,
+        "ratio_h": 0.4368,
+        "ratio_v": 0.1424,
+        "ratio_max": 0.4368,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_ao.png",
+        "seam_h": 0.003094,
+        "seam_v": 0.002022,
+        "interior_h": 0.011765,
+        "interior_v": 0.003922,
+        "ratio_h": 0.263,
+        "ratio_v": 0.5156,
+        "ratio_max": 0.5156,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_height.png",
+        "seam_h": 0.029596,
+        "seam_v": 0.008303,
+        "interior_h": 0.066667,
+        "interior_v": 0.027451,
+        "ratio_h": 0.4439,
+        "ratio_v": 0.3025,
+        "ratio_max": 0.4439,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_normal.png",
+        "seam_h": 0.008834,
+        "seam_v": 0.003176,
+        "interior_h": 0.023529,
+        "interior_v": 0.011765,
+        "ratio_h": 0.3754,
+        "ratio_v": 0.27,
+        "ratio_max": 0.3754,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_roughness.png",
+        "seam_h": 0.002512,
+        "seam_v": 0.000934,
+        "interior_h": 0.007843,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3203,
+        "ratio_v": 0.2383,
+        "ratio_max": 0.3203,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "polluted_ice",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_albedo.png",
+        "mean_r": 0.958555,
+        "mean_g": 0.967587,
+        "mean_b": 0.982937,
+        "std": 0.070819,
+        "black": 0.0,
+        "white": 0.456116,
+        "seam": {
+          "seam_h": 0.010279,
+          "seam_v": 0.001675,
+          "interior_h": 0.023529,
+          "interior_v": 0.011765,
+          "ratio_h": 0.4368,
+          "ratio_v": 0.1424,
+          "ratio_max": 0.4368
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003913,
+        "mean_y": -0.003952,
+        "mean_z": 0.993442,
+        "std": 0.474947,
+        "seam": {
+          "seam_h": 0.008834,
+          "seam_v": 0.003176,
+          "interior_h": 0.023529,
+          "interior_v": 0.011765,
+          "ratio_h": 0.3754,
+          "ratio_v": 0.27,
+          "ratio_max": 0.3754
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_roughness.png",
+        "min": 0.078431,
+        "max": 0.27451,
+        "mean": 0.176316,
+        "std": 0.034343,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.002512,
+          "seam_v": 0.000934,
+          "interior_h": 0.007843,
+          "interior_v": 0.003922,
+          "ratio_h": 0.3203,
+          "ratio_v": 0.2383,
+          "ratio_max": 0.3203
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_height.png",
+        "min": 0.003922,
+        "max": 0.909804,
+        "mean": 0.667869,
+        "std": 0.187908,
+        "clip_low": 0.000351,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.029596,
+          "seam_v": 0.008303,
+          "interior_h": 0.066667,
+          "interior_v": 0.027451,
+          "ratio_h": 0.4439,
+          "ratio_v": 0.3025,
+          "ratio_max": 0.4439
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_ao.png",
+        "min": 0.760784,
+        "max": 0.956863,
+        "mean": 0.904449,
+        "std": 0.032546,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.003094,
+          "seam_v": 0.002022,
+          "interior_h": 0.011765,
+          "interior_v": 0.003922,
+          "ratio_h": 0.263,
+          "ratio_v": 0.5156,
+          "ratio_max": 0.5156
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/polluted_ice_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/polluted_ice/gates/contact_sheet.png"
+}

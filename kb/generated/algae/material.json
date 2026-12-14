@@ -1,0 +1,59 @@
+{
+  "id": "algae",
+  "family": "filaments",
+  "palette": [
+    [
+      0.0,
+      [
+        0.02,
+        0.08,
+        0.04
+      ]
+    ],
+    [
+      0.4,
+      [
+        0.1,
+        0.28,
+        0.12
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.28,
+        0.52,
+        0.18
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.52,
+        0.72,
+        0.3
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 29,
+    "strands": 26
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 3.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "height-first-stack"
+  ],
+  "graph": "algae.ptex",
+  "rendered_by": "fallback"
+}

@@ -1,0 +1,61 @@
+{
+  "id": "slime",
+  "family": "lobes",
+  "palette": [
+    [
+      0.0,
+      [
+        0.04,
+        0.12,
+        0.06
+      ]
+    ],
+    [
+      0.4,
+      [
+        0.16,
+        0.42,
+        0.18
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.36,
+        0.66,
+        0.28
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.64,
+        0.86,
+        0.42
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 30,
+    "cells": 6,
+    "bubbles": 18,
+    "rough": 0.22
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 0.85,
+  "absorption": 0.2,
+  "normal_strength": 3.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "roughness-from-mask"
+  ],
+  "graph": "slime.ptex",
+  "rendered_by": "fallback"
+}

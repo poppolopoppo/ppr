@@ -1,0 +1,28 @@
+{
+  "id": "pebbles",
+  "source_id": "1730",
+  "seed": 1070,
+  "seed_applied": false,
+  "source_title": "Bloody pebbles",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "muck",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1730 Bloody pebbles alone, ochre-desat grade; closely packed water-rounded river gravel with iron-stain flecks, no gore, no host blend.",
+  "representation": "particle",
+  "graph_seed": 1070,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

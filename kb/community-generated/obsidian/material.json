@@ -1,0 +1,32 @@
+{
+  "id": "obsidian",
+  "source_id": "1103",
+  "seed": 1041,
+  "seed_applied": false,
+  "source_title": "Magma rocks",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "conchoidal-glass-scars",
+    "painterly-kuwahara"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Magma-rock dark masses with a low-roughness glass finish.",
+  "representation": "terrain",
+  "graph_seed": 1041,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,31 @@
+{
+  "id": "clay",
+  "source_id": "703",
+  "seed": 1015,
+  "seed_applied": true,
+  "source_title": "Clay",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "clay",
+  "recipe_cards": [
+    "dirt-composite",
+    "bedded-sediment"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "terrain",
+  "graph_seed": 1015,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,33 @@
+{
+  "id": "brine",
+  "source_id": "484",
+  "seed": 1010,
+  "seed_applied": false,
+  "source_title": "Stylized Water",
+  "source_author": "LumiNinja",
+  "source_license": "CC0",
+  "family": "water",
+  "recipe_cards": [
+    "water-ripples"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "height",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Stylized water desaturated and lifted to pale brine.",
+  "representation": "particle",
+  "graph_seed": 1010,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

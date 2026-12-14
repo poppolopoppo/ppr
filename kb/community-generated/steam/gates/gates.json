@@ -1,0 +1,247 @@
+{
+  "stem": "steam",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_albedo.png",
+        "seam_h": 0.001215,
+        "seam_v": 0.001231,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3099,
+        "ratio_v": 0.3138,
+        "ratio_max": 0.3138,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_ao.png",
+        "seam_h": 0.000705,
+        "seam_v": 0.000444,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.1797,
+        "ratio_v": 0.1133,
+        "ratio_max": 0.1797,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_height.png",
+        "seam_h": 0.003217,
+        "seam_v": 0.003477,
+        "interior_h": 0.011765,
+        "interior_v": 0.011765,
+        "ratio_h": 0.2734,
+        "ratio_v": 0.2956,
+        "ratio_max": 0.2956,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_normal.png",
+        "seam_h": 0.001864,
+        "seam_v": 0.001414,
+        "interior_h": 0.007843,
+        "interior_v": 0.003922,
+        "ratio_h": 0.2376,
+        "ratio_v": 0.3607,
+        "ratio_max": 0.3607,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_roughness.png",
+        "seam_h": 0.000751,
+        "seam_v": 0.00098,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.1914,
+        "ratio_v": 0.25,
+        "ratio_max": 0.25,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "steam",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/steam",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_albedo.png",
+        "mean_r": 0.885499,
+        "mean_g": 0.904615,
+        "mean_b": 0.922844,
+        "std": 0.044133,
+        "black": 0.0,
+        "white": 0.020386,
+        "seam": {
+          "seam_h": 0.001215,
+          "seam_v": 0.001231,
+          "interior_h": 0.003922,
+          "interior_v": 0.003922,
+          "ratio_h": 0.3099,
+          "ratio_v": 0.3138,
+          "ratio_max": 0.3138
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003875,
+        "mean_y": -0.00394,
+        "mean_z": 1.0,
+        "std": 0.473381,
+        "seam": {
+          "seam_h": 0.001864,
+          "seam_v": 0.001414,
+          "interior_h": 0.007843,
+          "interior_v": 0.003922,
+          "ratio_h": 0.2376,
+          "ratio_v": 0.3607,
+          "ratio_max": 0.3607
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_roughness.png",
+        "min": 0.772549,
+        "max": 0.901961,
+        "mean": 0.839736,
+        "std": 0.030796,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.000751,
+          "seam_v": 0.00098,
+          "interior_h": 0.003922,
+          "interior_v": 0.003922,
+          "ratio_h": 0.1914,
+          "ratio_v": 0.25,
+          "ratio_max": 0.25
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_height.png",
+        "min": 0.25098,
+        "max": 0.780392,
+        "mean": 0.502081,
+        "std": 0.117608,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.003217,
+          "seam_v": 0.003477,
+          "interior_h": 0.011765,
+          "interior_v": 0.011765,
+          "ratio_h": 0.2734,
+          "ratio_v": 0.2956,
+          "ratio_max": 0.2956
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_ao.png",
+        "min": 0.831373,
+        "max": 0.933333,
+        "mean": 0.879783,
+        "std": 0.022509,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.000705,
+          "seam_v": 0.000444,
+          "interior_h": 0.003922,
+          "interior_v": 0.003922,
+          "ratio_h": 0.1797,
+          "ratio_v": 0.1133,
+          "ratio_max": 0.1797
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/steam/steam_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/steam/gates/contact_sheet.png"
+}

@@ -1,0 +1,247 @@
+{
+  "stem": "crystal",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "kb/generated/crystal/crystal_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_albedo.png",
+        "seam_h": 0.019792,
+        "seam_v": 0.000107,
+        "interior_h": 0.07451,
+        "interior_v": 0.070588,
+        "ratio_h": 0.2656,
+        "ratio_v": 0.0015,
+        "ratio_max": 0.2656,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_ao.png",
+        "seam_h": 0.003646,
+        "seam_v": 0.000245,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.1859,
+        "ratio_v": 0.0125,
+        "ratio_max": 0.1859,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_emissive.png",
+        "seam_h": 0.005499,
+        "seam_v": 0.0,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.7012,
+        "ratio_v": 0.0,
+        "ratio_max": 0.7012,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_height.png",
+        "seam_h": 0.020726,
+        "seam_v": 0.000153,
+        "interior_h": 0.086275,
+        "interior_v": 0.082353,
+        "ratio_h": 0.2402,
+        "ratio_v": 0.0019,
+        "ratio_max": 0.2402,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_normal.png",
+        "seam_h": 0.009263,
+        "seam_v": 0.0012,
+        "interior_h": 0.054902,
+        "interior_v": 0.058824,
+        "ratio_h": 0.1687,
+        "ratio_v": 0.0204,
+        "ratio_max": 0.1687,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_roughness.png",
+        "seam_h": 0.015947,
+        "seam_v": 0.0,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.8133,
+        "ratio_v": 0.0,
+        "ratio_max": 0.8133,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/crystal/crystal_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "crystal",
+    "maps_dir": "/home/bek/Projects/ppr/kb/generated/crystal",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_albedo.png",
+        "mean_r": 0.350021,
+        "mean_g": 0.245245,
+        "mean_b": 0.428711,
+        "std": 0.312553,
+        "black": 0.0,
+        "white": 0.006638,
+        "seam": {
+          "seam_h": 0.019792,
+          "seam_v": 0.000107,
+          "interior_h": 0.07451,
+          "interior_v": 0.070588,
+          "ratio_h": 0.2656,
+          "ratio_v": 0.0015,
+          "ratio_max": 0.2656
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.00034,
+        "mean_y": -0.000293,
+        "mean_z": 0.979892,
+        "std": 0.476362,
+        "seam": {
+          "seam_h": 0.009263,
+          "seam_v": 0.0012,
+          "interior_h": 0.054902,
+          "interior_v": 0.058824,
+          "ratio_h": 0.1687,
+          "ratio_v": 0.0204,
+          "ratio_max": 0.1687
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_roughness.png",
+        "min": 0.180392,
+        "max": 0.819608,
+        "mean": 0.647207,
+        "std": 0.279476,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.015947,
+          "seam_v": 0.0,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.8133,
+          "ratio_v": 0.0,
+          "ratio_max": 0.8133
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_height.png",
+        "min": 0.003922,
+        "max": 0.980392,
+        "mean": 0.238306,
+        "std": 0.30173,
+        "clip_low": 0.001114,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.020726,
+          "seam_v": 0.000153,
+          "interior_h": 0.086275,
+          "interior_v": 0.082353,
+          "ratio_h": 0.2402,
+          "ratio_v": 0.0019,
+          "ratio_max": 0.2402
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_ao.png",
+        "min": 0.678431,
+        "max": 0.937255,
+        "mean": 0.819049,
+        "std": 0.050938,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.003646,
+          "seam_v": 0.000245,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.1859,
+          "ratio_v": 0.0125,
+          "ratio_max": 0.1859
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/crystal/crystal_emissive.png",
+        "coverage": 0.302139,
+        "max": 0.333333,
+        "mean": 0.092138
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "kb/generated/crystal/gates/contact_sheet.png"
+}

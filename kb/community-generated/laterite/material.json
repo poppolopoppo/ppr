@@ -1,0 +1,33 @@
+{
+  "id": "laterite",
+  "source_id": "615",
+  "seed": 1036,
+  "seed_applied": false,
+  "source_title": "Stylized Dirt",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [
+    "dirt-composite",
+    "bedded-sediment"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Stylized Dirt structure alone, red laterite grade.",
+  "representation": "terrain",
+  "graph_seed": 1036,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

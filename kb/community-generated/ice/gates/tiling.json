@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_albedo.png",
+      "seam_h": 0.023284,
+      "seam_v": 0.007113,
+      "interior_h": 0.047059,
+      "interior_v": 0.019608,
+      "ratio_h": 0.4948,
+      "ratio_v": 0.3628,
+      "ratio_max": 0.4948,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_ao.png",
+      "seam_h": 0.017096,
+      "seam_v": 0.005944,
+      "interior_h": 0.05098,
+      "interior_v": 0.027451,
+      "ratio_h": 0.3353,
+      "ratio_v": 0.2165,
+      "ratio_max": 0.3353,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_height.png",
+      "seam_h": 0.020619,
+      "seam_v": 0.011918,
+      "interior_h": 0.043137,
+      "interior_v": 0.027451,
+      "ratio_h": 0.478,
+      "ratio_v": 0.4342,
+      "ratio_max": 0.478,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_normal.png",
+      "seam_h": 0.042841,
+      "seam_v": 0.033231,
+      "interior_h": 0.113725,
+      "interior_v": 0.105882,
+      "ratio_h": 0.3767,
+      "ratio_v": 0.3139,
+      "ratio_max": 0.3767,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_roughness.png",
+      "seam_h": 0.000169,
+      "seam_v": 0.000322,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 16.8505,
+      "ratio_v": 32.1691,
+      "ratio_max": 32.1691,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ice/ice_transmittance.png",
+      "seam_h": 0.000398,
+      "seam_v": 0.00072,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 39.8284,
+      "ratio_v": 71.9975,
+      "ratio_max": 71.9975,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

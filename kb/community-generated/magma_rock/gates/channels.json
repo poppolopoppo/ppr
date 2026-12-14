@@ -1,0 +1,128 @@
+{
+  "stem": "magma_rock",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/magma_rock",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_albedo.png",
+      "mean_r": 0.301784,
+      "mean_g": 0.224997,
+      "mean_b": 0.222317,
+      "std": 0.076226,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.02211,
+        "seam_v": 0.015559,
+        "interior_h": 0.07451,
+        "interior_v": 0.066667,
+        "ratio_h": 0.2967,
+        "ratio_v": 0.2334,
+        "ratio_max": 0.2967
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.004129,
+      "mean_y": -0.004099,
+      "mean_z": 0.993037,
+      "std": 0.475247,
+      "seam": {
+        "seam_h": 0.005852,
+        "seam_v": 0.00673,
+        "interior_h": 0.035294,
+        "interior_v": 0.023529,
+        "ratio_h": 0.1658,
+        "ratio_v": 0.286,
+        "ratio_max": 0.286
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_roughness.png",
+      "min": 0.341176,
+      "max": 0.94902,
+      "mean": 0.64475,
+      "std": 0.086369,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.040763,
+        "seam_v": 0.028845,
+        "interior_h": 0.109804,
+        "interior_v": 0.094118,
+        "ratio_h": 0.3712,
+        "ratio_v": 0.3065,
+        "ratio_max": 0.3712
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_height.png",
+      "min": 0.0,
+      "max": 0.996078,
+      "mean": 0.490517,
+      "std": 0.22536,
+      "clip_low": 0.000977,
+      "clip_high": 0.000275,
+      "seam": {
+        "seam_h": 0.010754,
+        "seam_v": 0.012515,
+        "interior_h": 0.062745,
+        "interior_v": 0.043137,
+        "ratio_h": 0.1714,
+        "ratio_v": 0.2901,
+        "ratio_max": 0.2901
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_ao.png",
+      "min": 0.741176,
+      "max": 0.972549,
+      "mean": 0.869163,
+      "std": 0.038613,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.001762,
+        "seam_v": 0.002558,
+        "interior_h": 0.011765,
+        "interior_v": 0.007843,
+        "ratio_h": 0.1497,
+        "ratio_v": 0.3262,
+        "ratio_max": 0.3262
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/magma_rock/magma_rock_emissive.png",
+      "coverage": 0.1772,
+      "max": 0.764706,
+      "mean": 0.026468
+    }
+  },
+  "violations": [],
+  "pass": true
+}

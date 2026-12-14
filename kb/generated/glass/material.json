@@ -1,0 +1,52 @@
+{
+  "id": "glass",
+  "family": "glass",
+  "palette": [
+    [
+      0.0,
+      [
+        0.28,
+        0.55,
+        0.62
+      ]
+    ],
+    [
+      0.5,
+      [
+        0.48,
+        0.74,
+        0.78
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.7,
+        0.9,
+        0.92
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 34,
+    "rough": 0.06,
+    "relief": 0.03
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 0.95,
+  "absorption": 0.05,
+  "normal_strength": 1.5,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "translucent-fake"
+  ],
+  "graph": "glass.ptex",
+  "rendered_by": "fallback"
+}

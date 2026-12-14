@@ -1,0 +1,247 @@
+{
+  "stem": "breccia",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_albedo.png",
+        "seam_h": 0.012857,
+        "seam_v": 0.029177,
+        "interior_h": 0.05098,
+        "interior_v": 0.054902,
+        "ratio_h": 0.2522,
+        "ratio_v": 0.5314,
+        "ratio_max": 0.5314,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_ao.png",
+        "seam_h": 0.0019,
+        "seam_v": 0.002742,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2422,
+        "ratio_v": 0.3496,
+        "ratio_max": 0.3496,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_height.png",
+        "seam_h": 0.009206,
+        "seam_v": 0.011106,
+        "interior_h": 0.043137,
+        "interior_v": 0.039216,
+        "ratio_h": 0.2134,
+        "ratio_v": 0.2832,
+        "ratio_max": 0.2832,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_normal.png",
+        "seam_h": 0.004054,
+        "seam_v": 0.003442,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.2068,
+        "ratio_v": 0.1755,
+        "ratio_max": 0.2068,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_roughness.png",
+        "seam_h": 0.037975,
+        "seam_v": 0.053799,
+        "interior_h": 0.14902,
+        "interior_v": 0.152941,
+        "ratio_h": 0.2548,
+        "ratio_v": 0.3518,
+        "ratio_max": 0.3518,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "breccia",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/breccia",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_albedo.png",
+        "mean_r": 0.377707,
+        "mean_g": 0.378934,
+        "mean_b": 0.372872,
+        "std": 0.046647,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.012857,
+          "seam_v": 0.029177,
+          "interior_h": 0.05098,
+          "interior_v": 0.054902,
+          "ratio_h": 0.2522,
+          "ratio_v": 0.5314,
+          "ratio_max": 0.5314
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003917,
+        "mean_y": -0.003934,
+        "mean_z": 0.995463,
+        "std": 0.47478,
+        "seam": {
+          "seam_h": 0.004054,
+          "seam_v": 0.003442,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.2068,
+          "ratio_v": 0.1755,
+          "ratio_max": 0.2068
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_roughness.png",
+        "min": 0.047059,
+        "max": 0.94902,
+        "mean": 0.643663,
+        "std": 0.086448,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.037975,
+          "seam_v": 0.053799,
+          "interior_h": 0.14902,
+          "interior_v": 0.152941,
+          "ratio_h": 0.2548,
+          "ratio_v": 0.3518,
+          "ratio_max": 0.3518
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_height.png",
+        "min": 0.0,
+        "max": 0.784314,
+        "mean": 0.322202,
+        "std": 0.174947,
+        "clip_low": 0.001236,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.009206,
+          "seam_v": 0.011106,
+          "interior_h": 0.043137,
+          "interior_v": 0.039216,
+          "ratio_h": 0.2134,
+          "ratio_v": 0.2832,
+          "ratio_max": 0.2832
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_ao.png",
+        "min": 0.768627,
+        "max": 0.92549,
+        "mean": 0.835608,
+        "std": 0.027341,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0019,
+          "seam_v": 0.002742,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.2422,
+          "ratio_v": 0.3496,
+          "ratio_max": 0.3496
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/breccia/breccia_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/breccia/gates/contact_sheet.png"
+}

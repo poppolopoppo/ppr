@@ -1,0 +1,7 @@
+materials: 67
+licenses (per material): {'CC-BY': 3, 'CC-BY-SA': 1, 'CC0': 63}
+pack generator: kb/community-map.json + Material Maker 1.8 patched Linux CLI
+decoded-DDS/source verification: 67/67
+used sources with seeded export graphs: 20; 18 materials record seed_applied
+qa preview: 67 materials
+provenance: PASS

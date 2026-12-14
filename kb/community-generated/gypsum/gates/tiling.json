@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_albedo.png",
+      "seam_h": 0.00866,
+      "seam_v": 0.005142,
+      "interior_h": 0.019608,
+      "interior_v": 0.023529,
+      "ratio_h": 0.4417,
+      "ratio_v": 0.2185,
+      "ratio_max": 0.4417,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_ao.png",
+      "seam_h": 0.002282,
+      "seam_v": 0.001302,
+      "interior_h": 0.007843,
+      "interior_v": 0.019608,
+      "ratio_h": 0.291,
+      "ratio_v": 0.0664,
+      "ratio_max": 0.291,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_height.png",
+      "seam_h": 0.014614,
+      "seam_v": 0.007506,
+      "interior_h": 0.054902,
+      "interior_v": 0.117647,
+      "ratio_h": 0.2662,
+      "ratio_v": 0.0638,
+      "ratio_max": 0.2662,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_normal.png",
+      "seam_h": 0.008573,
+      "seam_v": 0.003212,
+      "interior_h": 0.031373,
+      "interior_v": 0.062745,
+      "ratio_h": 0.2733,
+      "ratio_v": 0.0512,
+      "ratio_max": 0.2733,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_roughness.png",
+      "seam_h": 0.001976,
+      "seam_v": 0.000873,
+      "interior_h": 0.007843,
+      "interior_v": 0.015686,
+      "ratio_h": 0.252,
+      "ratio_v": 0.0557,
+      "ratio_max": 0.252,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gypsum/gypsum_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

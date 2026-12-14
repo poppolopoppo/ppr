@@ -1,0 +1,32 @@
+{
+  "id": "diamond",
+  "source_id": "1119",
+  "seed": 1023,
+  "seed_applied": false,
+  "source_title": "Crystalline Scree",
+  "source_author": "NotArme",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [
+    "exposed-crystal-pockets"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1119 crystalline scree alone, icy blue-white diamond grade; cool contrast vs chalk-white salt.",
+  "representation": "terrain",
+  "graph_seed": 1023,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_albedo.png",
+      "seam_h": 0.007327,
+      "seam_v": 0.009605,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.2669,
+      "ratio_v": 0.3499,
+      "ratio_max": 0.3499,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_ao.png",
+      "seam_h": 0.001287,
+      "seam_v": 0.0017,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.3281,
+      "ratio_v": 0.4336,
+      "ratio_max": 0.4336,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_height.png",
+      "seam_h": 0.007138,
+      "seam_v": 0.006556,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.3641,
+      "ratio_v": 0.3344,
+      "ratio_max": 0.3641,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_normal.png",
+      "seam_h": 0.002088,
+      "seam_v": 0.002436,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.2663,
+      "ratio_v": 0.3105,
+      "ratio_max": 0.3105,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_roughness.png",
+      "seam_h": 0.00242,
+      "seam_v": 0.002068,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.3086,
+      "ratio_v": 0.2637,
+      "ratio_max": 0.3086,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_oxygen/polluted_oxygen_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

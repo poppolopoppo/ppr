@@ -1,0 +1,31 @@
+{
+  "id": "coal",
+  "source_id": "698",
+  "seed": 1017,
+  "seed_applied": true,
+  "source_title": "Stylized Basalt Cliff",
+  "source_author": "hapty",
+  "source_license": "CC0",
+  "family": "refined_carbon",
+  "recipe_cards": [
+    "fissile-shale-plates",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Dark basalt cliff; tinted near-black for a coal seam.",
+  "representation": "terrain",
+  "graph_seed": 1017,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

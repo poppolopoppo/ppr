@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_albedo.png",
+      "seam_h": 0.015022,
+      "seam_v": 0.011147,
+      "interior_h": 0.054902,
+      "interior_v": 0.043137,
+      "ratio_h": 0.2736,
+      "ratio_v": 0.2584,
+      "ratio_max": 0.2736,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_ao.png",
+      "seam_h": 0.027298,
+      "seam_v": 0.024786,
+      "interior_h": 0.109804,
+      "interior_v": 0.086275,
+      "ratio_h": 0.2486,
+      "ratio_v": 0.2873,
+      "ratio_max": 0.2873,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_height.png",
+      "seam_h": 0.010754,
+      "seam_v": 0.012515,
+      "interior_h": 0.062745,
+      "interior_v": 0.043137,
+      "ratio_h": 0.1714,
+      "ratio_v": 0.2901,
+      "ratio_max": 0.2901,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_normal.png",
+      "seam_h": 0.031858,
+      "seam_v": 0.035223,
+      "interior_h": 0.12549,
+      "interior_v": 0.113726,
+      "ratio_h": 0.2539,
+      "ratio_v": 0.3097,
+      "ratio_max": 0.3097,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_roughness.png",
+      "seam_h": 0.001317,
+      "seam_v": 0.005836,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.168,
+      "ratio_v": 0.7441,
+      "ratio_max": 0.7441,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/obsidian/obsidian_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

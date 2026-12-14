@@ -1,0 +1,62 @@
+{
+  "id": "uranium_ore",
+  "family": "crystal",
+  "palette": [
+    [
+      0.0,
+      [
+        0.04,
+        0.04,
+        0.03
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.18,
+        0.18,
+        0.12
+      ]
+    ],
+    [
+      0.7,
+      [
+        0.44,
+        0.52,
+        0.12
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.78,
+        0.88,
+        0.22
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 35,
+    "pockets": 5,
+    "pocket_radius": 0.16,
+    "gem_rough": 0.5,
+    "host_rough": 0.8
+  },
+  "metallic": 1.0,
+  "emissive": [
+    0.45,
+    0.95,
+    0.15
+  ],
+  "emissive_strength": 0.4,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 5.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "exposed-crystal-pockets"
+  ],
+  "graph": "uranium_ore.ptex",
+  "rendered_by": "fallback"
+}

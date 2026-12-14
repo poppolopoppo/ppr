@@ -1,0 +1,31 @@
+{
+  "id": "phosphorite",
+  "source_id": "73",
+  "seed": 1044,
+  "seed_applied": true,
+  "source_title": "Interesting Rock",
+  "source_author": "Arnklit",
+  "source_license": "CC0",
+  "family": "rusted_ore",
+  "recipe_cards": [
+    "scatter-pebbles",
+    "metal-mask"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Interesting rock surface tinted to a pale phosphate crust.",
+  "representation": "terrain",
+  "graph_seed": 1044,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

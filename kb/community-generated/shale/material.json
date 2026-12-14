@@ -1,0 +1,31 @@
+{
+  "id": "shale",
+  "source_id": "1181",
+  "seed": 1055,
+  "seed_applied": false,
+  "source_title": "Stylized Strata Rock",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [
+    "fissile-shale-plates",
+    "bedded-sediment"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Strata rock shifted to blue-grey shale.",
+  "representation": "terrain",
+  "graph_seed": 1055,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

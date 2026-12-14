@@ -1,0 +1,66 @@
+{
+  "id": "sandstone",
+  "family": "sediment",
+  "palette": [
+    [
+      0.0,
+      [
+        0.2,
+        0.11,
+        0.05
+      ]
+    ],
+    [
+      0.35,
+      [
+        0.56,
+        0.34,
+        0.14
+      ]
+    ],
+    [
+      0.7,
+      [
+        0.76,
+        0.54,
+        0.26
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.9,
+        0.74,
+        0.48
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 11,
+    "beds_x": 2,
+    "beds_y": 18,
+    "lam_x": 8,
+    "lam_y": 48,
+    "lam_width": 0.12,
+    "grain": 0.14,
+    "rough": 0.82,
+    "speckle": 0.05
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 5.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "bedded-sediment"
+  ],
+  "graph": "sandstone.ptex",
+  "rendered_by": "fallback"
+}

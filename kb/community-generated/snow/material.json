@@ -1,0 +1,31 @@
+{
+  "id": "snow",
+  "source_id": "1522",
+  "seed": 1057,
+  "seed_applied": true,
+  "source_title": "Stylized Sand",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [
+    "sand-ripples"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Stylized sand, lifted to snow.",
+  "representation": "particle",
+  "graph_seed": 1057,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

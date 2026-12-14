@@ -1,0 +1,34 @@
+{
+  "id": "oxygen",
+  "source_id": "177",
+  "seed": 1042,
+  "seed_applied": true,
+  "source_title": "White Marble",
+  "source_author": "Maurehago",
+  "source_license": "CC0",
+  "family": "gas",
+  "recipe_cards": [
+    "tiling-safe-warp"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "height",
+    "metallic",
+    "normal",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "White marble, lifted to a white oxygen cloud.",
+  "representation": "particle",
+  "graph_seed": 1042,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

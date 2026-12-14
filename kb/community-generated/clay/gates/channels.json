@@ -1,0 +1,128 @@
+{
+  "stem": "clay",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/clay",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_albedo.png",
+      "mean_r": 0.347126,
+      "mean_g": 0.294015,
+      "mean_b": 0.246373,
+      "std": 0.045526,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.001353,
+        "seam_v": 0.001782,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3451,
+        "ratio_v": 0.4544,
+        "ratio_max": 0.4544
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003851,
+      "mean_y": -0.004082,
+      "mean_z": 0.970582,
+      "std": 0.479996,
+      "seam": {
+        "seam_h": 0.028079,
+        "seam_v": 0.031536,
+        "interior_h": 0.12549,
+        "interior_v": 0.121569,
+        "ratio_h": 0.2238,
+        "ratio_v": 0.2594,
+        "ratio_max": 0.2594
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_roughness.png",
+      "min": 0.384314,
+      "max": 0.780392,
+      "mean": 0.467039,
+      "std": 0.043173,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.024418,
+        "seam_v": 0.025613,
+        "interior_h": 0.078431,
+        "interior_v": 0.07451,
+        "ratio_h": 0.3113,
+        "ratio_v": 0.3437,
+        "ratio_max": 0.3437
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_height.png",
+      "min": 0.14902,
+      "max": 0.847059,
+      "mean": 0.450897,
+      "std": 0.143459,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.005224,
+        "seam_v": 0.00723,
+        "interior_h": 0.023529,
+        "interior_v": 0.019608,
+        "ratio_h": 0.222,
+        "ratio_v": 0.3687,
+        "ratio_max": 0.3687
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_ao.png",
+      "min": 0.545098,
+      "max": 1.0,
+      "mean": 0.950107,
+      "std": 0.046273,
+      "clip_low": 0.0,
+      "clip_high": 0.155365,
+      "seam": {
+        "seam_h": 0.01011,
+        "seam_v": 0.011826,
+        "interior_h": 0.054902,
+        "interior_v": 0.05098,
+        "ratio_h": 0.1842,
+        "ratio_v": 0.232,
+        "ratio_max": 0.232
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/clay/clay_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

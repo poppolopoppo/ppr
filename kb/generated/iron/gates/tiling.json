@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/iron/iron_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_albedo.png",
+      "seam_h": 0.019184,
+      "seam_v": 0.031985,
+      "interior_h": 0.078431,
+      "interior_v": 0.078431,
+      "ratio_h": 0.2446,
+      "ratio_v": 0.4078,
+      "ratio_max": 0.4078,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_ao.png",
+      "seam_h": 0.002665,
+      "seam_v": 0.002849,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.3398,
+      "ratio_v": 0.3633,
+      "ratio_max": 0.3633,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_height.png",
+      "seam_h": 0.023912,
+      "seam_v": 0.035846,
+      "interior_h": 0.101961,
+      "interior_v": 0.101961,
+      "ratio_h": 0.2345,
+      "ratio_v": 0.3516,
+      "ratio_max": 0.3516,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_normal.png",
+      "seam_h": 0.015528,
+      "seam_v": 0.031087,
+      "interior_h": 0.086275,
+      "interior_v": 0.086275,
+      "ratio_h": 0.18,
+      "ratio_v": 0.3603,
+      "ratio_max": 0.3603,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_roughness.png",
+      "seam_h": 0.0286,
+      "seam_v": 0.042417,
+      "interior_h": 0.113725,
+      "interior_v": 0.113725,
+      "ratio_h": 0.2515,
+      "ratio_v": 0.373,
+      "ratio_max": 0.373,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/iron/iron_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

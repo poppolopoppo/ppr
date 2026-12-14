@@ -1,0 +1,61 @@
+{
+  "id": "water",
+  "family": "liquid",
+  "palette": [
+    [
+      0.0,
+      [
+        0.02,
+        0.16,
+        0.38
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.08,
+        0.38,
+        0.7
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.28,
+        0.62,
+        0.9
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.7,
+        0.9,
+        1.0
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 31,
+    "wave_x": 4,
+    "wave_y": 8,
+    "rough": 0.1
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 0.95,
+  "absorption": 0.05,
+  "normal_strength": 2.0,
+  "representation": "particle",
+  "notes": "",
+  "recipe_cards": [
+    "water-ripples"
+  ],
+  "graph": "water.ptex",
+  "rendered_by": "fallback"
+}

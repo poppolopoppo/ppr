@@ -1,0 +1,32 @@
+{
+  "id": "clear_quartz",
+  "source_id": "409",
+  "seed": 1016,
+  "seed_applied": true,
+  "source_title": "Spikes - Mayterials2022",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [
+    "exposed-crystal-pockets",
+    "translucent-fake"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "terrain",
+  "graph_seed": 1016,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

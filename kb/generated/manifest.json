@@ -1,0 +1,174 @@
+[
+  {
+    "id": "rust",
+    "family": "crust",
+    "palette": [
+      [
+        0.0,
+        [
+          0.1,
+          0.04,
+          0.02
+        ]
+      ],
+      [
+        0.35,
+        [
+          0.4,
+          0.14,
+          0.05
+        ]
+      ],
+      [
+        0.7,
+        [
+          0.7,
+          0.32,
+          0.09
+        ]
+      ],
+      [
+        1.0,
+        [
+          0.9,
+          0.62,
+          0.3
+        ]
+      ]
+    ],
+    "params": {
+      "seed": 25,
+      "rough": 0.92,
+      "scales": 20,
+      "scale_radius": 0.075
+    },
+    "metallic": 0.0,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0,
+    "normal_strength": 5.0,
+    "representation": "terrain",
+    "notes": "Authored goethite/hematite crust with overlapping oxide scales."
+  },
+  {
+    "id": "breccia",
+    "family": "breccia",
+    "palette": [
+      [
+        0.0,
+        [
+          0.28,
+          0.25,
+          0.22
+        ]
+      ],
+      [
+        0.35,
+        [
+          0.5,
+          0.45,
+          0.38
+        ]
+      ],
+      [
+        0.7,
+        [
+          0.7,
+          0.62,
+          0.5
+        ]
+      ],
+      [
+        1.0,
+        [
+          0.86,
+          0.78,
+          0.64
+        ]
+      ]
+    ],
+    "params": {
+      "seed": 55,
+      "clasts": 24,
+      "clast_radius": 0.09,
+      "chips": 42,
+      "chip_radius": 0.04,
+      "rough": 0.78
+    },
+    "metallic": 0.0,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0,
+    "normal_strength": 4.5,
+    "representation": "terrain",
+    "notes": "Authored angular fault breccia in natural cement."
+  },
+  {
+    "id": "tuff",
+    "family": "vesicular",
+    "palette": [
+      [
+        0.0,
+        [
+          0.3,
+          0.28,
+          0.24
+        ]
+      ],
+      [
+        0.45,
+        [
+          0.55,
+          0.52,
+          0.46
+        ]
+      ],
+      [
+        0.75,
+        [
+          0.75,
+          0.7,
+          0.62
+        ]
+      ],
+      [
+        1.0,
+        [
+          0.9,
+          0.86,
+          0.78
+        ]
+      ]
+    ],
+    "params": {
+      "seed": 56,
+      "holes": 22,
+      "holes_y": 38,
+      "soft": 1.1,
+      "rough": 0.86,
+      "rough_var": 0.16
+    },
+    "metallic": 0.0,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0,
+    "normal_strength": 3.5,
+    "representation": "terrain",
+    "notes": "Authored welded ash-flow tuff with flattened pumice lenses."
+  }
+]

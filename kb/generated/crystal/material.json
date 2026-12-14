@@ -1,0 +1,62 @@
+{
+  "id": "crystal",
+  "family": "crystal",
+  "palette": [
+    [
+      0.0,
+      [
+        0.12,
+        0.08,
+        0.16
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.44,
+        0.22,
+        0.62
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.72,
+        0.48,
+        0.88
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.92,
+        0.82,
+        1.0
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 26,
+    "pockets": 4,
+    "pocket_radius": 0.22,
+    "gem_rough": 0.18,
+    "host_rough": 0.82
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.55,
+    0.2,
+    0.95
+  ],
+  "emissive_strength": 0.35,
+  "transmission": 0.7,
+  "absorption": 0.15,
+  "normal_strength": 6.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "exposed-crystal-pockets"
+  ],
+  "graph": "crystal.ptex",
+  "rendered_by": "fallback"
+}

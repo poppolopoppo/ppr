@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/sandstone/sandstone_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_albedo.png",
+      "seam_h": 0.004151,
+      "seam_v": 0.017882,
+      "interior_h": 0.031373,
+      "interior_v": 0.058824,
+      "ratio_h": 0.1323,
+      "ratio_v": 0.304,
+      "ratio_max": 0.304,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_ao.png",
+      "seam_h": 0.001287,
+      "seam_v": 0.003079,
+      "interior_h": 0.007843,
+      "interior_v": 0.027451,
+      "ratio_h": 0.1641,
+      "ratio_v": 0.1122,
+      "ratio_max": 0.1641,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_height.png",
+      "seam_h": 0.0036,
+      "seam_v": 0.032138,
+      "interior_h": 0.031373,
+      "interior_v": 0.105882,
+      "ratio_h": 0.1147,
+      "ratio_v": 0.3035,
+      "ratio_max": 0.3035,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_normal.png",
+      "seam_h": 0.009809,
+      "seam_v": 0.031413,
+      "interior_h": 0.031373,
+      "interior_v": 0.113725,
+      "ratio_h": 0.3127,
+      "ratio_v": 0.2762,
+      "ratio_max": 0.3127,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_roughness.png",
+      "seam_h": 0.000996,
+      "seam_v": 0.003294,
+      "interior_h": 0.039216,
+      "interior_v": 0.039216,
+      "ratio_h": 0.0254,
+      "ratio_v": 0.084,
+      "ratio_max": 0.084,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/sandstone/sandstone_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

@@ -1,0 +1,61 @@
+{
+  "id": "magma",
+  "family": "liquid",
+  "palette": [
+    [
+      0.0,
+      [
+        0.03,
+        0.02,
+        0.02
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.12,
+        0.06,
+        0.04
+      ]
+    ],
+    [
+      0.7,
+      [
+        0.55,
+        0.12,
+        0.02
+      ]
+    ],
+    [
+      1.0,
+      [
+        1.0,
+        0.55,
+        0.05
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 32,
+    "wave_x": 6,
+    "wave_y": 10,
+    "crust": true
+  },
+  "metallic": 0.0,
+  "emissive": [
+    1.0,
+    0.35,
+    0.02
+  ],
+  "emissive_strength": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 4.0,
+  "representation": "particle",
+  "notes": "",
+  "recipe_cards": [
+    "emissive-fissure"
+  ],
+  "graph": "magma.ptex",
+  "rendered_by": "fallback"
+}

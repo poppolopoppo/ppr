@@ -1,0 +1,247 @@
+{
+  "stem": "pumice",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_albedo.png",
+        "seam_h": 0.01779,
+        "seam_v": 0.028248,
+        "interior_h": 0.082353,
+        "interior_v": 0.082353,
+        "ratio_h": 0.216,
+        "ratio_v": 0.343,
+        "ratio_max": 0.343,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_ao.png",
+        "seam_h": 0.028722,
+        "seam_v": 0.040395,
+        "interior_h": 0.105882,
+        "interior_v": 0.109804,
+        "ratio_h": 0.2713,
+        "ratio_v": 0.3679,
+        "ratio_max": 0.3679,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_height.png",
+        "seam_h": 0.008517,
+        "seam_v": 0.010248,
+        "interior_h": 0.027451,
+        "interior_v": 0.027451,
+        "ratio_h": 0.3103,
+        "ratio_v": 0.3733,
+        "ratio_max": 0.3733,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_normal.png",
+        "seam_h": 0.02935,
+        "seam_v": 0.033624,
+        "interior_h": 0.12549,
+        "interior_v": 0.12549,
+        "ratio_h": 0.2339,
+        "ratio_v": 0.2679,
+        "ratio_max": 0.2679,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_roughness.png",
+        "seam_h": 0.026762,
+        "seam_v": 0.029473,
+        "interior_h": 0.082353,
+        "interior_v": 0.082353,
+        "ratio_h": 0.325,
+        "ratio_v": 0.3579,
+        "ratio_max": 0.3579,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "pumice",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/pumice",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_albedo.png",
+        "mean_r": 0.487485,
+        "mean_g": 0.482406,
+        "mean_b": 0.492164,
+        "std": 0.069174,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.01779,
+          "seam_v": 0.028248,
+          "interior_h": 0.082353,
+          "interior_v": 0.082353,
+          "ratio_h": 0.216,
+          "ratio_v": 0.343,
+          "ratio_max": 0.343
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004167,
+        "mean_y": -0.004131,
+        "mean_z": 0.969657,
+        "std": 0.480372,
+        "seam": {
+          "seam_h": 0.02935,
+          "seam_v": 0.033624,
+          "interior_h": 0.12549,
+          "interior_v": 0.12549,
+          "ratio_h": 0.2339,
+          "ratio_v": 0.2679,
+          "ratio_max": 0.2679
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_roughness.png",
+        "min": 0.086275,
+        "max": 0.85098,
+        "mean": 0.602345,
+        "std": 0.107865,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.026762,
+          "seam_v": 0.029473,
+          "interior_h": 0.082353,
+          "interior_v": 0.082353,
+          "ratio_h": 0.325,
+          "ratio_v": 0.3579,
+          "ratio_max": 0.3579
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_height.png",
+        "min": 0.196078,
+        "max": 0.827451,
+        "mean": 0.5506,
+        "std": 0.117845,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.008517,
+          "seam_v": 0.010248,
+          "interior_h": 0.027451,
+          "interior_v": 0.027451,
+          "ratio_h": 0.3103,
+          "ratio_v": 0.3733,
+          "ratio_max": 0.3733
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_ao.png",
+        "min": 0.545098,
+        "max": 0.996078,
+        "mean": 0.942354,
+        "std": 0.06962,
+        "clip_low": 0.0,
+        "clip_high": 0.128052,
+        "seam": {
+          "seam_h": 0.028722,
+          "seam_v": 0.040395,
+          "interior_h": 0.105882,
+          "interior_v": 0.109804,
+          "ratio_h": 0.2713,
+          "ratio_v": 0.3679,
+          "ratio_max": 0.3679
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/pumice/pumice_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/pumice/gates/contact_sheet.png"
+}

@@ -1,0 +1,247 @@
+{
+  "stem": "rust",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_albedo.png",
+        "seam_h": 0.025603,
+        "seam_v": 0.020792,
+        "interior_h": 0.090196,
+        "interior_v": 0.07451,
+        "ratio_h": 0.2839,
+        "ratio_v": 0.2791,
+        "ratio_max": 0.2839,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_ao.png",
+        "seam_h": 0.003431,
+        "seam_v": 0.00216,
+        "interior_h": 0.011765,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2917,
+        "ratio_v": 0.2754,
+        "ratio_max": 0.2917,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_height.png",
+        "seam_h": 0.028447,
+        "seam_v": 0.024173,
+        "interior_h": 0.101961,
+        "interior_v": 0.082353,
+        "ratio_h": 0.279,
+        "ratio_v": 0.2935,
+        "ratio_max": 0.2935,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_normal.png",
+        "seam_h": 0.021451,
+        "seam_v": 0.015155,
+        "interior_h": 0.078431,
+        "interior_v": 0.058824,
+        "ratio_h": 0.2735,
+        "ratio_v": 0.2576,
+        "ratio_max": 0.2735,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_roughness.png",
+        "seam_h": 0.023146,
+        "seam_v": 0.023652,
+        "interior_h": 0.054902,
+        "interior_v": 0.054902,
+        "ratio_h": 0.4216,
+        "ratio_v": 0.4308,
+        "ratio_max": 0.4308,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "rust",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/rust",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_albedo.png",
+        "mean_r": 0.407153,
+        "mean_g": 0.250606,
+        "mean_b": 0.113085,
+        "std": 0.131211,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.025603,
+          "seam_v": 0.020792,
+          "interior_h": 0.090196,
+          "interior_v": 0.07451,
+          "ratio_h": 0.2839,
+          "ratio_v": 0.2791,
+          "ratio_max": 0.2839
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003933,
+        "mean_y": -0.003922,
+        "mean_z": 0.991802,
+        "std": 0.475295,
+        "seam": {
+          "seam_h": 0.021451,
+          "seam_v": 0.015155,
+          "interior_h": 0.078431,
+          "interior_v": 0.058824,
+          "ratio_h": 0.2735,
+          "ratio_v": 0.2576,
+          "ratio_max": 0.2735
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_roughness.png",
+        "min": 0.678431,
+        "max": 0.862745,
+        "mean": 0.777332,
+        "std": 0.03046,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.023146,
+          "seam_v": 0.023652,
+          "interior_h": 0.054902,
+          "interior_v": 0.054902,
+          "ratio_h": 0.4216,
+          "ratio_v": 0.4308,
+          "ratio_max": 0.4308
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_height.png",
+        "min": 0.0,
+        "max": 0.239216,
+        "mean": 0.105751,
+        "std": 0.080022,
+        "clip_low": 0.231018,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.028447,
+          "seam_v": 0.024173,
+          "interior_h": 0.101961,
+          "interior_v": 0.082353,
+          "ratio_h": 0.279,
+          "ratio_v": 0.2935,
+          "ratio_max": 0.2935
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_ao.png",
+        "min": 0.72549,
+        "max": 0.823529,
+        "mean": 0.793896,
+        "std": 0.012315,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.003431,
+          "seam_v": 0.00216,
+          "interior_h": 0.011765,
+          "interior_v": 0.007843,
+          "ratio_h": 0.2917,
+          "ratio_v": 0.2754,
+          "ratio_max": 0.2917
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/rust/rust_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/rust/gates/contact_sheet.png"
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/chalk/chalk_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_albedo.png",
+      "seam_h": 0.004233,
+      "seam_v": 0.004524,
+      "interior_h": 0.031373,
+      "interior_v": 0.031373,
+      "ratio_h": 0.1349,
+      "ratio_v": 0.1442,
+      "ratio_max": 0.1442,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_ao.png",
+      "seam_h": 0.000766,
+      "seam_v": 0.001271,
+      "interior_h": 0.003922,
+      "interior_v": 0.007843,
+      "ratio_h": 0.1953,
+      "ratio_v": 0.1621,
+      "ratio_max": 0.1953,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_height.png",
+      "seam_h": 0.002022,
+      "seam_v": 0.003462,
+      "interior_h": 0.011765,
+      "interior_v": 0.023529,
+      "ratio_h": 0.1719,
+      "ratio_v": 0.1471,
+      "ratio_max": 0.1719,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_normal.png",
+      "seam_h": 0.002599,
+      "seam_v": 0.002803,
+      "interior_h": 0.007843,
+      "interior_v": 0.011765,
+      "ratio_h": 0.3314,
+      "ratio_v": 0.2383,
+      "ratio_max": 0.3314,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_roughness.png",
+      "seam_h": 0.002083,
+      "seam_v": 0.001608,
+      "interior_h": 0.039216,
+      "interior_v": 0.039216,
+      "ratio_h": 0.0531,
+      "ratio_v": 0.041,
+      "ratio_max": 0.0531,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/chalk/chalk_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

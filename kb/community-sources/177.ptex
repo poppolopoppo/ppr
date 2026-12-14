@@ -1,0 +1,368 @@
+{
+ "name": "264",
+ "type": "graph",
+ "parameters": {},
+ "node_position": {
+  "x": 0,
+  "y": 0
+ },
+ "label": "Graph",
+ "shortdesc": "",
+ "longdesc": "",
+ "nodes": [
+  {
+   "name": "Material",
+   "type": "material",
+   "parameters": {
+    "albedo_color": {
+     "type": "Color",
+     "r": 1,
+     "g": 1,
+     "b": 1,
+     "a": 1
+    },
+    "metallic": 0,
+    "roughness": 0.31,
+    "emission_energy": 0,
+    "normal": 1,
+    "ao": 1,
+    "depth_scale": 0.5,
+    "flags_transparent": false,
+    "sss": 0,
+    "size": 10
+   },
+   "node_position": {
+    "x": 1096,
+    "y": 30
+   },
+   "export_paths": {
+    "Godot": "D:/1Daten/_work/temp/material/marble1"
+   }
+  },
+  {
+   "name": "graph_2",
+   "type": "graph",
+   "parameters": {
+    "param0": 4,
+    "param1": 4,
+    "param2": 3,
+    "param3": 1,
+    "param4": 0.064088,
+    "param5": 0.315733
+   },
+   "node_position": {
+    "x": -95,
+    "y": -26.5
+   },
+   "label": "Warp1",
+   "shortdesc": "",
+   "longdesc": "",
+   "nodes": [
+    {
+     "name": "transform",
+     "type": "transform",
+     "parameters": {
+      "translate_x": 0.064088,
+      "translate_y": 0.315733,
+      "rotate": 0,
+      "scale_x": 1,
+      "scale_y": 1,
+      "repeat": true
+     },
+     "node_position": {
+      "x": -259.25,
+      "y": -658
+     }
+    },
+    {
+     "name": "perlin",
+     "type": "perlin",
+     "parameters": {
+      "scale_x": 4,
+      "scale_y": 4,
+      "iterations": 3,
+      "persistence": 1
+     },
+     "node_position": {
+      "x": -502.25,
+      "y": -653
+     }
+    },
+    {
+     "name": "gen_inputs",
+     "type": "ios",
+     "parameters": {},
+     "node_position": {
+      "x": -670.25,
+      "y": -647.5
+     },
+     "ports": []
+    },
+    {
+     "name": "gen_outputs",
+     "type": "ios",
+     "parameters": {},
+     "node_position": {
+      "x": 18.75,
+      "y": -657.5
+     },
+     "ports": [
+      {
+       "name": "port0",
+       "type": "rgba"
+      }
+     ]
+    },
+    {
+     "name": "gen_parameters",
+     "type": "remote",
+     "parameters": {
+      "param0": 4,
+      "param1": 4,
+      "param2": 3,
+      "param3": 1,
+      "param4": 0.064088,
+      "param5": 0.315733
+     },
+     "node_position": {
+      "x": -315.75,
+      "y": -893
+     },
+     "widgets": [
+      {
+       "label": "Scale X",
+       "linked_widgets": [
+        {
+         "node": "perlin",
+         "widget": "scale_x"
+        }
+       ],
+       "name": "param0",
+       "type": "linked_control"
+      },
+      {
+       "label": "Scale Y",
+       "linked_widgets": [
+        {
+         "node": "perlin",
+         "widget": "scale_y"
+        }
+       ],
+       "name": "param1",
+       "type": "linked_control"
+      },
+      {
+       "label": "Iterations",
+       "linked_widgets": [
+        {
+         "node": "perlin",
+         "widget": "iterations"
+        }
+       ],
+       "name": "param2",
+       "type": "linked_control"
+      },
+      {
+       "label": "Persistance",
+       "linked_widgets": [
+        {
+         "node": "perlin",
+         "widget": "persistence"
+        }
+       ],
+       "name": "param3",
+       "type": "linked_control"
+      },
+      {
+       "label": "Warp X",
+       "linked_widgets": [
+        {
+         "node": "transform",
+         "widget": "translate_x"
+        }
+       ],
+       "name": "param4",
+       "type": "linked_control"
+      },
+      {
+       "label": "Warp Y",
+       "linked_widgets": [
+        {
+         "node": "transform",
+         "widget": "translate_y"
+        }
+       ],
+       "name": "param5",
+       "type": "linked_control"
+      }
+     ]
+    }
+   ],
+   "connections": [
+    {
+     "from": "perlin",
+     "from_port": 0,
+     "to": "transform",
+     "to_port": 1
+    },
+    {
+     "from": "perlin",
+     "from_port": 0,
+     "to": "transform",
+     "to_port": 2
+    },
+    {
+     "from": "perlin",
+     "from_port": 0,
+     "to": "transform",
+     "to_port": 0
+    },
+    {
+     "from": "transform",
+     "from_port": 0,
+     "to": "gen_outputs",
+     "to_port": 0
+    }
+   ]
+  },
+  {
+   "name": "colorize",
+   "type": "colorize",
+   "parameters": {
+    "gradient": {
+     "type": "Gradient",
+     "points": [
+      {
+       "pos": 0,
+       "r": 0.296306,
+       "g": 0.283844,
+       "b": 0.511719,
+       "a": 1
+      },
+      {
+       "pos": 0.852872,
+       "r": 0.845947,
+       "g": 0.879873,
+       "b": 0.902344,
+       "a": 1
+      }
+     ],
+     "interpolation": 1
+    }
+   },
+   "node_position": {
+    "x": 356,
+    "y": 33.5
+   }
+  },
+  {
+   "name": "scale",
+   "type": "scale",
+   "parameters": {
+    "cx": 0,
+    "cy": 0,
+    "scale_x": 0.44,
+    "scale_y": 1.91
+   },
+   "node_position": {
+    "x": 493,
+    "y": 128.5
+   }
+  },
+  {
+   "name": "rotate",
+   "type": "rotate",
+   "parameters": {
+    "cx": -0.008845,
+    "cy": -0.01769,
+    "rotate": 17.17
+   },
+   "node_position": {
+    "x": 627,
+    "y": 13.5
+   }
+  },
+  {
+   "name": "gaussian_blur",
+   "type": "gaussian_blur",
+   "parameters": {
+    "param0": 9,
+    "param1": 4.8,
+    "param2": 0
+   },
+   "node_position": {
+    "x": 175,
+    "y": 139.5
+   }
+  },
+  {
+   "name": "make_tileable",
+   "type": "make_tileable",
+   "parameters": {
+    "w": 0.25
+   },
+   "node_position": {
+    "x": 915.713257,
+    "y": 32.987061
+   }
+  },
+  {
+   "name": "warp",
+   "type": "warp",
+   "parameters": {
+    "mode": 0,
+    "amount": 0.625,
+    "eps": 0.095
+   },
+   "node_position": {
+    "x": 799.65625,
+    "y": 123.605591
+   }
+  }
+ ],
+ "connections": [
+  {
+   "from": "colorize",
+   "from_port": 0,
+   "to": "scale",
+   "to_port": 0
+  },
+  {
+   "from": "scale",
+   "from_port": 0,
+   "to": "rotate",
+   "to_port": 0
+  },
+  {
+   "from": "graph_2",
+   "from_port": 0,
+   "to": "gaussian_blur",
+   "to_port": 0
+  },
+  {
+   "from": "gaussian_blur",
+   "from_port": 0,
+   "to": "colorize",
+   "to_port": 0
+  },
+  {
+   "from": "make_tileable",
+   "from_port": 0,
+   "to": "Material",
+   "to_port": 0
+  },
+  {
+   "from": "rotate",
+   "from_port": 0,
+   "to": "warp",
+   "to_port": 0
+  },
+  {
+   "from": "warp",
+   "from_port": 0,
+   "to": "make_tileable",
+   "to_port": 0
+  }
+ ],
+ "seed_int": 1042
+}

@@ -1,0 +1,30 @@
+{
+  "id": "crude_oil",
+  "source_id": "2007",
+  "seed": 1021,
+  "seed_applied": true,
+  "source_title": "Peat Mud",
+  "source_author": "TophatKnight",
+  "source_license": "CC0",
+  "family": "refined_carbon",
+  "recipe_cards": [
+    "dirt-composite"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Peat mud; dark organic liquid for crude oil.",
+  "representation": "particle",
+  "graph_seed": 1021,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

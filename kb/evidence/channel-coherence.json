@@ -1,0 +1,415 @@
+[
+ {
+  "stem": "anhydrite",
+  "albedo_height_edge": 0.8193,
+  "normal_height_direction": 0.6199,
+  "ao_height_model": -0.1047,
+  "roughness_height": 0.9986,
+  "violations": [],
+  "advisories": [
+   "AO does not match the height-derived AO model"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.999,
+   "ao_source_corr": 0.9847,
+   "roughness_source_corr": 0.9977,
+   "height_source_corr": 0.9973,
+   "normal_source_direction": 0.6213
+  },
+  "pass": true,
+  "seam_a": 0.022,
+  "seam_h": 0.005
+ },
+ {
+  "stem": "calcite",
+  "albedo_height_edge": 0.405,
+  "normal_height_direction": 0.9684,
+  "ao_height_model": 0.998,
+  "roughness_height": 0.2175,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9991,
+   "ao_source_corr": 0.9729,
+   "roughness_source_corr": 0.9971,
+   "height_source_corr": 0.9977,
+   "normal_source_direction": 0.9611
+  },
+  "pass": true,
+  "seam_a": 0.029,
+  "seam_h": 0.013
+ },
+ {
+  "stem": "gypsum",
+  "albedo_height_edge": 0.8125,
+  "normal_height_direction": 0.9698,
+  "ao_height_model": 0.9996,
+  "roughness_height": 0.999,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9988,
+   "ao_source_corr": 0.9961,
+   "roughness_source_corr": 0.9975,
+   "height_source_corr": 0.9999,
+   "normal_source_direction": 0.9618
+  },
+  "pass": true,
+  "seam_a": 0.009,
+  "seam_h": 0.015
+ },
+ {
+  "stem": "breccia",
+  "albedo_height_edge": 0.078,
+  "normal_height_direction": 0.987,
+  "ao_height_model": 0.9991,
+  "roughness_height": 0.2117,
+  "violations": [],
+  "advisories": [
+   "albedo structure and height are weakly aligned"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9982,
+   "ao_source_corr": 0.9866,
+   "roughness_source_corr": 0.9962,
+   "height_source_corr": 0.9986,
+   "normal_source_direction": 0.9818
+  },
+  "pass": true,
+  "seam_a": 0.029,
+  "seam_h": 0.011
+ },
+ {
+  "stem": "gneiss",
+  "albedo_height_edge": 0.2429,
+  "normal_height_direction": 0.985,
+  "ao_height_model": 0.9994,
+  "roughness_height": 0.2755,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9982,
+   "ao_source_corr": 0.9903,
+   "roughness_source_corr": 0.9983,
+   "height_source_corr": 0.9987,
+   "normal_source_direction": 0.9805
+  },
+  "pass": true,
+  "seam_a": 0.047,
+  "seam_h": 0.023
+ },
+ {
+  "stem": "tuff",
+  "albedo_height_edge": 0.0405,
+  "normal_height_direction": 0.9763,
+  "ao_height_model": 0.9983,
+  "roughness_height": 0.1626,
+  "violations": [],
+  "advisories": [
+   "albedo structure and height are weakly aligned"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9994,
+   "ao_source_corr": 0.9812,
+   "roughness_source_corr": 0.998,
+   "height_source_corr": 0.9978,
+   "normal_source_direction": 0.9611
+  },
+  "pass": true,
+  "seam_a": 0.008,
+  "seam_h": 0.03
+ },
+ {
+  "stem": "aluminum",
+  "albedo_height_edge": 0.5278,
+  "normal_height_direction": 0.9139,
+  "ao_height_model": 0.9982,
+  "roughness_height": 0.9778,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9993,
+   "ao_source_corr": 0.9908,
+   "roughness_source_corr": 0.9994,
+   "height_source_corr": 0.9995,
+   "normal_source_direction": 0.9081
+  },
+  "pass": true,
+  "seam_a": 0.032,
+  "seam_h": 0.009
+ },
+ {
+  "stem": "copper",
+  "albedo_height_edge": 0.3965,
+  "normal_height_direction": 0.9749,
+  "ao_height_model": 0.9992,
+  "roughness_height": 0.1809,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9985,
+   "ao_source_corr": 0.9825,
+   "roughness_source_corr": 0.9929,
+   "height_source_corr": 0.9986,
+   "normal_source_direction": 0.9612
+  },
+  "pass": true,
+  "seam_a": 0.058,
+  "seam_h": 0.044
+ },
+ {
+  "stem": "iron_ore",
+  "albedo_height_edge": 0.0893,
+  "normal_height_direction": 0.9682,
+  "ao_height_model": 0.9986,
+  "roughness_height": 0.1418,
+  "violations": [],
+  "advisories": [
+   "albedo structure and height are weakly aligned"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9971,
+   "ao_source_corr": 0.9905,
+   "roughness_source_corr": 0.9947,
+   "height_source_corr": 0.9986,
+   "normal_source_direction": 0.9626
+  },
+  "pass": true,
+  "seam_a": 0.038,
+  "seam_h": 0.007
+ },
+ {
+  "stem": "wolframite",
+  "albedo_height_edge": 0.5848,
+  "normal_height_direction": 0.9725,
+  "ao_height_model": 0.9988,
+  "roughness_height": 0.6196,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9996,
+   "ao_source_corr": 0.9916,
+   "roughness_source_corr": 0.9943,
+   "height_source_corr": 0.9997,
+   "normal_source_direction": 0.9663
+  },
+  "pass": true,
+  "seam_a": 0.029,
+  "seam_h": 0.014
+ },
+ {
+  "stem": "autunite",
+  "albedo_height_edge": 0.5406,
+  "normal_height_direction": 0.9847,
+  "ao_height_model": 0.9993,
+  "roughness_height": 0.2609,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9995,
+   "ao_source_corr": 0.9865,
+   "roughness_source_corr": 0.9991,
+   "height_source_corr": 0.9984,
+   "normal_source_direction": 0.9783
+  },
+  "pass": true,
+  "seam_a": 0.046,
+  "seam_h": 0.02
+ },
+ {
+  "stem": "rust",
+  "albedo_height_edge": 0.4344,
+  "normal_height_direction": 0.9818,
+  "ao_height_model": 0.9957,
+  "roughness_height": 0.2384,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9991,
+   "ao_source_corr": 0.9303,
+   "roughness_source_corr": 0.9467,
+   "height_source_corr": 0.9963,
+   "normal_source_direction": 0.9634
+  },
+  "pass": true,
+  "seam_a": 0.026,
+  "seam_h": 0.028
+ },
+ {
+  "stem": "diamond",
+  "albedo_height_edge": 0.5306,
+  "normal_height_direction": 0.974,
+  "ao_height_model": 0.9962,
+  "roughness_height": 0.5508,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9987,
+   "ao_source_corr": 0.9768,
+   "roughness_source_corr": 0.9993,
+   "height_source_corr": 0.9992,
+   "normal_source_direction": 0.9696
+  },
+  "pass": true,
+  "seam_a": 0.031,
+  "seam_h": 0.016
+ },
+ {
+  "stem": "crystal",
+  "albedo_height_edge": 0.245,
+  "normal_height_direction": 0.6388,
+  "ao_height_model": -0.4952,
+  "roughness_height": 0.6814,
+  "violations": [],
+  "advisories": [
+   "AO does not match the height-derived AO model"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9999,
+   "ao_source_corr": 0.9412,
+   "roughness_source_corr": 0.975,
+   "height_source_corr": 0.9956,
+   "normal_source_direction": 0.6389
+  },
+  "pass": true,
+  "seam_a": 0.011,
+  "seam_h": 0.025
+ },
+ {
+  "stem": "emerald",
+  "albedo_height_edge": 0.8337,
+  "normal_height_direction": 0.6553,
+  "ao_height_model": 0.1809,
+  "roughness_height": 0.3428,
+  "violations": [],
+  "advisories": [
+   "AO does not match the height-derived AO model"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9996,
+   "ao_source_corr": 0.9133,
+   "roughness_source_corr": 0.995,
+   "height_source_corr": 0.9982,
+   "normal_source_direction": 0.6549
+  },
+  "pass": true,
+  "seam_a": 0.013,
+  "seam_h": 0.02
+ },
+ {
+  "stem": "fluorite",
+  "albedo_height_edge": 0.6147,
+  "normal_height_direction": 0.9855,
+  "ao_height_model": 0.9979,
+  "roughness_height": 0.6093,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9992,
+   "ao_source_corr": 0.9701,
+   "roughness_source_corr": 0.9967,
+   "height_source_corr": 0.9982,
+   "normal_source_direction": 0.975
+  },
+  "pass": true,
+  "seam_a": 0.014,
+  "seam_h": 0.026
+ },
+ {
+  "stem": "ruby",
+  "albedo_height_edge": 0.4718,
+  "normal_height_direction": 0.9737,
+  "ao_height_model": 0.9985,
+  "roughness_height": 0.5231,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9998,
+   "ao_source_corr": 0.9836,
+   "roughness_source_corr": 0.9995,
+   "height_source_corr": 0.9985,
+   "normal_source_direction": 0.9638
+  },
+  "pass": true,
+  "seam_a": 0.038,
+  "seam_h": 0.018
+ },
+ {
+  "stem": "salt",
+  "albedo_height_edge": 0.5173,
+  "normal_height_direction": 0.974,
+  "ao_height_model": 0.9962,
+  "roughness_height": 0.5508,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9991,
+   "ao_source_corr": 0.9768,
+   "roughness_source_corr": 0.9993,
+   "height_source_corr": 0.9992,
+   "normal_source_direction": 0.9696
+  },
+  "pass": true,
+  "seam_a": 0.036,
+  "seam_h": 0.016
+ },
+ {
+  "stem": "pebbles",
+  "albedo_height_edge": 0.4814,
+  "normal_height_direction": 0.6471,
+  "ao_height_model": 0.0515,
+  "roughness_height": 0.5699,
+  "violations": [],
+  "advisories": [
+   "AO does not match the height-derived AO model"
+  ],
+  "installed": {
+   "albedo_source_corr": 0.9949,
+   "ao_source_corr": 0.9979,
+   "roughness_source_corr": 0.9995,
+   "height_source_corr": 0.9986,
+   "normal_source_direction": 0.6484
+  },
+  "pass": true,
+  "seam_a": 0.015,
+  "seam_h": 0.014
+ },
+ {
+  "stem": "magma",
+  "albedo_height_edge": 0.4662,
+  "normal_height_direction": 0.9646,
+  "ao_height_model": 0.999,
+  "roughness_height": 0.1538,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9998,
+   "ao_source_corr": 0.9834,
+   "roughness_source_corr": 0.9928,
+   "height_source_corr": 0.999,
+   "normal_source_direction": 0.9487
+  },
+  "pass": true,
+  "seam_a": 0.039,
+  "seam_h": 0.021
+ },
+ {
+  "stem": "polluted_ice",
+  "albedo_height_edge": 0.447,
+  "normal_height_direction": 0.939,
+  "ao_height_model": 0.9994,
+  "roughness_height": 0.07,
+  "violations": [],
+  "advisories": [],
+  "installed": {
+   "albedo_source_corr": 0.9996,
+   "ao_source_corr": 0.9968,
+   "roughness_source_corr": 0.9975,
+   "height_source_corr": 0.9999,
+   "normal_source_direction": 0.9372
+  },
+  "pass": true,
+  "seam_a": 0.01,
+  "seam_h": 0.03
+ }
+]

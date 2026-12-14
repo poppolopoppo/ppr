@@ -1,0 +1,247 @@
+{
+  "stem": "coal",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_albedo.png",
+        "seam_h": 0.01058,
+        "seam_v": 0.008512,
+        "interior_h": 0.05098,
+        "interior_v": 0.019608,
+        "ratio_h": 0.2075,
+        "ratio_v": 0.4341,
+        "ratio_max": 0.4341,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_ao.png",
+        "seam_h": 0.0447,
+        "seam_v": 0.032583,
+        "interior_h": 0.160784,
+        "interior_v": 0.070588,
+        "ratio_h": 0.278,
+        "ratio_v": 0.4616,
+        "ratio_max": 0.4616,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_height.png",
+        "seam_h": 0.015548,
+        "seam_v": 0.016605,
+        "interior_h": 0.078431,
+        "interior_v": 0.039216,
+        "ratio_h": 0.1982,
+        "ratio_v": 0.4234,
+        "ratio_max": 0.4234,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_normal.png",
+        "seam_h": 0.052962,
+        "seam_v": 0.046124,
+        "interior_h": 0.192157,
+        "interior_v": 0.105882,
+        "ratio_h": 0.2756,
+        "ratio_v": 0.4356,
+        "ratio_max": 0.4356,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_roughness.png",
+        "seam_h": 0.020113,
+        "seam_v": 0.014752,
+        "interior_h": 0.070588,
+        "interior_v": 0.031373,
+        "ratio_h": 0.2849,
+        "ratio_v": 0.4702,
+        "ratio_max": 0.4702,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "coal",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/coal",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_albedo.png",
+        "mean_r": 0.525517,
+        "mean_g": 0.581473,
+        "mean_b": 0.657622,
+        "std": 0.10499,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.01058,
+          "seam_v": 0.008512,
+          "interior_h": 0.05098,
+          "interior_v": 0.019608,
+          "ratio_h": 0.2075,
+          "ratio_v": 0.4341,
+          "ratio_max": 0.4341
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004251,
+        "mean_y": -0.016714,
+        "mean_z": 0.878321,
+        "std": 0.501745,
+        "seam": {
+          "seam_h": 0.052962,
+          "seam_v": 0.046124,
+          "interior_h": 0.192157,
+          "interior_v": 0.105882,
+          "ratio_h": 0.2756,
+          "ratio_v": 0.4356,
+          "ratio_max": 0.4356
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_roughness.png",
+        "min": 0.501961,
+        "max": 0.784314,
+        "mean": 0.573926,
+        "std": 0.065556,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.020113,
+          "seam_v": 0.014752,
+          "interior_h": 0.070588,
+          "interior_v": 0.031373,
+          "ratio_h": 0.2849,
+          "ratio_v": 0.4702,
+          "ratio_max": 0.4702
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_height.png",
+        "min": 0.0,
+        "max": 0.929412,
+        "mean": 0.411857,
+        "std": 0.210752,
+        "clip_low": 0.003708,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.015548,
+          "seam_v": 0.016605,
+          "interior_h": 0.078431,
+          "interior_v": 0.039216,
+          "ratio_h": 0.1982,
+          "ratio_v": 0.4234,
+          "ratio_max": 0.4234
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_ao.png",
+        "min": 0.188235,
+        "max": 1.0,
+        "mean": 0.842786,
+        "std": 0.149129,
+        "clip_low": 0.0,
+        "clip_high": 0.093414,
+        "seam": {
+          "seam_h": 0.0447,
+          "seam_v": 0.032583,
+          "interior_h": 0.160784,
+          "interior_v": 0.070588,
+          "ratio_h": 0.278,
+          "ratio_v": 0.4616,
+          "ratio_max": 0.4616
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/coal/coal_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/coal/gates/contact_sheet.png"
+}

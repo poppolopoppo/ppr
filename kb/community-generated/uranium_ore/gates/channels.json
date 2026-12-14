@@ -1,0 +1,128 @@
+{
+  "stem": "uranium_ore",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_albedo.png",
+      "mean_r": 0.169478,
+      "mean_g": 0.479331,
+      "mean_b": 0.275932,
+      "std": 0.1748,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.021773,
+        "seam_v": 0.013291,
+        "interior_h": 0.086275,
+        "interior_v": 0.062745,
+        "ratio_h": 0.2524,
+        "ratio_v": 0.2118,
+        "ratio_max": 0.2524
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": 0.002082,
+      "mean_y": -0.013897,
+      "mean_z": 0.958939,
+      "std": 0.483284,
+      "seam": {
+        "seam_h": 0.007715,
+        "seam_v": 0.005887,
+        "interior_h": 0.078431,
+        "interior_v": 0.039216,
+        "ratio_h": 0.0984,
+        "ratio_v": 0.1501,
+        "ratio_max": 0.1501
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_roughness.png",
+      "min": 0.121569,
+      "max": 0.176471,
+      "mean": 0.133518,
+      "std": 0.017853,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.003079,
+        "seam_v": 0.003523,
+        "interior_h": 0.023529,
+        "interior_v": 0.023529,
+        "ratio_h": 0.1309,
+        "ratio_v": 0.1497,
+        "ratio_max": 0.1497
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_height.png",
+      "min": 0.133333,
+      "max": 1.0,
+      "mean": 0.498243,
+      "std": 0.166973,
+      "clip_low": 0.0,
+      "clip_high": 0.002457,
+      "seam": {
+        "seam_h": 0.004672,
+        "seam_v": 0.005407,
+        "interior_h": 0.031373,
+        "interior_v": 0.031373,
+        "ratio_h": 0.1489,
+        "ratio_v": 0.1724,
+        "ratio_max": 0.1724
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_ao.png",
+      "min": 0.341176,
+      "max": 1.0,
+      "mean": 0.946642,
+      "std": 0.08785,
+      "clip_low": 0.0,
+      "clip_high": 0.533615,
+      "seam": {
+        "seam_h": 0.002282,
+        "seam_v": 0.004887,
+        "interior_h": 0.078431,
+        "interior_v": 0.05098,
+        "ratio_h": 0.0291,
+        "ratio_v": 0.0959,
+        "ratio_max": 0.0959
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_metallic.png",
+      "min": 1.0,
+      "max": 1.0,
+      "mean": 1.0,
+      "std": 0.0,
+      "clip_low": 0.0,
+      "clip_high": 1.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/uranium_ore/uranium_ore_emissive.png",
+      "coverage": 0.703552,
+      "max": 0.490196,
+      "mean": 0.082992
+    }
+  },
+  "violations": [],
+  "pass": true
+}

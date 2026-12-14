@@ -1,0 +1,34 @@
+{
+  "id": "azurite",
+  "source_id": "300",
+  "seed": 1006,
+  "seed_applied": true,
+  "source_title": "Polished Turquoise",
+  "source_author": "LitmusZest",
+  "source_license": "CC0",
+  "family": "rusted_ore",
+  "recipe_cards": [
+    "gradient-map-coloring"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "height",
+    "metallic",
+    "normal",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "terrain",
+  "graph_seed": 1006,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

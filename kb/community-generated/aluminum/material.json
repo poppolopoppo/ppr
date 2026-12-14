@@ -1,0 +1,33 @@
+{
+  "id": "aluminum",
+  "source_id": "474",
+  "seed": 1002,
+  "seed_applied": false,
+  "source_title": "Mars rocky ground",
+  "source_author": "pixelpoops",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Bauxite nodule structure alone; nonmetallic optics.",
+  "representation": "terrain",
+  "graph_seed": 1002,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

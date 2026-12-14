@@ -1,0 +1,28 @@
+{
+  "id": "conglomerate",
+  "source_id": "720",
+  "seed": 1018,
+  "seed_applied": false,
+  "source_title": "layered cliff side",
+  "source_author": "pixelpoops",
+  "source_license": "CC-BY",
+  "family": "sediment",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "720 layered cliff side alone, mildly neutral grade; irregular wavy beds and mixed rounded clasts.",
+  "representation": "terrain",
+  "graph_seed": 1018,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

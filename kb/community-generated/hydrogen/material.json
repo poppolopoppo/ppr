@@ -1,0 +1,34 @@
+{
+  "id": "hydrogen",
+  "source_id": "682",
+  "seed": 1032,
+  "seed_applied": true,
+  "source_title": "Dust Cloud",
+  "source_author": "muhuk",
+  "source_license": "CC0",
+  "family": "gas",
+  "recipe_cards": [
+    "tiling-safe-warp"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "height",
+    "metallic",
+    "normal",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "particle",
+  "graph_seed": 1032,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

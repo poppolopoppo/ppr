@@ -1,0 +1,33 @@
+{
+  "id": "tuff",
+  "source_id": "517",
+  "seed": 1060,
+  "seed_applied": false,
+  "source_title": "Arizona Sandstone",
+  "source_author": "pemguin005",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "vesicular-pumice",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Arizona sandstone structure alone, graded ash gray.",
+  "representation": "terrain",
+  "graph_seed": 1060,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

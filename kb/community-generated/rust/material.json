@@ -1,0 +1,33 @@
+{
+  "id": "rust",
+  "source_id": "1241",
+  "seed": 1051,
+  "seed_applied": false,
+  "source_title": "Realistic Rust",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "rusted_ore",
+  "recipe_cards": [
+    "height-first-stack",
+    "roughness-from-mask"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Realistic Rust structure and roughness; Rust_01 colour only.",
+  "representation": "terrain",
+  "graph_seed": 1051,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

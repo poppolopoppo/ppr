@@ -1,0 +1,28 @@
+{
+  "id": "dirt",
+  "source_id": "615",
+  "seed": 1024,
+  "seed_applied": false,
+  "source_title": "Stylized Dirt",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "muck",
+  "recipe_cards": [
+    "dirt-composite",
+    "multi-scale-fbm"
+  ],
+  "fallback_channels": [],
+  "rendered_by": "material-maker-1.8-patched",
+  "notes": "Stylized dirt.",
+  "representation": "terrain",
+  "graph_seed": 1024,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

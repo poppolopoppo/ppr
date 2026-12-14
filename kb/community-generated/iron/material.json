@@ -1,0 +1,30 @@
+{
+  "id": "iron",
+  "source_id": "680",
+  "seed": 1034,
+  "seed_applied": false,
+  "source_title": "Battered Armor",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "ao"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Battered armor.",
+  "representation": "terrain",
+  "graph_seed": 1034,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,33 @@
+{
+  "id": "algae",
+  "source_id": "1422",
+  "seed": 1001,
+  "seed_applied": false,
+  "source_title": "Stylized Moss",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "muck",
+  "recipe_cards": [
+    "roughness-from-mask",
+    "height-first-stack"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "CC0 moss, darkened/wet for algae; AO/roughness from the algae reference.",
+  "representation": "terrain",
+  "graph_seed": 1001,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,32 @@
+{
+  "id": "magma_rock",
+  "source_id": "1103",
+  "seed": 1067,
+  "seed_applied": false,
+  "source_title": "Magma rocks",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "emissive-fissure",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "ao",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1103 Magma rocks: dark volcanic crust with glowing heat cracks; spawns along magma.",
+  "representation": "terrain",
+  "graph_seed": 1067,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 2.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,29 @@
+{
+  "id": "emerald",
+  "source_id": "918",
+  "seed": 1069,
+  "seed_applied": false,
+  "source_title": "Stylized Rock",
+  "source_author": "mharitsnf",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "height",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "918 Stylized Rock alone, deep teal beryl grade; brecciated green mineral in dark matrix, no grid substrate, no host blend.",
+  "representation": "terrain",
+  "graph_seed": 1069,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

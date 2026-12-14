@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_albedo.png",
+      "seam_h": 0.022718,
+      "seam_v": 0.021834,
+      "interior_h": 0.062745,
+      "interior_v": 0.066667,
+      "ratio_h": 0.3621,
+      "ratio_v": 0.3275,
+      "ratio_max": 0.3621,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_ao.png",
+      "seam_h": 0.004856,
+      "seam_v": 0.010064,
+      "interior_h": 0.023529,
+      "interior_v": 0.035294,
+      "ratio_h": 0.2064,
+      "ratio_v": 0.2852,
+      "ratio_max": 0.2852,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_height.png",
+      "seam_h": 0.009375,
+      "seam_v": 0.023085,
+      "interior_h": 0.031373,
+      "interior_v": 0.058824,
+      "ratio_h": 0.2988,
+      "ratio_v": 0.3924,
+      "ratio_max": 0.3924,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_normal.png",
+      "seam_h": 0.039655,
+      "seam_v": 0.049014,
+      "interior_h": 0.156863,
+      "interior_v": 0.2,
+      "ratio_h": 0.2528,
+      "ratio_v": 0.2451,
+      "ratio_max": 0.2528,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_roughness.png",
+      "seam_h": 0.05458,
+      "seam_v": 0.054121,
+      "interior_h": 0.172549,
+      "interior_v": 0.219608,
+      "ratio_h": 0.3163,
+      "ratio_v": 0.2464,
+      "ratio_max": 0.3163,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/basalt/basalt_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

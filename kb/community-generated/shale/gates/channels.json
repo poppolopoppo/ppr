@@ -1,0 +1,128 @@
+{
+  "stem": "shale",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/shale",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_albedo.png",
+      "mean_r": 0.275157,
+      "mean_g": 0.330271,
+      "mean_b": 0.316996,
+      "std": 0.090371,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.026455,
+        "seam_v": 0.050843,
+        "interior_h": 0.090196,
+        "interior_v": 0.098039,
+        "ratio_h": 0.2933,
+        "ratio_v": 0.5186,
+        "ratio_max": 0.5186
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.002374,
+      "mean_y": -0.006541,
+      "mean_z": 0.864536,
+      "std": 0.501806,
+      "seam": {
+        "seam_h": 0.062056,
+        "seam_v": 0.088057,
+        "interior_h": 0.219608,
+        "interior_v": 0.235294,
+        "ratio_h": 0.2826,
+        "ratio_v": 0.3742,
+        "ratio_max": 0.3742
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_roughness.png",
+      "min": 0.290196,
+      "max": 0.94902,
+      "mean": 0.636735,
+      "std": 0.130645,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.047319,
+        "seam_v": 0.061091,
+        "interior_h": 0.137255,
+        "interior_v": 0.160784,
+        "ratio_h": 0.3448,
+        "ratio_v": 0.38,
+        "ratio_max": 0.38
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_height.png",
+      "min": 0.0,
+      "max": 1.0,
+      "mean": 0.56199,
+      "std": 0.194379,
+      "clip_low": 0.00235,
+      "clip_high": 0.002533,
+      "seam": {
+        "seam_h": 0.02019,
+        "seam_v": 0.05288,
+        "interior_h": 0.07451,
+        "interior_v": 0.054902,
+        "ratio_h": 0.271,
+        "ratio_v": 0.9632,
+        "ratio_max": 0.9632
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_ao.png",
+      "min": 0.682353,
+      "max": 1.0,
+      "mean": 0.98029,
+      "std": 0.03461,
+      "clip_low": 0.0,
+      "clip_high": 0.614304,
+      "seam": {
+        "seam_h": 0.010478,
+        "seam_v": 0.022687,
+        "interior_h": 0.047059,
+        "interior_v": 0.047059,
+        "ratio_h": 0.2227,
+        "ratio_v": 0.4821,
+        "ratio_max": 0.4821
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/shale/shale_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/ice/ice_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_albedo.png",
+      "seam_h": 0.000429,
+      "seam_v": 0.000771,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.1094,
+      "ratio_v": 0.1966,
+      "ratio_max": 0.1966,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_ao.png",
+      "seam_h": 0.000153,
+      "seam_v": 0.000153,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.0391,
+      "ratio_v": 0.0391,
+      "ratio_max": 0.0391,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_height.png",
+      "seam_h": 0.00023,
+      "seam_v": 0.000383,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.0586,
+      "ratio_v": 0.0977,
+      "ratio_max": 0.0977,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_normal.png",
+      "seam_h": 0.000725,
+      "seam_v": 0.001144,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.1849,
+      "ratio_v": 0.2917,
+      "ratio_max": 0.2917,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_roughness.png",
+      "seam_h": 0.000184,
+      "seam_v": 0.000352,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 18.3824,
+      "ratio_v": 35.2328,
+      "ratio_max": 35.2328,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/ice/ice_transmittance.png",
+      "seam_h": 0.000398,
+      "seam_v": 0.00072,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 39.8284,
+      "ratio_v": 71.9975,
+      "ratio_max": 71.9975,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

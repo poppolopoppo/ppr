@@ -1,0 +1,38 @@
+Worldgen definitions validated across 1 packs; selected World ppr_frontier:frontier numeric fingerprint 080ddadc5a27ca6d; prepared 224 textures
+Worldgen definitions validated across 1 packs; selected World ppr_frontier:hollows numeric fingerprint fd4880583a73a6fb; prepared 224 textures
+Worldgen definitions validated across 1 packs; selected World ppr_frontier:lighting_showcase numeric fingerprint 492558b9830b5704; prepared 234 textures
+
+-- worldgen-acceptance (final natural retake) --
+[worldgen-acceptance] begin_phase=9
+[worldgen-acceptance] PASS observed_peak_retained_atlases=2 observed_peak_texture_entries=376 native_input_latency_unmeasured=true gpu_timestamps_unavailable=true
+
+-- GPU preview captures (frontier, lighting_showcase) --
+start.ppm, seam.ppm, surface.ppm, texture.ppm written for both worlds.
+Process aborts at shutdown with: Assertion failed: m_liveDeviceCount == 0
+(rhi.cpp:148). Known shutdown-order issue; captures are complete and current.
+
+-- retake round 2 (autunite/crystal/diamond/emerald/pebbles/ruby/magma_rock) --
+Worldgen definitions validated: frontier 228, hollows 228, lighting_showcase 238,
+lighting_lab 232 prepared textures.
+magma_rock spawns with the magma_vault landmark: 670 cells (frontier),
+1340 cells (lighting_showcase); initial-matter fills byte-identical to the
+pre-round captures.
+[worldgen-acceptance] PASS observed_peak_retained_atlases=2 observed_peak_texture_entries=378 native_input_latency_unmeasured=true gpu_timestamps_unavailable=true
+QA preview regenerated: 67 materials, 670 channel images.
+
+-- retake round 3 (crystal/emerald/pebbles re-sourced) --
+Worldgen definitions validated: frontier 228, hollows 228, lighting_showcase 238,
+lighting_lab 232 prepared textures.
+[worldgen-acceptance] PASS observed_peak_retained_atlases=2 observed_peak_texture_entries=378 native_input_latency_unmeasured=true gpu_timestamps_unavailable=true
+GPU captures regenerated for frontier and lighting_showcase (512x512 start/surface/texture); the preview process aborts at shutdown after writing captures as documented.
+QA preview regenerated: 67 materials, 670 channel images.
+
+-- round 4 (owner-named sources: crystal/sand/anhydrite/regolith/chalk/dolomite/conglomerate) --
+Worldgen definitions validated: frontier 228, hollows 228, lighting_showcase 238,
+lighting_lab 232 prepared textures.
+[worldgen-acceptance] PASS observed_peak_retained_atlases=2 observed_peak_texture_entries=376 native_input_latency_unmeasured=true gpu_timestamps_unavailable=true
+Peak texture entries fall from 378 to 376 because sand and snow now share the
+1522 normal map and the bindless texture cache dedupes identical content.
+GPU captures regenerated for frontier and lighting_showcase; the preview process
+aborts at shutdown after writing captures as documented.
+QA preview regenerated: 67 materials, 670 channel images.

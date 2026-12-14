@@ -1,0 +1,247 @@
+{
+  "stem": "fluorite",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_albedo.png",
+        "seam_h": 0.01392,
+        "seam_v": 0.011591,
+        "interior_h": 0.066667,
+        "interior_v": 0.066667,
+        "ratio_h": 0.2088,
+        "ratio_v": 0.1739,
+        "ratio_max": 0.2088,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_ao.png",
+        "seam_h": 0.004013,
+        "seam_v": 0.004611,
+        "interior_h": 0.015686,
+        "interior_v": 0.015686,
+        "ratio_h": 0.2559,
+        "ratio_v": 0.2939,
+        "ratio_max": 0.2939,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_height.png",
+        "seam_h": 0.025766,
+        "seam_v": 0.025858,
+        "interior_h": 0.082353,
+        "interior_v": 0.082353,
+        "ratio_h": 0.3129,
+        "ratio_v": 0.314,
+        "ratio_max": 0.314,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_normal.png",
+        "seam_h": 0.013353,
+        "seam_v": 0.017785,
+        "interior_h": 0.062745,
+        "interior_v": 0.062745,
+        "ratio_h": 0.2128,
+        "ratio_v": 0.2834,
+        "ratio_max": 0.2834,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_roughness.png",
+        "seam_h": 0.02572,
+        "seam_v": 0.024862,
+        "interior_h": 0.086275,
+        "interior_v": 0.086275,
+        "ratio_h": 0.2981,
+        "ratio_v": 0.2882,
+        "ratio_max": 0.2981,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "fluorite",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/fluorite",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_albedo.png",
+        "mean_r": 0.233326,
+        "mean_g": 0.367854,
+        "mean_b": 0.467885,
+        "std": 0.118529,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.01392,
+          "seam_v": 0.011591,
+          "interior_h": 0.066667,
+          "interior_v": 0.066667,
+          "ratio_h": 0.2088,
+          "ratio_v": 0.1739,
+          "ratio_max": 0.2088
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004088,
+        "mean_y": -0.004046,
+        "mean_z": 0.984649,
+        "std": 0.476903,
+        "seam": {
+          "seam_h": 0.013353,
+          "seam_v": 0.017785,
+          "interior_h": 0.062745,
+          "interior_v": 0.062745,
+          "ratio_h": 0.2128,
+          "ratio_v": 0.2834,
+          "ratio_max": 0.2834
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_roughness.png",
+        "min": 0.160784,
+        "max": 0.913725,
+        "mean": 0.286453,
+        "std": 0.083202,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.02572,
+          "seam_v": 0.024862,
+          "interior_h": 0.086275,
+          "interior_v": 0.086275,
+          "ratio_h": 0.2981,
+          "ratio_v": 0.2882,
+          "ratio_max": 0.2981
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_height.png",
+        "min": 0.078431,
+        "max": 0.866667,
+        "mean": 0.61395,
+        "std": 0.111067,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.025766,
+          "seam_v": 0.025858,
+          "interior_h": 0.082353,
+          "interior_v": 0.082353,
+          "ratio_h": 0.3129,
+          "ratio_v": 0.314,
+          "ratio_max": 0.314
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_ao.png",
+        "min": 0.796078,
+        "max": 0.921569,
+        "mean": 0.890158,
+        "std": 0.017532,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.004013,
+          "seam_v": 0.004611,
+          "interior_h": 0.015686,
+          "interior_v": 0.015686,
+          "ratio_h": 0.2559,
+          "ratio_v": 0.2939,
+          "ratio_max": 0.2939
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/fluorite/fluorite_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/fluorite/gates/contact_sheet.png"
+}

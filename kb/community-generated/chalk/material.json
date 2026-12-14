@@ -1,0 +1,28 @@
+{
+  "id": "chalk",
+  "source_id": "1954",
+  "seed": 1013,
+  "seed_applied": false,
+  "source_title": "Layered Rock",
+  "source_author": "Saurav72",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1954 Layered Rock alone, near-white desat grade; fine laminae read as faint chalk bedding ghosts.",
+  "representation": "terrain",
+  "graph_seed": 1013,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

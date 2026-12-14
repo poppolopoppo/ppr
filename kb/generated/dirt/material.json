@@ -1,0 +1,60 @@
+{
+  "id": "dirt",
+  "family": "dirt",
+  "palette": [
+    [
+      0.0,
+      [
+        0.05,
+        0.03,
+        0.02
+      ]
+    ],
+    [
+      0.4,
+      [
+        0.2,
+        0.12,
+        0.07
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.38,
+        0.25,
+        0.14
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.55,
+        0.4,
+        0.24
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 28,
+    "roots": 10,
+    "rough": 0.95
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 4.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "dirt-composite"
+  ],
+  "graph": "dirt.ptex",
+  "rendered_by": "fallback"
+}

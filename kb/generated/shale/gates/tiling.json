@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/shale/shale_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_albedo.png",
+      "seam_h": 0.003156,
+      "seam_v": 0.015952,
+      "interior_h": 0.023529,
+      "interior_v": 0.066667,
+      "ratio_h": 0.1341,
+      "ratio_v": 0.2393,
+      "ratio_max": 0.2393,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_ao.png",
+      "seam_h": 0.001363,
+      "seam_v": 0.010218,
+      "interior_h": 0.007843,
+      "interior_v": 0.035294,
+      "ratio_h": 0.1738,
+      "ratio_v": 0.2895,
+      "ratio_max": 0.2895,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_height.png",
+      "seam_h": 0.003048,
+      "seam_v": 0.026762,
+      "interior_h": 0.031373,
+      "interior_v": 0.121569,
+      "ratio_h": 0.0972,
+      "ratio_v": 0.2201,
+      "ratio_max": 0.2201,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_normal.png",
+      "seam_h": 0.007445,
+      "seam_v": 0.050659,
+      "interior_h": 0.035294,
+      "interior_v": 0.184314,
+      "ratio_h": 0.2109,
+      "ratio_v": 0.2749,
+      "ratio_max": 0.2749,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_roughness.png",
+      "seam_h": 0.000643,
+      "seam_v": 0.002145,
+      "interior_h": 0.007843,
+      "interior_v": 0.011765,
+      "ratio_h": 0.082,
+      "ratio_v": 0.1823,
+      "ratio_max": 0.1823,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/shale/shale_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

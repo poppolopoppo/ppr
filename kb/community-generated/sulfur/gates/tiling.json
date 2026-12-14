@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_albedo.png",
+      "seam_h": 0.040722,
+      "seam_v": 0.033629,
+      "interior_h": 0.117647,
+      "interior_v": 0.117647,
+      "ratio_h": 0.3461,
+      "ratio_v": 0.2859,
+      "ratio_max": 0.3461,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_ao.png",
+      "seam_h": 0.043137,
+      "seam_v": 0.045297,
+      "interior_h": 0.109804,
+      "interior_v": 0.109804,
+      "ratio_h": 0.3929,
+      "ratio_v": 0.4125,
+      "ratio_max": 0.4125,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_height.png",
+      "seam_h": 0.016299,
+      "seam_v": 0.018428,
+      "interior_h": 0.039216,
+      "interior_v": 0.039216,
+      "ratio_h": 0.4156,
+      "ratio_v": 0.4699,
+      "ratio_max": 0.4699,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_normal.png",
+      "seam_h": 0.063766,
+      "seam_v": 0.079642,
+      "interior_h": 0.266667,
+      "interior_v": 0.266667,
+      "ratio_h": 0.2391,
+      "ratio_v": 0.2987,
+      "ratio_max": 0.2987,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_roughness.png",
+      "seam_h": 0.040977,
+      "seam_v": 0.032828,
+      "interior_h": 0.215686,
+      "interior_v": 0.223529,
+      "ratio_h": 0.19,
+      "ratio_v": 0.1469,
+      "ratio_max": 0.19,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/sulfur/sulfur_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

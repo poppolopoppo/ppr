@@ -1,0 +1,61 @@
+{
+  "id": "obsidian",
+  "family": "glassy",
+  "palette": [
+    [
+      0.0,
+      [
+        0.01,
+        0.01,
+        0.02
+      ]
+    ],
+    [
+      0.55,
+      [
+        0.05,
+        0.04,
+        0.08
+      ]
+    ],
+    [
+      0.8,
+      [
+        0.18,
+        0.12,
+        0.26
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.48,
+        0.4,
+        0.62
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 20,
+    "scars": 7,
+    "radius": 0.18,
+    "rough": 0.12
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 6.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "conchoidal-glass-scars"
+  ],
+  "graph": "obsidian.ptex",
+  "rendered_by": "fallback"
+}

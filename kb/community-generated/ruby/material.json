@@ -1,0 +1,32 @@
+{
+  "id": "ruby",
+  "source_id": "1106",
+  "seed": 1050,
+  "seed_applied": false,
+  "source_title": "Sulfur crystals",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [
+    "exposed-crystal-pockets"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Sulfur-crystal structure graded true ruby red, pale marble host colour only.",
+  "representation": "terrain",
+  "graph_seed": 1050,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

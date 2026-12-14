@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/basalt/basalt_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_albedo.png",
+      "seam_h": 0.000837,
+      "seam_v": 0.002272,
+      "interior_h": 0.05098,
+      "interior_v": 0.011765,
+      "ratio_h": 0.0164,
+      "ratio_v": 0.1931,
+      "ratio_max": 0.1931,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_ao.png",
+      "seam_h": 0.00867,
+      "seam_v": 0.002482,
+      "interior_h": 0.019608,
+      "interior_v": 0.007843,
+      "ratio_h": 0.4422,
+      "ratio_v": 0.3164,
+      "ratio_max": 0.4422,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_height.png",
+      "seam_h": 0.000965,
+      "seam_v": 0.006526,
+      "interior_h": 0.184314,
+      "interior_v": 0.039216,
+      "ratio_h": 0.0052,
+      "ratio_v": 0.1664,
+      "ratio_max": 0.1664,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_normal.png",
+      "seam_h": 0.004136,
+      "seam_v": 0.004136,
+      "interior_h": 0.152941,
+      "interior_v": 0.019608,
+      "ratio_h": 0.027,
+      "ratio_v": 0.2109,
+      "ratio_max": 0.2109,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_roughness.png",
+      "seam_h": 0.000597,
+      "seam_v": 0.001164,
+      "interior_h": 0.023529,
+      "interior_v": 0.011765,
+      "ratio_h": 0.0254,
+      "ratio_v": 0.099,
+      "ratio_max": 0.099,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/basalt/basalt_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

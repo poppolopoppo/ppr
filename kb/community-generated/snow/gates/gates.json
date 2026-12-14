@@ -1,0 +1,247 @@
+{
+  "stem": "snow",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_albedo.png",
+        "seam_h": 0.011341,
+        "seam_v": 0.011622,
+        "interior_h": 0.039216,
+        "interior_v": 0.043137,
+        "ratio_h": 0.2892,
+        "ratio_v": 0.2694,
+        "ratio_max": 0.2892,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_ao.png",
+        "seam_h": 0.011688,
+        "seam_v": 0.008808,
+        "interior_h": 0.035294,
+        "interior_v": 0.043137,
+        "ratio_h": 0.3312,
+        "ratio_v": 0.2042,
+        "ratio_max": 0.3312,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_height.png",
+        "seam_h": 0.016376,
+        "seam_v": 0.011627,
+        "interior_h": 0.039216,
+        "interior_v": 0.043137,
+        "ratio_h": 0.4176,
+        "ratio_v": 0.2695,
+        "ratio_max": 0.4176,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_normal.png",
+        "seam_h": 0.022508,
+        "seam_v": 0.023295,
+        "interior_h": 0.101961,
+        "interior_v": 0.113725,
+        "ratio_h": 0.2208,
+        "ratio_v": 0.2048,
+        "ratio_max": 0.2208,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_roughness.png",
+        "seam_h": 0.00432,
+        "seam_v": 0.003339,
+        "interior_h": 0.011765,
+        "interior_v": 0.011765,
+        "ratio_h": 0.3672,
+        "ratio_v": 0.2839,
+        "ratio_max": 0.3672,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "snow",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/snow",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_albedo.png",
+        "mean_r": 0.885882,
+        "mean_g": 0.872579,
+        "mean_b": 0.865211,
+        "std": 0.038071,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.011341,
+          "seam_v": 0.011622,
+          "interior_h": 0.039216,
+          "interior_v": 0.043137,
+          "ratio_h": 0.2892,
+          "ratio_v": 0.2694,
+          "ratio_max": 0.2892
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.002133,
+        "mean_y": -0.001769,
+        "mean_z": 0.958997,
+        "std": 0.481561,
+        "seam": {
+          "seam_h": 0.022508,
+          "seam_v": 0.023295,
+          "interior_h": 0.101961,
+          "interior_v": 0.113725,
+          "ratio_h": 0.2208,
+          "ratio_v": 0.2048,
+          "ratio_max": 0.2208
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_roughness.png",
+        "min": 0.498039,
+        "max": 0.713726,
+        "mean": 0.588069,
+        "std": 0.031551,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.00432,
+          "seam_v": 0.003339,
+          "interior_h": 0.011765,
+          "interior_v": 0.011765,
+          "ratio_h": 0.3672,
+          "ratio_v": 0.2839,
+          "ratio_max": 0.3672
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_height.png",
+        "min": 0.105882,
+        "max": 0.890196,
+        "mean": 0.429302,
+        "std": 0.114086,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.016376,
+          "seam_v": 0.011627,
+          "interior_h": 0.039216,
+          "interior_v": 0.043137,
+          "ratio_h": 0.4176,
+          "ratio_v": 0.2695,
+          "ratio_max": 0.4176
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_ao.png",
+        "min": 0.560784,
+        "max": 1.0,
+        "mean": 0.957543,
+        "std": 0.053999,
+        "clip_low": 0.0,
+        "clip_high": 0.293304,
+        "seam": {
+          "seam_h": 0.011688,
+          "seam_v": 0.008808,
+          "interior_h": 0.035294,
+          "interior_v": 0.043137,
+          "ratio_h": 0.3312,
+          "ratio_v": 0.2042,
+          "ratio_max": 0.3312
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/snow/snow_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/snow/gates/contact_sheet.png"
+}

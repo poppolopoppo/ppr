@@ -1,0 +1,2993 @@
+{
+  "schema_version": 1,
+  "pack_id": "ppr_frontier",
+  "placeholder": true,
+  "generator": "kb/community-map.json + Material Maker 1.8 patched Linux CLI",
+  "encoder": "texture-forge",
+  "materials": [
+    {
+      "id": "algae",
+      "placeholder": true,
+      "family": "muck",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/algae",
+      "source_id": "1422",
+      "source_title": "Stylized Moss",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "roughness-from-mask",
+        "height-first-stack"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/algae/algae.ptex",
+      "files": {
+        "algae.dds": {
+          "path": "textures/algae.dds",
+          "bytes": 87556,
+          "sha256": "95cfb3f05943d70a31f8c3855e33625b030b3b163489f8596859252262be416e"
+        },
+        "algae_normal.dds": {
+          "path": "textures/algae_normal.dds",
+          "bytes": 87556,
+          "sha256": "1caf8567501860c9a689eee66a3f155a45f5335e10ff3c388223b7f0f3d95e1e"
+        },
+        "arh_algae.dds": {
+          "path": "textures/arh_algae.dds",
+          "bytes": 87556,
+          "sha256": "5fa8d5d4de59d4e28db788673d63b28a89fc5a42b500db337ce08577d7fa68a3"
+        },
+        "mat_algae.dds": {
+          "path": "textures/mat_algae.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "aluminum",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/aluminum",
+      "source_id": "474",
+      "source_title": "Mars rocky ground",
+      "source_author": "pixelpoops",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/aluminum/aluminum.ptex",
+      "files": {
+        "aluminum.dds": {
+          "path": "textures/aluminum.dds",
+          "bytes": 87556,
+          "sha256": "650e11e4eae236d07c5d56bc01ea5b843b803df1925de136e66fd8e3dbb49315"
+        },
+        "aluminum_normal.dds": {
+          "path": "textures/aluminum_normal.dds",
+          "bytes": 87556,
+          "sha256": "ef49c22b9997fb6b01a64014d6ce48132d4843e8346bb3d1a2258cda80ef325c"
+        },
+        "arh_aluminum.dds": {
+          "path": "textures/arh_aluminum.dds",
+          "bytes": 87556,
+          "sha256": "a342cb4210a58fca3cea6d715dc451b176e3a05c835590ea9ea266693072ba91"
+        },
+        "mat_aluminum.dds": {
+          "path": "textures/mat_aluminum.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "anhydrite",
+      "placeholder": true,
+      "family": "clay",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/anhydrite",
+      "source_id": "783",
+      "source_title": "ground HxH style",
+      "source_author": "aaws424",
+      "source_license": "CC-BY",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/anhydrite/anhydrite.ptex",
+      "files": {
+        "anhydrite.dds": {
+          "path": "textures/anhydrite.dds",
+          "bytes": 87556,
+          "sha256": "5f09352fbbec4e78c9cbde334a4ca537b742c8aed753cf73103916b6c0c7f2c6"
+        },
+        "anhydrite_normal.dds": {
+          "path": "textures/anhydrite_normal.dds",
+          "bytes": 87556,
+          "sha256": "f85034025e4ad5f575957c1b2b6e539934b0410d86d4847bc6037cd4116d006e"
+        },
+        "arh_anhydrite.dds": {
+          "path": "textures/arh_anhydrite.dds",
+          "bytes": 87556,
+          "sha256": "303a6e3e64c7162f0315e0011c405224ef00c0c97ab9f208d9c35e10474fe9bd"
+        },
+        "mat_anhydrite.dds": {
+          "path": "textures/mat_anhydrite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "ash",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/ash",
+      "source_id": "879",
+      "source_title": "Scorched land",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "dirt-composite"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/ash/ash.ptex",
+      "files": {
+        "ash.dds": {
+          "path": "textures/ash.dds",
+          "bytes": 87556,
+          "sha256": "93b3ea3a22387d81e0440508c0a0f2fa54a265cb8abe8f3a56fade9b30019f39"
+        },
+        "ash_normal.dds": {
+          "path": "textures/ash_normal.dds",
+          "bytes": 87556,
+          "sha256": "793d4f67933ee2cf8bf1fe80c3d62a6af9a1161d11a35cec0f2e09697561d889"
+        },
+        "arh_ash.dds": {
+          "path": "textures/arh_ash.dds",
+          "bytes": 87556,
+          "sha256": "a9d7c7d4743fd439b124d014da0f0aadeaf0c0e36fbf82650e47263a440ca894"
+        },
+        "mat_ash.dds": {
+          "path": "textures/mat_ash.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "autunite",
+      "placeholder": true,
+      "family": "rusted_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/autunite",
+      "source_id": "1106",
+      "source_title": "Sulfur crystals",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "emissive-mask",
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/autunite/autunite.ptex",
+      "files": {
+        "autunite.dds": {
+          "path": "textures/autunite.dds",
+          "bytes": 87556,
+          "sha256": "67c010ffe72b1b06220dd06a81ef36caadb546c2bc08f6d4d4df7b534654ba77"
+        },
+        "autunite_normal.dds": {
+          "path": "textures/autunite_normal.dds",
+          "bytes": 87556,
+          "sha256": "4d0fdd03feace138145f2a289447450d9a9b9b9a442f4d28144ad1a6a6d88e35"
+        },
+        "arh_autunite.dds": {
+          "path": "textures/arh_autunite.dds",
+          "bytes": 87556,
+          "sha256": "140bbfb3233f346a2aa5623a6ef96558311463809412ff8bcc2865f12766b249"
+        },
+        "mat_autunite.dds": {
+          "path": "textures/mat_autunite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "azurite",
+      "placeholder": true,
+      "family": "rusted_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/azurite",
+      "source_id": "300",
+      "source_title": "Polished Turquoise",
+      "source_author": "LitmusZest",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "gradient-map-coloring"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/azurite/azurite.ptex",
+      "files": {
+        "azurite.dds": {
+          "path": "textures/azurite.dds",
+          "bytes": 87556,
+          "sha256": "fd1b075ffc45d2f0b418663364be4f62c361f713a6b538171896468e1675ceb4"
+        },
+        "azurite_normal.dds": {
+          "path": "textures/azurite_normal.dds",
+          "bytes": 87556,
+          "sha256": "b2fc17d68399f227c9e4ce2fb702e60b837b4561abd012e0c93a3aeb810a6c7c"
+        },
+        "arh_azurite.dds": {
+          "path": "textures/arh_azurite.dds",
+          "bytes": 87556,
+          "sha256": "888f30f33c3fa273db2fbdd6fa5d06e25e69b423016bfb06c3d61df0ed82846b"
+        },
+        "mat_azurite.dds": {
+          "path": "textures/mat_azurite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "basalt",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/basalt",
+      "source_id": "1215",
+      "source_title": "Stylized Rock Cliff",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "jointed-columnar-rock",
+        "rock-planar-break"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/basalt/basalt.ptex",
+      "files": {
+        "basalt.dds": {
+          "path": "textures/basalt.dds",
+          "bytes": 87556,
+          "sha256": "90882bc41cc9ebf849985306ba3e6098c5d003a251bf64d5f2e7e27f426858cd"
+        },
+        "basalt_normal.dds": {
+          "path": "textures/basalt_normal.dds",
+          "bytes": 87556,
+          "sha256": "91f04068adfc078be1ff2b8798a109d42e3bb2257986297799e4a42af204c0bc"
+        },
+        "arh_basalt.dds": {
+          "path": "textures/arh_basalt.dds",
+          "bytes": 87556,
+          "sha256": "e5d142009f874a5bc07b61c38945445be3c7c43e4af647f7ecda1accf1ece3ac"
+        },
+        "mat_basalt.dds": {
+          "path": "textures/mat_basalt.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "bedrock",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/bedrock",
+      "source_id": "497",
+      "source_title": "Stylized Rock Cliff",
+      "source_author": "wojtekpil",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "rock-planar-break",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/bedrock/bedrock.ptex",
+      "files": {
+        "bedrock.dds": {
+          "path": "textures/bedrock.dds",
+          "bytes": 87556,
+          "sha256": "1c027a73fe2712fbd458063642acf587f3d5757dd224dc2fd6fd3f43e4291351"
+        },
+        "bedrock_normal.dds": {
+          "path": "textures/bedrock_normal.dds",
+          "bytes": 87556,
+          "sha256": "d9bf57baede44ea2808a8065951eca83812a8717886961c079fa10ae8b5e8019"
+        },
+        "arh_bedrock.dds": {
+          "path": "textures/arh_bedrock.dds",
+          "bytes": 87556,
+          "sha256": "288005ead5c5953252623b6a952d5a7fdf2d9728288bb50ef46c7be5c193b927"
+        },
+        "mat_bedrock.dds": {
+          "path": "textures/mat_bedrock.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "breccia",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/breccia",
+      "source_id": "1096",
+      "source_title": "Stylized scree rocks",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "scatter-pebbles",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/breccia/breccia.ptex",
+      "files": {
+        "breccia.dds": {
+          "path": "textures/breccia.dds",
+          "bytes": 87556,
+          "sha256": "a3d3f99fc718ffcbe8fdb5b26edf3c7becdf4602441b48bd773d6334096e77a0"
+        },
+        "breccia_normal.dds": {
+          "path": "textures/breccia_normal.dds",
+          "bytes": 87556,
+          "sha256": "a8c18f1883e2145f6ca31a9c66e12fce1fba9c6fab52fe9da71aaf6de45b66dc"
+        },
+        "arh_breccia.dds": {
+          "path": "textures/arh_breccia.dds",
+          "bytes": 87556,
+          "sha256": "7498b6fecacd08d1457778e26755e434b1bbd92818714a2933de222fecb51501"
+        },
+        "mat_breccia.dds": {
+          "path": "textures/mat_breccia.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "brine",
+      "placeholder": true,
+      "family": "water",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/brine",
+      "source_id": "484",
+      "source_title": "Stylized Water",
+      "source_author": "LumiNinja",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "water-ripples"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/brine/brine.ptex",
+      "files": {
+        "brine.dds": {
+          "path": "textures/brine.dds",
+          "bytes": 87556,
+          "sha256": "6c75d2f4da01cc6c9658e88753bf8183bb82a993f1de0cf3615decdae7f05377"
+        },
+        "brine_normal.dds": {
+          "path": "textures/brine_normal.dds",
+          "bytes": 87556,
+          "sha256": "ad1877be7eba608d8e3133222aa360ce28317d03b42cbbf6033a572b2f6fee6d"
+        },
+        "arh_brine.dds": {
+          "path": "textures/arh_brine.dds",
+          "bytes": 87556,
+          "sha256": "9b40a415609958ac182f855fb9dee8c5a2026364ec6a2f6c2d5cb43cfbb2a406"
+        },
+        "mat_brine.dds": {
+          "path": "textures/mat_brine.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "calcite",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/calcite",
+      "source_id": "1538",
+      "source_title": "Stylized Scree V2",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "bedded-sediment",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/calcite/calcite.ptex",
+      "files": {
+        "calcite.dds": {
+          "path": "textures/calcite.dds",
+          "bytes": 87556,
+          "sha256": "5cf4f3ccc40f3449806653a346bf6b7cc7fe824bf7342870a9cb8af161b68c30"
+        },
+        "calcite_normal.dds": {
+          "path": "textures/calcite_normal.dds",
+          "bytes": 87556,
+          "sha256": "3fefa88e0b23f790c04819b98b1dd8d98e81e7cefa41738801f245e524306080"
+        },
+        "arh_calcite.dds": {
+          "path": "textures/arh_calcite.dds",
+          "bytes": 87556,
+          "sha256": "e986176355a33f1d4010ce937ec80e97b321aed645ff7e2bba5678fa206d43a4"
+        },
+        "mat_calcite.dds": {
+          "path": "textures/mat_calcite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "carbon_dioxide",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/carbon_dioxide",
+      "source_id": "119",
+      "source_title": "Animated 3D Smoke",
+      "source_author": "unfa",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/carbon_dioxide/carbon_dioxide.ptex",
+      "files": {
+        "carbon_dioxide.dds": {
+          "path": "textures/carbon_dioxide.dds",
+          "bytes": 87556,
+          "sha256": "70334da0b386ea6df19785e70dd92676e89ce9d7b365f2d7b611a42af1f99deb"
+        },
+        "carbon_dioxide_normal.dds": {
+          "path": "textures/carbon_dioxide_normal.dds",
+          "bytes": 87556,
+          "sha256": "c364d517636da065d2cc0f4341c41687c68b19db17fe7400a4906615f8a64bc0"
+        },
+        "arh_carbon_dioxide.dds": {
+          "path": "textures/arh_carbon_dioxide.dds",
+          "bytes": 87556,
+          "sha256": "36118d6e1adaa8ae2f378894afd4ad1ef021af1dc083e270365c9247a433560e"
+        },
+        "mat_carbon_dioxide.dds": {
+          "path": "textures/mat_carbon_dioxide.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "chalk",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/chalk",
+      "source_id": "1954",
+      "source_title": "Layered Rock",
+      "source_author": "Saurav72",
+      "source_license": "CC0",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/chalk/chalk.ptex",
+      "files": {
+        "chalk.dds": {
+          "path": "textures/chalk.dds",
+          "bytes": 87556,
+          "sha256": "528b4b724ef2a14a275d4185e2f8d030d22ecdebb41eb7aebe4ae6f3d25898b2"
+        },
+        "chalk_normal.dds": {
+          "path": "textures/chalk_normal.dds",
+          "bytes": 87556,
+          "sha256": "1b7b49d498069bace35b85cb80678c8e49487384f7784076ca2ed126a75dc9e7"
+        },
+        "arh_chalk.dds": {
+          "path": "textures/arh_chalk.dds",
+          "bytes": 87556,
+          "sha256": "69f229f7e7dd081a1b7081b98c4dbf52a4727f09496d6d95fb46aa2d6c9639c8"
+        },
+        "mat_chalk.dds": {
+          "path": "textures/mat_chalk.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "chlorine",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/chlorine",
+      "source_id": "262",
+      "source_title": "Mold",
+      "source_author": "unfa",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "emissive-mask"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/chlorine/chlorine.ptex",
+      "files": {
+        "chlorine.dds": {
+          "path": "textures/chlorine.dds",
+          "bytes": 87556,
+          "sha256": "e21723e41e6900f8fc79896cf9eed901d7cf33b3b62eeb79ecaac98798334845"
+        },
+        "chlorine_normal.dds": {
+          "path": "textures/chlorine_normal.dds",
+          "bytes": 87556,
+          "sha256": "a15fd5837eb3761012c4b25c1b3baed139cd249370ba083ba32f485ce822f397"
+        },
+        "arh_chlorine.dds": {
+          "path": "textures/arh_chlorine.dds",
+          "bytes": 87556,
+          "sha256": "903c68cef3d60dccdf48753e816f44e382038d1f968eb57a35d5c09f28528015"
+        },
+        "mat_chlorine.dds": {
+          "path": "textures/mat_chlorine.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "clay",
+      "placeholder": true,
+      "family": "clay",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/clay",
+      "source_id": "703",
+      "source_title": "Clay",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "dirt-composite",
+        "bedded-sediment"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/clay/clay.ptex",
+      "files": {
+        "clay.dds": {
+          "path": "textures/clay.dds",
+          "bytes": 87556,
+          "sha256": "4cb76af1d119fcd442642da262f6dc81acaf03ac268906904077956e43924deb"
+        },
+        "clay_normal.dds": {
+          "path": "textures/clay_normal.dds",
+          "bytes": 87556,
+          "sha256": "9c33b308b9b67e69d41574c90e40111723e6bbe80adfc993ab78bf17be9b52c6"
+        },
+        "arh_clay.dds": {
+          "path": "textures/arh_clay.dds",
+          "bytes": 87556,
+          "sha256": "f865790465643e20a41dcdf89feb438d0c76a5a6aa68c0c89e2e5c8aacfa7c9b"
+        },
+        "mat_clay.dds": {
+          "path": "textures/mat_clay.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "clear_quartz",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/clear_quartz",
+      "source_id": "409",
+      "source_title": "Spikes - Mayterials2022",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "exposed-crystal-pockets",
+        "translucent-fake"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/clear_quartz/clear_quartz.ptex",
+      "files": {
+        "clear_quartz.dds": {
+          "path": "textures/clear_quartz.dds",
+          "bytes": 87556,
+          "sha256": "7a2956de8932ec9ac21d5127d97369439ebb5947c8f8c7c0576c5c3797e98c15"
+        },
+        "clear_quartz_normal.dds": {
+          "path": "textures/clear_quartz_normal.dds",
+          "bytes": 87556,
+          "sha256": "d92f4ef0f452dbde3d72df3efdab818813a58de309eb9aa08144f88fc6ad9daa"
+        },
+        "arh_clear_quartz.dds": {
+          "path": "textures/arh_clear_quartz.dds",
+          "bytes": 87556,
+          "sha256": "3b29df6eb2055cade3b0f21771fc9ee2c1ef335ad2bd53b6f442c5f822a328fd"
+        },
+        "mat_clear_quartz.dds": {
+          "path": "textures/mat_clear_quartz.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "coal",
+      "placeholder": true,
+      "family": "refined_carbon",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/coal",
+      "source_id": "698",
+      "source_title": "Stylized Basalt Cliff",
+      "source_author": "hapty",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "fissile-shale-plates",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/coal/coal.ptex",
+      "files": {
+        "coal.dds": {
+          "path": "textures/coal.dds",
+          "bytes": 87556,
+          "sha256": "90551230bceeaa43f8429cc9737da9999202b5843f0761b943915ee520b64670"
+        },
+        "coal_normal.dds": {
+          "path": "textures/coal_normal.dds",
+          "bytes": 87556,
+          "sha256": "08522d59d9e06d7bcc58fd6b91cd711617dfe420963d9c4d3f6f15dacda9d30e"
+        },
+        "arh_coal.dds": {
+          "path": "textures/arh_coal.dds",
+          "bytes": 87556,
+          "sha256": "6ec067b6bb79fd43af22f2fb00ed781e9233b7028b58e60d1a65131728f05f22"
+        },
+        "mat_coal.dds": {
+          "path": "textures/mat_coal.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "conglomerate",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/conglomerate",
+      "source_id": "720",
+      "source_title": "layered cliff side",
+      "source_author": "pixelpoops",
+      "source_license": "CC-BY",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/conglomerate/conglomerate.ptex",
+      "files": {
+        "conglomerate.dds": {
+          "path": "textures/conglomerate.dds",
+          "bytes": 87556,
+          "sha256": "600c4450b3cb09ca9c1ff3653026e3dd28f7c3d64129ea5c9469c24c2a036be0"
+        },
+        "conglomerate_normal.dds": {
+          "path": "textures/conglomerate_normal.dds",
+          "bytes": 87556,
+          "sha256": "75c49f30957fc9d410c3f53b70322fc1ab326f37ea19810f7af1d06fc8f2eb12"
+        },
+        "arh_conglomerate.dds": {
+          "path": "textures/arh_conglomerate.dds",
+          "bytes": 87556,
+          "sha256": "e3f2b7cdda4fd91343401a739ffe229678008eebc6baa192530befc09f81263b"
+        },
+        "mat_conglomerate.dds": {
+          "path": "textures/mat_conglomerate.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "copper",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/copper",
+      "source_id": "228",
+      "source_title": "Rocky ground",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/copper/copper.ptex",
+      "files": {
+        "copper.dds": {
+          "path": "textures/copper.dds",
+          "bytes": 87556,
+          "sha256": "59fbd8e8c69be5a79f607c63437e7639da1b2a29af8c5358410521288e05ab90"
+        },
+        "copper_normal.dds": {
+          "path": "textures/copper_normal.dds",
+          "bytes": 87556,
+          "sha256": "c0c3dab85e1ccdb07b7c32b33dff1ec4d67a100114e3a0d11d16ea28a98ebfb8"
+        },
+        "arh_copper.dds": {
+          "path": "textures/arh_copper.dds",
+          "bytes": 87556,
+          "sha256": "bd190ef1f447e988b715d640a4e5ee2f63bd95070dc836298950104a83d46e1f"
+        },
+        "mat_copper.dds": {
+          "path": "textures/mat_copper.dds",
+          "bytes": 87556,
+          "sha256": "a9baf7351440dd78cd72ad1aa2c95016576b2b853e687ac9302b1ebecf99cea8"
+        }
+      }
+    },
+    {
+      "id": "copper_ore",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/copper_ore",
+      "source_id": "983",
+      "source_title": "Pyrite vein",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/copper_ore/copper_ore.ptex",
+      "files": {
+        "copper_ore.dds": {
+          "path": "textures/copper_ore.dds",
+          "bytes": 87556,
+          "sha256": "67fc140d89bb0ef134d29491118757d64230a78c0a64ef9438306160d98605c9"
+        },
+        "copper_ore_normal.dds": {
+          "path": "textures/copper_ore_normal.dds",
+          "bytes": 87556,
+          "sha256": "cbe42d1fc90680846aecc63a136b62d09c15d3e662a4c96364c4c3495aa1eca7"
+        },
+        "arh_copper_ore.dds": {
+          "path": "textures/arh_copper_ore.dds",
+          "bytes": 87556,
+          "sha256": "3650fc8c9ec14bfeaf2a8d5925e8579efa693f94cbaafdab971adedb911338f0"
+        },
+        "mat_copper_ore.dds": {
+          "path": "textures/mat_copper_ore.dds",
+          "bytes": 87556,
+          "sha256": "43dc10f25a0a3613728147edfcc04fc3c92214c7d4c915bb14c37b59612bc112"
+        }
+      }
+    },
+    {
+      "id": "crude_oil",
+      "placeholder": true,
+      "family": "refined_carbon",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/crude_oil",
+      "source_id": "2007",
+      "source_title": "Peat Mud",
+      "source_author": "TophatKnight",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "dirt-composite"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/crude_oil/crude_oil.ptex",
+      "files": {
+        "crude_oil.dds": {
+          "path": "textures/crude_oil.dds",
+          "bytes": 87556,
+          "sha256": "e2ab518181633cbf03133bd92631756e9989cd96857d51553c7c82743cdf8966"
+        },
+        "crude_oil_normal.dds": {
+          "path": "textures/crude_oil_normal.dds",
+          "bytes": 87556,
+          "sha256": "eba56d40e5e857bb2be82a715fab459fd8cbceae581106621f03a1c31a73b234"
+        },
+        "arh_crude_oil.dds": {
+          "path": "textures/arh_crude_oil.dds",
+          "bytes": 87556,
+          "sha256": "b522c4462010ddbf06693ca3b21948576cfd5519242f70d9bd51f432d31ae45c"
+        },
+        "mat_crude_oil.dds": {
+          "path": "textures/mat_crude_oil.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "crystal",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/crystal",
+      "source_id": "131",
+      "source_title": "Purple Crystals",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/crystal/crystal.ptex",
+      "files": {
+        "crystal.dds": {
+          "path": "textures/crystal.dds",
+          "bytes": 87556,
+          "sha256": "60f8964fe9e4ed476698718398912e48c224e34426ded3cb33719da2b943c99a"
+        },
+        "crystal_normal.dds": {
+          "path": "textures/crystal_normal.dds",
+          "bytes": 87556,
+          "sha256": "dcb4baccc803e341ce659ad66376ef4e53d860f6d2448af42047d80172e6c51b"
+        },
+        "arh_crystal.dds": {
+          "path": "textures/arh_crystal.dds",
+          "bytes": 87556,
+          "sha256": "02f3b3711e687931744a63c22a3e03bcab33fa5b1399df45cae612cc7431c7e8"
+        },
+        "mat_crystal.dds": {
+          "path": "textures/mat_crystal.dds",
+          "bytes": 87556,
+          "sha256": "9712038dc6f48bb5fa672eff9c9494b96a6f50f7cc7660fcf138f2b0521ab0d4"
+        }
+      }
+    },
+    {
+      "id": "diamond",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/diamond",
+      "source_id": "1119",
+      "source_title": "Crystalline Scree",
+      "source_author": "NotArme",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/diamond/diamond.ptex",
+      "files": {
+        "diamond.dds": {
+          "path": "textures/diamond.dds",
+          "bytes": 87556,
+          "sha256": "5d4bfbad742d822d841253a2f4673c136bb0baf0299a785b7f4439a7fc46090b"
+        },
+        "diamond_normal.dds": {
+          "path": "textures/diamond_normal.dds",
+          "bytes": 87556,
+          "sha256": "aaa195f2b0faccc9448ad20297c065b1f7c3954d3839b336efa943876ac3dc73"
+        },
+        "arh_diamond.dds": {
+          "path": "textures/arh_diamond.dds",
+          "bytes": 87556,
+          "sha256": "5d29c2cd6711e4a2ab896c72b3743df27799f64543afa8bd162fd8a60c971fc8"
+        },
+        "mat_diamond.dds": {
+          "path": "textures/mat_diamond.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "dirt",
+      "placeholder": true,
+      "family": "muck",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/dirt",
+      "source_id": "615",
+      "source_title": "Stylized Dirt",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "dirt-composite",
+        "multi-scale-fbm"
+      ],
+      "fallback_channels": [],
+      "rendered_by": "material-maker-1.8-patched",
+      "graph": "kb/community-generated/dirt/dirt.ptex",
+      "files": {
+        "dirt.dds": {
+          "path": "textures/dirt.dds",
+          "bytes": 87556,
+          "sha256": "5678b174234b7e6f4e23ef740a2fd82a27d331595be8f2c1e25cdf44d0a6ff98"
+        },
+        "dirt_normal.dds": {
+          "path": "textures/dirt_normal.dds",
+          "bytes": 87556,
+          "sha256": "c758deed8ebe15e9b2e6be13d19498a556734bf7fab34c6a510f6df3dd19c6d6"
+        },
+        "arh_dirt.dds": {
+          "path": "textures/arh_dirt.dds",
+          "bytes": 87556,
+          "sha256": "cae346f22f87f7a1242f6722ba55fd8baf37f9b73e6fd868111e4791cfd7a7bf"
+        },
+        "mat_dirt.dds": {
+          "path": "textures/mat_dirt.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "dolomite",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/dolomite",
+      "source_id": "1416",
+      "source_title": "Dolomite Rock",
+      "source_author": "Adamyuyuyu",
+      "source_license": "CC-BY",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/dolomite/dolomite.ptex",
+      "files": {
+        "dolomite.dds": {
+          "path": "textures/dolomite.dds",
+          "bytes": 87556,
+          "sha256": "b335c2f925a3dbe6aefe64da6defe9c8ace06eed0292965a499d4670e51b5dc7"
+        },
+        "dolomite_normal.dds": {
+          "path": "textures/dolomite_normal.dds",
+          "bytes": 87556,
+          "sha256": "ba2df101b7d69167826c03fd5c68dcc3e05cf95a8657d4cecaff0da8927e736c"
+        },
+        "arh_dolomite.dds": {
+          "path": "textures/arh_dolomite.dds",
+          "bytes": 87556,
+          "sha256": "01b08185aefb1e07d4e91fde0afff0b5ddd056710c207533aa32b4625c30e54c"
+        },
+        "mat_dolomite.dds": {
+          "path": "textures/mat_dolomite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "emerald",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/emerald",
+      "source_id": "918",
+      "source_title": "Stylized Rock",
+      "source_author": "mharitsnf",
+      "source_license": "CC0",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "height",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/emerald/emerald.ptex",
+      "files": {
+        "emerald.dds": {
+          "path": "textures/emerald.dds",
+          "bytes": 87556,
+          "sha256": "3328a69958ec13f189f763d82a8e2631b0baec2f2cb4845d7c9d3eb19b34a8e2"
+        },
+        "emerald_normal.dds": {
+          "path": "textures/emerald_normal.dds",
+          "bytes": 87556,
+          "sha256": "8dafc780be7bb387b6b496623aed6d88824f51bdd3f7b7effe771a932fee39f5"
+        },
+        "arh_emerald.dds": {
+          "path": "textures/arh_emerald.dds",
+          "bytes": 87556,
+          "sha256": "e6eafc0e0f345c29469fe684899cfbaef36d803a1e69781b289d70776c4eeee8"
+        },
+        "mat_emerald.dds": {
+          "path": "textures/mat_emerald.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "fluorite",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/fluorite",
+      "source_id": "1538",
+      "source_title": "Stylized Scree V2",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/fluorite/fluorite.ptex",
+      "files": {
+        "fluorite.dds": {
+          "path": "textures/fluorite.dds",
+          "bytes": 87556,
+          "sha256": "950f3e12064b1647484ab624b8b6c92fc32cb7bf7ebafafacfe9bcaa0e578eda"
+        },
+        "fluorite_normal.dds": {
+          "path": "textures/fluorite_normal.dds",
+          "bytes": 87556,
+          "sha256": "1873fb30be33152035ee88879a04cc8cfd2228a66bc3e59ee9fbc8358d4d9bef"
+        },
+        "arh_fluorite.dds": {
+          "path": "textures/arh_fluorite.dds",
+          "bytes": 87556,
+          "sha256": "e5c12c86924542de58c3bf3d1e22c49638940ad5efc6674d0d34a8c546c63ec5"
+        },
+        "mat_fluorite.dds": {
+          "path": "textures/mat_fluorite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "glass",
+      "placeholder": true,
+      "family": "manufactured",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/glass",
+      "source_id": "258",
+      "source_title": "Medieval glass pane",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "translucent-fake",
+        "hard-edge-posterize"
+      ],
+      "fallback_channels": [
+        "albedo",
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/glass/glass.ptex",
+      "files": {
+        "glass.dds": {
+          "path": "textures/glass.dds",
+          "bytes": 87556,
+          "sha256": "790843d399c39a3d3cf5a0f719a74fa18e2b176df34944aab981453370680cda"
+        },
+        "glass_normal.dds": {
+          "path": "textures/glass_normal.dds",
+          "bytes": 87556,
+          "sha256": "363bc1850c1dfbb0be35daf66e8140fd14059987d94a3cc0177f9d4d5cb8fee0"
+        },
+        "arh_glass.dds": {
+          "path": "textures/arh_glass.dds",
+          "bytes": 87556,
+          "sha256": "4c5e04e7be86ed509eddb563c4da8f07aaeda38598b5aff185f4f6b30c74ee83"
+        },
+        "mat_glass.dds": {
+          "path": "textures/mat_glass.dds",
+          "bytes": 87556,
+          "sha256": "49743cdad80b86cbce3ed4067f0ba5bb1afe573aaf88d59c0f7c6bfd08f52373"
+        }
+      }
+    },
+    {
+      "id": "gneiss",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/gneiss",
+      "source_id": "1215",
+      "source_title": "Stylized Rock Cliff",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "folded-gneiss-ribbons",
+        "hard-edge-posterize"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/gneiss/gneiss.ptex",
+      "files": {
+        "gneiss.dds": {
+          "path": "textures/gneiss.dds",
+          "bytes": 87556,
+          "sha256": "d561de65effd6546c713ef773f9d1bd39018c15d4a9d504e643dc294338c1765"
+        },
+        "gneiss_normal.dds": {
+          "path": "textures/gneiss_normal.dds",
+          "bytes": 87556,
+          "sha256": "c7c5edad5f856902757282508676800b28c6930703a0575e488420889ff0eb6e"
+        },
+        "arh_gneiss.dds": {
+          "path": "textures/arh_gneiss.dds",
+          "bytes": 87556,
+          "sha256": "01636da34ff514fbd2e6a051226a372a7684c7152f361362f6610d0db9f13608"
+        },
+        "mat_gneiss.dds": {
+          "path": "textures/mat_gneiss.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "granite",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/granite",
+      "source_id": "947",
+      "source_title": "Stylized Stone1",
+      "source_author": "Saurav72",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "interlocking-granite",
+        "multi-scale-fbm"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/granite/granite.ptex",
+      "files": {
+        "granite.dds": {
+          "path": "textures/granite.dds",
+          "bytes": 87556,
+          "sha256": "3bca8b0847af14d366d993ece400c6cee0a6a8f5989c8d7fab17abb06c05abba"
+        },
+        "granite_normal.dds": {
+          "path": "textures/granite_normal.dds",
+          "bytes": 87556,
+          "sha256": "43dbad8d4ddb8954ab29b434804ef0bc0c32b7e8bb2ce47573514fec3b659d79"
+        },
+        "arh_granite.dds": {
+          "path": "textures/arh_granite.dds",
+          "bytes": 87556,
+          "sha256": "6e94b6ec6dc1ddb3eb7c772db23cbd42c326079668a35cbb3bc0d9b78306508e"
+        },
+        "mat_granite.dds": {
+          "path": "textures/mat_granite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "gypsum",
+      "placeholder": true,
+      "family": "clay",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/gypsum",
+      "source_id": "288",
+      "source_title": "Cliff Rock",
+      "source_author": "Skywolf",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "bedded-sediment",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/gypsum/gypsum.ptex",
+      "files": {
+        "gypsum.dds": {
+          "path": "textures/gypsum.dds",
+          "bytes": 87556,
+          "sha256": "f5dc3771462274bb8ca92d859c643d35281419aa178eae8591263a4ad8b1c4a0"
+        },
+        "gypsum_normal.dds": {
+          "path": "textures/gypsum_normal.dds",
+          "bytes": 87556,
+          "sha256": "f87e926104c0031bd8a1a4d0318434d630fe66ba72aede35dfe38c03e65fe129"
+        },
+        "arh_gypsum.dds": {
+          "path": "textures/arh_gypsum.dds",
+          "bytes": 87556,
+          "sha256": "acc684b2f8a613f195f2e4b56c90312b2fe2d06ed074af697a0a3660160a871f"
+        },
+        "mat_gypsum.dds": {
+          "path": "textures/mat_gypsum.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "hydrogen",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/hydrogen",
+      "source_id": "682",
+      "source_title": "Dust Cloud",
+      "source_author": "muhuk",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/hydrogen/hydrogen.ptex",
+      "files": {
+        "hydrogen.dds": {
+          "path": "textures/hydrogen.dds",
+          "bytes": 87556,
+          "sha256": "c3aab20dc0f3ea808ba4086460929ad2481350f8f8409aaf0a1077ee4441f8fc"
+        },
+        "hydrogen_normal.dds": {
+          "path": "textures/hydrogen_normal.dds",
+          "bytes": 87556,
+          "sha256": "84c7b322a6bb0882ef5b257ae947ee6387cc8b6f8bbcbf1b5458419f0f4f611e"
+        },
+        "arh_hydrogen.dds": {
+          "path": "textures/arh_hydrogen.dds",
+          "bytes": 87556,
+          "sha256": "098556ca9745006fe6446170131cd37410a1abb7c3b8208b1c6c2cdccc324e97"
+        },
+        "mat_hydrogen.dds": {
+          "path": "textures/mat_hydrogen.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "ice",
+      "placeholder": true,
+      "family": "cavern",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/ice",
+      "source_id": "514",
+      "source_title": "Iceberg",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "translucent-fake",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/ice/ice.ptex",
+      "files": {
+        "ice.dds": {
+          "path": "textures/ice.dds",
+          "bytes": 87556,
+          "sha256": "906ce95f9028a3849e3bf53d24fbe8e0518d4283fb9fe2658b3553d67540d4f7"
+        },
+        "ice_normal.dds": {
+          "path": "textures/ice_normal.dds",
+          "bytes": 87556,
+          "sha256": "d8f2e73779048e52a3c5248570d11de68af6de8b441a0d165c18cdf499a9d160"
+        },
+        "arh_ice.dds": {
+          "path": "textures/arh_ice.dds",
+          "bytes": 87556,
+          "sha256": "c936776c78177e3db7ece5e3a00b6d56e2350df8af86fda20f20b6dc2ddedef7"
+        },
+        "mat_ice.dds": {
+          "path": "textures/mat_ice.dds",
+          "bytes": 87556,
+          "sha256": "fcb70556e4186cb5e8f3967baea7468604f3f48f3aab9a5459c3746d2b1120d7"
+        }
+      }
+    },
+    {
+      "id": "iron",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/iron",
+      "source_id": "680",
+      "source_title": "Battered Armor",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "ao"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/iron/iron.ptex",
+      "files": {
+        "iron.dds": {
+          "path": "textures/iron.dds",
+          "bytes": 87556,
+          "sha256": "3654115661421c8ce527ad7af2790cebaa5740d628d0cca23c7c0f577f721cfa"
+        },
+        "iron_normal.dds": {
+          "path": "textures/iron_normal.dds",
+          "bytes": 87556,
+          "sha256": "31653093b9bc44c448a8e66842b8fb4a7e87f9b52a3b11cf5b1a244649a08c19"
+        },
+        "arh_iron.dds": {
+          "path": "textures/arh_iron.dds",
+          "bytes": 87556,
+          "sha256": "4f0b8e6691c7891bfee42d39b1e589b0f0c79595d5b1b122df0765970698d294"
+        },
+        "mat_iron.dds": {
+          "path": "textures/mat_iron.dds",
+          "bytes": 87556,
+          "sha256": "713d3ba383afe5127793911a949f8f312902043003858b03aeaceb7ac8bc6b96"
+        }
+      }
+    },
+    {
+      "id": "iron_ore",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/iron_ore",
+      "source_id": "371",
+      "source_title": "Simple Layered Rock",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "ore-vein"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/iron_ore/iron_ore.ptex",
+      "files": {
+        "iron_ore.dds": {
+          "path": "textures/iron_ore.dds",
+          "bytes": 87556,
+          "sha256": "5b3f72255413e83bda1c75c5244c090146a5b29d140be21b40dc9f39b63d7160"
+        },
+        "iron_ore_normal.dds": {
+          "path": "textures/iron_ore_normal.dds",
+          "bytes": 87556,
+          "sha256": "a8c14bd5f2db3520a648feb5775dbc95ccd9f22b753ce90ab68c4df6282ea03c"
+        },
+        "arh_iron_ore.dds": {
+          "path": "textures/arh_iron_ore.dds",
+          "bytes": 87556,
+          "sha256": "7cedbdc4e469b795a2222e35d3891377c3b58ed2beb952dcc1fb5c338b19abeb"
+        },
+        "mat_iron_ore.dds": {
+          "path": "textures/mat_iron_ore.dds",
+          "bytes": 87556,
+          "sha256": "69ac53e2268b997e5824603050652315eeb08b62eddb8c9e7f33732b566ede8a"
+        }
+      }
+    },
+    {
+      "id": "laterite",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/laterite",
+      "source_id": "615",
+      "source_title": "Stylized Dirt",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "dirt-composite",
+        "bedded-sediment"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/laterite/laterite.ptex",
+      "files": {
+        "laterite.dds": {
+          "path": "textures/laterite.dds",
+          "bytes": 87556,
+          "sha256": "00213cb27f6b8aee3471118b84f24c9cfd0e950e67e71cd38f79e9592d231303"
+        },
+        "laterite_normal.dds": {
+          "path": "textures/laterite_normal.dds",
+          "bytes": 87556,
+          "sha256": "0da9acd88a22b889c73cd6fb261a5dc0d6db3cd11b8943d48c64691a08aa8e65"
+        },
+        "arh_laterite.dds": {
+          "path": "textures/arh_laterite.dds",
+          "bytes": 87556,
+          "sha256": "2e2e1c311f7cb339d3756b57e847e2aa3154330667aac56460f3b44eca1d5dab"
+        },
+        "mat_laterite.dds": {
+          "path": "textures/mat_laterite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "limestone",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/limestone",
+      "source_id": "1423",
+      "source_title": "Stylized Limestone Cliff",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "bedded-sediment",
+        "cavity-ao"
+      ],
+      "fallback_channels": [],
+      "rendered_by": "material-maker-1.8-patched",
+      "graph": "kb/community-generated/limestone/limestone.ptex",
+      "files": {
+        "limestone.dds": {
+          "path": "textures/limestone.dds",
+          "bytes": 87556,
+          "sha256": "82dbf220c4b7b43528dc3a8e0ac0cfaa70d03a54229abfcd2b80ddb61c795d65"
+        },
+        "limestone_normal.dds": {
+          "path": "textures/limestone_normal.dds",
+          "bytes": 87556,
+          "sha256": "baa8234090c0c5af946abd5c27b1a59276a46d623c47ec313346e5cd0208cd60"
+        },
+        "arh_limestone.dds": {
+          "path": "textures/arh_limestone.dds",
+          "bytes": 87556,
+          "sha256": "5491fc0bf561133e5d9d54e26867edca2cb2977a9b7a7c11b34c4af9cc6b27ca"
+        },
+        "mat_limestone.dds": {
+          "path": "textures/mat_limestone.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "magma",
+      "placeholder": true,
+      "family": "cavern",
+      "representation": "particle",
+      "color_rgba": "FFFFFFC0",
+      "source_maps": "kb/community-generated/magma",
+      "source_id": "738",
+      "source_title": "Floating magma rocks",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "emissive-fissure",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/magma/magma.ptex",
+      "files": {
+        "magma.dds": {
+          "path": "textures/magma.dds",
+          "bytes": 87556,
+          "sha256": "d937664cd78d01eb18ba818d99ee277077e49c3f02a0e2dfad9a4f8d07647467"
+        },
+        "magma_normal.dds": {
+          "path": "textures/magma_normal.dds",
+          "bytes": 87556,
+          "sha256": "b6feb8a2d9c0486a6056a161226d336d4ca3e24c7546bb0d1a8c301f862123b8"
+        },
+        "arh_magma.dds": {
+          "path": "textures/arh_magma.dds",
+          "bytes": 87556,
+          "sha256": "f5a1ae9f90da46eec022788432c4c25f8784c6ef1d543e205ebe3dcf4574b61c"
+        },
+        "mat_magma.dds": {
+          "path": "textures/mat_magma.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "magma_rock",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/magma_rock",
+      "source_id": "1103",
+      "source_title": "Magma rocks",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "emissive-fissure",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/magma_rock/magma_rock.ptex",
+      "files": {
+        "magma_rock.dds": {
+          "path": "textures/magma_rock.dds",
+          "bytes": 87556,
+          "sha256": "0d0b475ed121c8b9d88da69591804f386cb358cc3ca51ae51bf0f6b888c27099"
+        },
+        "magma_rock_normal.dds": {
+          "path": "textures/magma_rock_normal.dds",
+          "bytes": 87556,
+          "sha256": "ca18d9404c2374db1837f67a4bfe5ba6e756905df925e2888d01677ee456e686"
+        },
+        "arh_magma_rock.dds": {
+          "path": "textures/arh_magma_rock.dds",
+          "bytes": 87556,
+          "sha256": "496eb81dafffa9def65e17f5b8695d49d7ae0ef64fb01b8379329e2706e008dd"
+        },
+        "mat_magma_rock.dds": {
+          "path": "textures/mat_magma_rock.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "masonry",
+      "placeholder": true,
+      "family": "manufactured",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/masonry",
+      "source_id": "214",
+      "source_title": "Stylized brick wall",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "brick-bond",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/masonry/masonry.ptex",
+      "files": {
+        "masonry.dds": {
+          "path": "textures/masonry.dds",
+          "bytes": 87556,
+          "sha256": "d1354732c1097409b46cf488de2b9b3205a8e74e9fe10216cbf762f20865e7ba"
+        },
+        "masonry_normal.dds": {
+          "path": "textures/masonry_normal.dds",
+          "bytes": 87556,
+          "sha256": "3913ae6e01d27638f15dded8dfd1ff77ce70ea7b1ba943bc6b15ada2d64931e9"
+        },
+        "arh_masonry.dds": {
+          "path": "textures/arh_masonry.dds",
+          "bytes": 87556,
+          "sha256": "e6354f30a01834397cc10bf92216504a55e8fe860bf74d9980f663f98e89af5b"
+        },
+        "mat_masonry.dds": {
+          "path": "textures/mat_masonry.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "natural_gas",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/natural_gas",
+      "source_id": "988",
+      "source_title": "Wet coastal sand",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/natural_gas/natural_gas.ptex",
+      "files": {
+        "natural_gas.dds": {
+          "path": "textures/natural_gas.dds",
+          "bytes": 87556,
+          "sha256": "bada6515a43f38763638b0d3e9d85a6f28f03d3e0cf24c3b9313783dbfba6cca"
+        },
+        "natural_gas_normal.dds": {
+          "path": "textures/natural_gas_normal.dds",
+          "bytes": 87556,
+          "sha256": "8ecd3f6d24210cc4fe6b237656ae5f9d6f9374e105fa2e6f1ccf1e73471d5075"
+        },
+        "arh_natural_gas.dds": {
+          "path": "textures/arh_natural_gas.dds",
+          "bytes": 87556,
+          "sha256": "b376c2a30578c7559dd47ce4289a2028c668b600fd8d3486dc1e5df4c36437b9"
+        },
+        "mat_natural_gas.dds": {
+          "path": "textures/mat_natural_gas.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "obsidian",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/obsidian",
+      "source_id": "1103",
+      "source_title": "Magma rocks",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "conchoidal-glass-scars",
+        "painterly-kuwahara"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/obsidian/obsidian.ptex",
+      "files": {
+        "obsidian.dds": {
+          "path": "textures/obsidian.dds",
+          "bytes": 87556,
+          "sha256": "4a52cea6073720157d74ac9d339cc3b877444c6265fe08485e93bdd2d1c5f070"
+        },
+        "obsidian_normal.dds": {
+          "path": "textures/obsidian_normal.dds",
+          "bytes": 87556,
+          "sha256": "07f3d1bbda077b5d60c9dec6b14c67cdbd7cb99fd76262798efd701550ef9342"
+        },
+        "arh_obsidian.dds": {
+          "path": "textures/arh_obsidian.dds",
+          "bytes": 87556,
+          "sha256": "3e3160defff0236e0ec62c488dd7a13af5a779dcde18c28c075d97be9cd609ce"
+        },
+        "mat_obsidian.dds": {
+          "path": "textures/mat_obsidian.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "oxygen",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/oxygen",
+      "source_id": "177",
+      "source_title": "White Marble",
+      "source_author": "Maurehago",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/oxygen/oxygen.ptex",
+      "files": {
+        "oxygen.dds": {
+          "path": "textures/oxygen.dds",
+          "bytes": 87556,
+          "sha256": "331028e8f77cec00f45b96bb334268963e521512a9f5aa8d75f4fde78df375ef"
+        },
+        "oxygen_normal.dds": {
+          "path": "textures/oxygen_normal.dds",
+          "bytes": 87556,
+          "sha256": "c82c95e9f46c608183ef2950e594a13fb0825d1158fe2413b6cbea35c221fbed"
+        },
+        "arh_oxygen.dds": {
+          "path": "textures/arh_oxygen.dds",
+          "bytes": 87556,
+          "sha256": "48221cfbb6a9563d9f87eff645a424e70403f3c6c879a1b02e7c5795687a1fd4"
+        },
+        "mat_oxygen.dds": {
+          "path": "textures/mat_oxygen.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "pebbles",
+      "placeholder": true,
+      "family": "muck",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/pebbles",
+      "source_id": "1730",
+      "source_title": "Bloody pebbles",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/pebbles/pebbles.ptex",
+      "files": {
+        "pebbles.dds": {
+          "path": "textures/pebbles.dds",
+          "bytes": 87556,
+          "sha256": "c97ffb51e86ef7993beaba37047059e0d09312f228b5d05ecdfb8bf3ee5d5d59"
+        },
+        "pebbles_normal.dds": {
+          "path": "textures/pebbles_normal.dds",
+          "bytes": 87556,
+          "sha256": "9a17cb17bc537fae8b6d22613d993bddca78eed6898afed1986232f430eac423"
+        },
+        "arh_pebbles.dds": {
+          "path": "textures/arh_pebbles.dds",
+          "bytes": 87556,
+          "sha256": "465e86f116d35b93659c4b3581652b4b9793d73df6b3973196e7f6dd4ae0785d"
+        },
+        "mat_pebbles.dds": {
+          "path": "textures/mat_pebbles.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "phosphorite",
+      "placeholder": true,
+      "family": "rusted_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/phosphorite",
+      "source_id": "73",
+      "source_title": "Interesting Rock",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "scatter-pebbles",
+        "metal-mask"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/phosphorite/phosphorite.ptex",
+      "files": {
+        "phosphorite.dds": {
+          "path": "textures/phosphorite.dds",
+          "bytes": 87556,
+          "sha256": "1e259c62caa806ce0b2ebb431211f0506ba5e844c37b483ed15d1ef45393f69c"
+        },
+        "phosphorite_normal.dds": {
+          "path": "textures/phosphorite_normal.dds",
+          "bytes": 87556,
+          "sha256": "1c0b6a633dc57b2bfc8b871030f7fcfa3de8474fe8bf003e32409c56b9573c66"
+        },
+        "arh_phosphorite.dds": {
+          "path": "textures/arh_phosphorite.dds",
+          "bytes": 87556,
+          "sha256": "b33ac9246d90fb809b7210acfce64c16604fb42794d4a6ddb1245890764929b1"
+        },
+        "mat_phosphorite.dds": {
+          "path": "textures/mat_phosphorite.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "polluted_ice",
+      "placeholder": true,
+      "family": "cavern",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/polluted_ice",
+      "source_id": "514",
+      "source_title": "Iceberg",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "translucent-fake",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/polluted_ice/polluted_ice.ptex",
+      "files": {
+        "polluted_ice.dds": {
+          "path": "textures/polluted_ice.dds",
+          "bytes": 87556,
+          "sha256": "5f7f1c2277ac6be8a7cc380eed6e57c585cd3d951c603bf52bbed22b0d34004b"
+        },
+        "polluted_ice_normal.dds": {
+          "path": "textures/polluted_ice_normal.dds",
+          "bytes": 87556,
+          "sha256": "ba59aa26c9d885ecf25b12524b13c167a2c20c0965c945b3a42a8219bb240d1a"
+        },
+        "arh_polluted_ice.dds": {
+          "path": "textures/arh_polluted_ice.dds",
+          "bytes": 87556,
+          "sha256": "0958f1c3732bd89ef1a79fce917dbcb079f8980f66a22072d7e2d7d3732bc198"
+        },
+        "mat_polluted_ice.dds": {
+          "path": "textures/mat_polluted_ice.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "polluted_oxygen",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/polluted_oxygen",
+      "source_id": "985",
+      "source_title": "Grass clumps",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/polluted_oxygen/polluted_oxygen.ptex",
+      "files": {
+        "polluted_oxygen.dds": {
+          "path": "textures/polluted_oxygen.dds",
+          "bytes": 87556,
+          "sha256": "a82a49c64932136a67e1618f34a52aaca372afd82645bc7b0931c17046e64b59"
+        },
+        "polluted_oxygen_normal.dds": {
+          "path": "textures/polluted_oxygen_normal.dds",
+          "bytes": 87556,
+          "sha256": "322f63c2f14cca4d5788e21b006111119448e920d04331818ddf91d2aa3080e0"
+        },
+        "arh_polluted_oxygen.dds": {
+          "path": "textures/arh_polluted_oxygen.dds",
+          "bytes": 87556,
+          "sha256": "133642165021ba7e19866f0e6334164c77dfd0d5ece0bde1f40ee72e2cb23cd0"
+        },
+        "mat_polluted_oxygen.dds": {
+          "path": "textures/mat_polluted_oxygen.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "polluted_water",
+      "placeholder": true,
+      "family": "water",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/polluted_water",
+      "source_id": "876",
+      "source_title": "Toxic acid",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "water-ripples"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/polluted_water/polluted_water.ptex",
+      "files": {
+        "polluted_water.dds": {
+          "path": "textures/polluted_water.dds",
+          "bytes": 87556,
+          "sha256": "d20b13fdd97c8cfe9262323307c7973d1fbd0c230a4e2ea7389d55ccec790e3e"
+        },
+        "polluted_water_normal.dds": {
+          "path": "textures/polluted_water_normal.dds",
+          "bytes": 87556,
+          "sha256": "64900fa6f6ce7f697969cd3fdff8e6bd4e87f821a9e45e7a39c1b208f3ea24d9"
+        },
+        "arh_polluted_water.dds": {
+          "path": "textures/arh_polluted_water.dds",
+          "bytes": 87556,
+          "sha256": "323a9236d8fbc5387c96e7b4fbfd7c949e5b16ec04054becb2ac8882d5215e11"
+        },
+        "mat_polluted_water.dds": {
+          "path": "textures/mat_polluted_water.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "pumice",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/pumice",
+      "source_id": "1104",
+      "source_title": "Infected rock",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "vesicular-pumice",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/pumice/pumice.ptex",
+      "files": {
+        "pumice.dds": {
+          "path": "textures/pumice.dds",
+          "bytes": 87556,
+          "sha256": "85dc497966770e2a9a8f2a6024fb1538ce700bc0628cc40e78b12f252685784a"
+        },
+        "pumice_normal.dds": {
+          "path": "textures/pumice_normal.dds",
+          "bytes": 87556,
+          "sha256": "cb3d2615d914adea23314076b53563d40aab73bdbe28d3dc21a8651bd0673cb3"
+        },
+        "arh_pumice.dds": {
+          "path": "textures/arh_pumice.dds",
+          "bytes": 87556,
+          "sha256": "6ef502448097aafa4de9b24dc2ee53d45f33562b471e4a54301f34aa1bf3c5d2"
+        },
+        "mat_pumice.dds": {
+          "path": "textures/mat_pumice.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "regolith",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/regolith",
+      "source_id": "278",
+      "source_title": "Moon",
+      "source_author": "dash",
+      "source_license": "CC-BY-SA",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/regolith/regolith.ptex",
+      "files": {
+        "regolith.dds": {
+          "path": "textures/regolith.dds",
+          "bytes": 87556,
+          "sha256": "6c7607532977be6d6f13caa9704d7d7ec279f0faa63524a43e3e7701d9261dd5"
+        },
+        "regolith_normal.dds": {
+          "path": "textures/regolith_normal.dds",
+          "bytes": 87556,
+          "sha256": "94d18bb85bc3666025f65c015b9297286cb2b54dffdc5548b90f27712d9b6ae5"
+        },
+        "arh_regolith.dds": {
+          "path": "textures/arh_regolith.dds",
+          "bytes": 87556,
+          "sha256": "f9341f1f411666a0de19c3c1fc9ca5d856cfa7a91a7dfe9842d9b6c203e2f8e8"
+        },
+        "mat_regolith.dds": {
+          "path": "textures/mat_regolith.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "ruby",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/ruby",
+      "source_id": "1106",
+      "source_title": "Sulfur crystals",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/ruby/ruby.ptex",
+      "files": {
+        "ruby.dds": {
+          "path": "textures/ruby.dds",
+          "bytes": 87556,
+          "sha256": "935c8745c1a436bb39d5a1de84e74f08fe3cc23c21d1b2ec367c08ae74c7e279"
+        },
+        "ruby_normal.dds": {
+          "path": "textures/ruby_normal.dds",
+          "bytes": 87556,
+          "sha256": "d57238b3aab0d11d69cabb34b4dfa723a2725eb8d4e73e1f6831d2f4b861912f"
+        },
+        "arh_ruby.dds": {
+          "path": "textures/arh_ruby.dds",
+          "bytes": 87556,
+          "sha256": "3c5e6d46706a2f28a0d3a39f2eb765e12b3eb89634a83878d1cae34f9b664ee1"
+        },
+        "mat_ruby.dds": {
+          "path": "textures/mat_ruby.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "rust",
+      "placeholder": true,
+      "family": "rusted_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/rust",
+      "source_id": "1241",
+      "source_title": "Realistic Rust",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "height-first-stack",
+        "roughness-from-mask"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/rust/rust.ptex",
+      "files": {
+        "rust.dds": {
+          "path": "textures/rust.dds",
+          "bytes": 87556,
+          "sha256": "4ef215ffdfdef0d6e72f26c9398afea4b31c179663a9ee693eefa7c13f10466d"
+        },
+        "rust_normal.dds": {
+          "path": "textures/rust_normal.dds",
+          "bytes": 87556,
+          "sha256": "915a0a25b846dbd2f7f93073696cbdb92ebe093fb4d1de23d30acd4dceb0c287"
+        },
+        "arh_rust.dds": {
+          "path": "textures/arh_rust.dds",
+          "bytes": 87556,
+          "sha256": "c7a5f3dbdbb59be03f7c403c7f28c09ce6e504ab6768d722b2648c0d5ae71bb0"
+        },
+        "mat_rust.dds": {
+          "path": "textures/mat_rust.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "salt",
+      "placeholder": true,
+      "family": "halite",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/salt",
+      "source_id": "1119",
+      "source_title": "Crystalline Scree",
+      "source_author": "NotArme",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "hard-edge-posterize",
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/salt/salt.ptex",
+      "files": {
+        "salt.dds": {
+          "path": "textures/salt.dds",
+          "bytes": 87556,
+          "sha256": "be6f6b88c2637b94373e00c6e6c0e9104dbc608f7016d4fee97aab8af54aa883"
+        },
+        "salt_normal.dds": {
+          "path": "textures/salt_normal.dds",
+          "bytes": 87556,
+          "sha256": "aaa195f2b0faccc9448ad20297c065b1f7c3954d3839b336efa943876ac3dc73"
+        },
+        "arh_salt.dds": {
+          "path": "textures/arh_salt.dds",
+          "bytes": 87556,
+          "sha256": "5d29c2cd6711e4a2ab896c72b3743df27799f64543afa8bd162fd8a60c971fc8"
+        },
+        "mat_salt.dds": {
+          "path": "textures/mat_salt.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "sand",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/sand",
+      "source_id": "1522",
+      "source_title": "Stylized Sand",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/sand/sand.ptex",
+      "files": {
+        "sand.dds": {
+          "path": "textures/sand.dds",
+          "bytes": 87556,
+          "sha256": "3f956abdf378cc42fa6edb93d1dcfadbe77c1e220e2f590f7f283b10a2a9bd4b"
+        },
+        "sand_normal.dds": {
+          "path": "textures/sand_normal.dds",
+          "bytes": 87556,
+          "sha256": "d86d84166a52a2eae7776004bb4dc5a0413d13e5d79ba80019bf622e8a7a3338"
+        },
+        "arh_sand.dds": {
+          "path": "textures/arh_sand.dds",
+          "bytes": 87556,
+          "sha256": "22110410bedc4bc7230323a084c21349165157200200e51fb2dbe3565332e037"
+        },
+        "mat_sand.dds": {
+          "path": "textures/mat_sand.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "sandstone",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/sandstone",
+      "source_id": "722",
+      "source_title": "Sandstone cliff",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "bedded-sediment",
+        "cross-bed-laminae",
+        "height-first-stack"
+      ],
+      "fallback_channels": [],
+      "rendered_by": "material-maker-1.8-patched",
+      "graph": "kb/community-generated/sandstone/sandstone.ptex",
+      "files": {
+        "sandstone.dds": {
+          "path": "textures/sandstone.dds",
+          "bytes": 87556,
+          "sha256": "a0da90793b9df081d5051b4a815d1616a651d3baa38503fdebc495e53095dcda"
+        },
+        "sandstone_normal.dds": {
+          "path": "textures/sandstone_normal.dds",
+          "bytes": 87556,
+          "sha256": "930bc7b58a220e75ec321208da98607431f008987da116b958e21e06da702f09"
+        },
+        "arh_sandstone.dds": {
+          "path": "textures/arh_sandstone.dds",
+          "bytes": 87556,
+          "sha256": "feb7891588d054d014092b18e81703132a36ac467082964b520d7514b2d918d6"
+        },
+        "mat_sandstone.dds": {
+          "path": "textures/mat_sandstone.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "shale",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/shale",
+      "source_id": "1181",
+      "source_title": "Stylized Strata Rock",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "fissile-shale-plates",
+        "bedded-sediment"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/shale/shale.ptex",
+      "files": {
+        "shale.dds": {
+          "path": "textures/shale.dds",
+          "bytes": 87556,
+          "sha256": "13c7b05d0dcf74e00edfa6809cd960aeae6bb14a358ff784b254c5391f212c09"
+        },
+        "shale_normal.dds": {
+          "path": "textures/shale_normal.dds",
+          "bytes": 87556,
+          "sha256": "f7660a85431b62b1e4217181331dbe1f2d7d5bede73fd4463287b024041614d6"
+        },
+        "arh_shale.dds": {
+          "path": "textures/arh_shale.dds",
+          "bytes": 87556,
+          "sha256": "30f2f41ab064b67796f4d7458393929f3ccf0c983bb9fd83f885813a01d04b75"
+        },
+        "mat_shale.dds": {
+          "path": "textures/mat_shale.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "showcase_housing",
+      "placeholder": true,
+      "family": "manufactured",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/showcase_housing",
+      "source_id": "567",
+      "source_title": "Square Metal Panels Bolted",
+      "source_author": "muhuk",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/showcase_housing/showcase_housing.ptex",
+      "files": {
+        "showcase_housing.dds": {
+          "path": "textures/showcase_housing.dds",
+          "bytes": 87556,
+          "sha256": "6a1ffd67916abba47b7c9ddcde165e89b3c6eaedad27dd5425484a7f17c60a51"
+        },
+        "showcase_housing_normal.dds": {
+          "path": "textures/showcase_housing_normal.dds",
+          "bytes": 87556,
+          "sha256": "ed237bdb1975768b020d929a35f15510783f697c77ee520b93f72d827b5f82ac"
+        },
+        "arh_showcase_housing.dds": {
+          "path": "textures/arh_showcase_housing.dds",
+          "bytes": 87556,
+          "sha256": "bb9709062f480d97f9a0c88e3c7dbb69777ae77f6671d852fa7422a1d3f5a88f"
+        },
+        "mat_showcase_housing.dds": {
+          "path": "textures/mat_showcase_housing.dds",
+          "bytes": 87556,
+          "sha256": "9ca175deea32eb41a437a699e8f806e2f0c75eb5d7c17ba4564f5da807764c1a"
+        }
+      }
+    },
+    {
+      "id": "showcase_pipe_horizontal",
+      "placeholder": true,
+      "family": "manufactured",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/showcase_pipe_horizontal",
+      "source_id": "359",
+      "source_title": "Pipe trim sheet",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "emissive"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/showcase_pipe_horizontal/showcase_pipe_horizontal.ptex",
+      "files": {
+        "showcase_pipe_horizontal.dds": {
+          "path": "textures/showcase_pipe_horizontal.dds",
+          "bytes": 87556,
+          "sha256": "ba0e2410b556a2b4fd82995739a7751f2ce9fa53535edadced991e9d6244106f"
+        },
+        "showcase_pipe_horizontal_normal.dds": {
+          "path": "textures/showcase_pipe_horizontal_normal.dds",
+          "bytes": 87556,
+          "sha256": "b0bcf0416563eebc89226ae61f976201f62a1736dc43f335760b004056895eac"
+        },
+        "arh_showcase_pipe_horizontal.dds": {
+          "path": "textures/arh_showcase_pipe_horizontal.dds",
+          "bytes": 87556,
+          "sha256": "f7f66b11a20dfe5d3a06594b35a6cb3496e1e44d6d11f1a07da9d2e56fdf62c9"
+        },
+        "mat_showcase_pipe_horizontal.dds": {
+          "path": "textures/mat_showcase_pipe_horizontal.dds",
+          "bytes": 87556,
+          "sha256": "c0e075e489d318edcdf5f6e30344c710c7347c8c9dd21b789a57e60f17cbb117"
+        }
+      }
+    },
+    {
+      "id": "showcase_pipe_vertical",
+      "placeholder": true,
+      "family": "manufactured",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/showcase_pipe_vertical",
+      "source_id": "550",
+      "source_title": "Pipe Patterns",
+      "source_author": "Arnklit",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "height",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/showcase_pipe_vertical/showcase_pipe_vertical.ptex",
+      "files": {
+        "showcase_pipe_vertical.dds": {
+          "path": "textures/showcase_pipe_vertical.dds",
+          "bytes": 87556,
+          "sha256": "b60aff228c1ab643028271efe6973ed62bdb9d815cf1704d96d7c96e49b78947"
+        },
+        "showcase_pipe_vertical_normal.dds": {
+          "path": "textures/showcase_pipe_vertical_normal.dds",
+          "bytes": 87556,
+          "sha256": "b5c9b22630cdfb66940264257395274cf04d7c8afaf1793b62c40f9e1b28f16a"
+        },
+        "arh_showcase_pipe_vertical.dds": {
+          "path": "textures/arh_showcase_pipe_vertical.dds",
+          "bytes": 87556,
+          "sha256": "5c629d423d5308ed008a1d19404819a05a769065e4d99b44c7a34caa824825e9"
+        },
+        "mat_showcase_pipe_vertical.dds": {
+          "path": "textures/mat_showcase_pipe_vertical.dds",
+          "bytes": 87556,
+          "sha256": "6ae4411f8aadddd4ddeac3a041222474e7a313724e0d5a975ad4286e6f55123f"
+        }
+      }
+    },
+    {
+      "id": "slime",
+      "placeholder": true,
+      "family": "muck",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/slime",
+      "source_id": "981",
+      "source_title": "Spider eggs",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "translucent-fake",
+        "roughness-from-mask"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/slime/slime.ptex",
+      "files": {
+        "slime.dds": {
+          "path": "textures/slime.dds",
+          "bytes": 87556,
+          "sha256": "9a3aef68767fa78c820bc8ff6277ac73f4789daede8baa400add17f985115dce"
+        },
+        "slime_normal.dds": {
+          "path": "textures/slime_normal.dds",
+          "bytes": 87556,
+          "sha256": "356918a1fab43752b23f9b517e03746f4aaa5d43f96966c076ae30bf2a5e6a51"
+        },
+        "arh_slime.dds": {
+          "path": "textures/arh_slime.dds",
+          "bytes": 87556,
+          "sha256": "87aa20554ead9eb7b61e5a449e17b9bf0b0406a79b330a0baacb5c0aeba2a16f"
+        },
+        "mat_slime.dds": {
+          "path": "textures/mat_slime.dds",
+          "bytes": 87556,
+          "sha256": "1719c949d0fef160a2937698cb5b55d67c97a01ac37db79c42647b0f8cdcc03b"
+        }
+      }
+    },
+    {
+      "id": "snow",
+      "placeholder": true,
+      "family": "sediment",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/snow",
+      "source_id": "1522",
+      "source_title": "Stylized Sand",
+      "source_author": "rubberduck",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "sand-ripples"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/snow/snow.ptex",
+      "files": {
+        "snow.dds": {
+          "path": "textures/snow.dds",
+          "bytes": 87556,
+          "sha256": "f451195e5bf09952fd5cee686d2404f49dd71a90a098096bcd5e3835712c7da2"
+        },
+        "snow_normal.dds": {
+          "path": "textures/snow_normal.dds",
+          "bytes": 87556,
+          "sha256": "d86d84166a52a2eae7776004bb4dc5a0413d13e5d79ba80019bf622e8a7a3338"
+        },
+        "arh_snow.dds": {
+          "path": "textures/arh_snow.dds",
+          "bytes": 87556,
+          "sha256": "235d2e78d601cd08097a34123b27e18b5204aa13c2b5ed1786c49951b0719430"
+        },
+        "mat_snow.dds": {
+          "path": "textures/mat_snow.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "steam",
+      "placeholder": true,
+      "family": "gas",
+      "representation": "particle",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/steam",
+      "source_id": "643",
+      "source_title": "Stylized Stone Rocks",
+      "source_author": "Swiperino",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "height",
+        "metallic",
+        "normal",
+        "roughness"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/steam/steam.ptex",
+      "files": {
+        "steam.dds": {
+          "path": "textures/steam.dds",
+          "bytes": 87556,
+          "sha256": "c2b5644ab674c71e9a76c11283e41c53e6819dc10ae38cf3133d5a5216e25819"
+        },
+        "steam_normal.dds": {
+          "path": "textures/steam_normal.dds",
+          "bytes": 87556,
+          "sha256": "013a7789e95bf48e3c3b0d75bee326cfd613d7e40e5a49011ac8222dab6d2dc3"
+        },
+        "arh_steam.dds": {
+          "path": "textures/arh_steam.dds",
+          "bytes": 87556,
+          "sha256": "a3ad7dc074957ccd9506b20d3ea7f58e728d864d5a4856b08148c7c59001ee27"
+        },
+        "mat_steam.dds": {
+          "path": "textures/mat_steam.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "sulfur",
+      "placeholder": true,
+      "family": "rusted_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/sulfur",
+      "source_id": "1106",
+      "source_title": "Sulfur crystals",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "hard-edge-posterize",
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/sulfur/sulfur.ptex",
+      "files": {
+        "sulfur.dds": {
+          "path": "textures/sulfur.dds",
+          "bytes": 87556,
+          "sha256": "8480fde650a4ee4aa4d397bc081f714f881b115b5382fe5b313ac49752e4c273"
+        },
+        "sulfur_normal.dds": {
+          "path": "textures/sulfur_normal.dds",
+          "bytes": 87556,
+          "sha256": "7e27a7a713dee295d729d51445633ab20df24bd49cc1dff3e9a54a84bbe0d08a"
+        },
+        "arh_sulfur.dds": {
+          "path": "textures/arh_sulfur.dds",
+          "bytes": 87556,
+          "sha256": "f276f14e2ba80db57e6ac02d0ee14892b12580331c841c3ac670e0d74692dc4d"
+        },
+        "mat_sulfur.dds": {
+          "path": "textures/mat_sulfur.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "tuff",
+      "placeholder": true,
+      "family": "dark_rock",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/tuff",
+      "source_id": "517",
+      "source_title": "Arizona Sandstone",
+      "source_author": "pemguin005",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "vesicular-pumice",
+        "cavity-ao"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "metallic",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/tuff/tuff.ptex",
+      "files": {
+        "tuff.dds": {
+          "path": "textures/tuff.dds",
+          "bytes": 87556,
+          "sha256": "aa9dd75839804966c2382d111a4481c2f2836d1a825769b1832750f0306ebf8b"
+        },
+        "tuff_normal.dds": {
+          "path": "textures/tuff_normal.dds",
+          "bytes": 87556,
+          "sha256": "ce2105de2e7bac4cbba391699cbd0b81e10fff87052705328067c029d9069b5c"
+        },
+        "arh_tuff.dds": {
+          "path": "textures/arh_tuff.dds",
+          "bytes": 87556,
+          "sha256": "49d0c777752d09f8396d90d81ea6c28edb88be75d77833b7218682fda00040b9"
+        },
+        "mat_tuff.dds": {
+          "path": "textures/mat_tuff.dds",
+          "bytes": 87556,
+          "sha256": "be1f9292f1882fc08f2863166180dd241ff25f542b07108e496c42397cc28852"
+        }
+      }
+    },
+    {
+      "id": "uranium_ore",
+      "placeholder": true,
+      "family": "crystal",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/uranium_ore",
+      "source_id": "998",
+      "source_title": "Kryptonite",
+      "source_author": "Tarox",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "emissive-mask",
+        "exposed-crystal-pockets"
+      ],
+      "fallback_channels": [
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/uranium_ore/uranium_ore.ptex",
+      "files": {
+        "uranium_ore.dds": {
+          "path": "textures/uranium_ore.dds",
+          "bytes": 87556,
+          "sha256": "6f12d43ed800184cc59f665fa991d3b23abe2e057bf3a585b02111f9059761d6"
+        },
+        "uranium_ore_normal.dds": {
+          "path": "textures/uranium_ore_normal.dds",
+          "bytes": 87556,
+          "sha256": "691f6d89f9f4442d9cb56a011a0bb72898997531f15b4c4030f6be2c5fe3b280"
+        },
+        "arh_uranium_ore.dds": {
+          "path": "textures/arh_uranium_ore.dds",
+          "bytes": 87556,
+          "sha256": "f00fb7471cf695aa860b96869302535706dc2b25435611ebd3d666027320ceb7"
+        },
+        "mat_uranium_ore.dds": {
+          "path": "textures/mat_uranium_ore.dds",
+          "bytes": 87556,
+          "sha256": "6ae4411f8aadddd4ddeac3a041222474e7a313724e0d5a975ad4286e6f55123f"
+        }
+      }
+    },
+    {
+      "id": "water",
+      "placeholder": true,
+      "family": "water",
+      "representation": "particle",
+      "color_rgba": "FFFFFF70",
+      "source_maps": "kb/community-generated/water",
+      "source_id": "487",
+      "source_title": "Stylized Water",
+      "source_author": "LumiNinja",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "water-ripples",
+        "tiling-safe-warp"
+      ],
+      "fallback_channels": [
+        "emissive",
+        "metallic"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/water/water.ptex",
+      "files": {
+        "water.dds": {
+          "path": "textures/water.dds",
+          "bytes": 87556,
+          "sha256": "1e90a6a57bb21c9d2001ef8e2d68063af04f5dde18db0cf4dc4bb9f167039242"
+        },
+        "water_normal.dds": {
+          "path": "textures/water_normal.dds",
+          "bytes": 87556,
+          "sha256": "6b10eaff1f35628c991b3da4de7f8f17a4341ecf40d7b4ee7018338ff9585f52"
+        },
+        "arh_water.dds": {
+          "path": "textures/arh_water.dds",
+          "bytes": 87556,
+          "sha256": "0e212089c45d58aa040bea6d1de959072c92ec3c55e406b0383b6f9295775505"
+        },
+        "mat_water.dds": {
+          "path": "textures/mat_water.dds",
+          "bytes": 87556,
+          "sha256": "49743cdad80b86cbce3ed4067f0ba5bb1afe573aaf88d59c0f7c6bfd08f52373"
+        }
+      }
+    },
+    {
+      "id": "wolframite",
+      "placeholder": true,
+      "family": "metal_ore",
+      "representation": "terrain",
+      "color_rgba": "FFFFFFFF",
+      "source_maps": "kb/community-generated/wolframite",
+      "source_id": "498",
+      "source_title": "Stylized Gray Rock Cliff",
+      "source_author": "wojtekpil",
+      "source_license": "CC0",
+      "recipe_cards": [
+        "metal-mask",
+        "edge-wear"
+      ],
+      "fallback_channels": [
+        "ao",
+        "emissive",
+        "normal"
+      ],
+      "rendered_by": "material-maker + fallback",
+      "graph": "kb/community-generated/wolframite/wolframite.ptex",
+      "files": {
+        "wolframite.dds": {
+          "path": "textures/wolframite.dds",
+          "bytes": 87556,
+          "sha256": "fc8ecfa542cd969f3b39db8c814e4cf2c86025a5d9e15d7dd240f64c76227d5a"
+        },
+        "wolframite_normal.dds": {
+          "path": "textures/wolframite_normal.dds",
+          "bytes": 87556,
+          "sha256": "3f39e2a4d749f4f9a4ba98b7d0676a7706c24e3d54726479717c726bf2167131"
+        },
+        "arh_wolframite.dds": {
+          "path": "textures/arh_wolframite.dds",
+          "bytes": 87556,
+          "sha256": "8de026b88b524e5f5fd92cfa1706f8ffa65fe02a073531326af6fb0a3554f7c3"
+        },
+        "mat_wolframite.dds": {
+          "path": "textures/mat_wolframite.dds",
+          "bytes": 87556,
+          "sha256": "61b35765749cfbed65e89271823eb8660de6544c778ac70a3030901af30cab18"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_albedo.png",
+      "seam_h": 0.038394,
+      "seam_v": 0.021569,
+      "interior_h": 0.098039,
+      "interior_v": 0.098039,
+      "ratio_h": 0.3916,
+      "ratio_v": 0.22,
+      "ratio_max": 0.3916,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_ao.png",
+      "seam_h": 0.001042,
+      "seam_v": 0.001869,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.2656,
+      "ratio_v": 0.4766,
+      "ratio_max": 0.4766,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_height.png",
+      "seam_h": 0.004335,
+      "seam_v": 0.007338,
+      "interior_h": 0.023529,
+      "interior_v": 0.027451,
+      "ratio_h": 0.1842,
+      "ratio_v": 0.2673,
+      "ratio_max": 0.2673,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_normal.png",
+      "seam_h": 0.002747,
+      "seam_v": 0.003819,
+      "interior_h": 0.015686,
+      "interior_v": 0.019608,
+      "ratio_h": 0.1751,
+      "ratio_v": 0.1948,
+      "ratio_max": 0.1948,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_roughness.png",
+      "seam_h": 0.023361,
+      "seam_v": 0.028631,
+      "interior_h": 0.113725,
+      "interior_v": 0.121569,
+      "ratio_h": 0.2054,
+      "ratio_v": 0.2355,
+      "ratio_max": 0.2355,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/iron_ore/iron_ore_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

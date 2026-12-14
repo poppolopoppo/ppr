@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_albedo.png",
+      "seam_h": 0.037663,
+      "seam_v": 0.030566,
+      "interior_h": 0.082353,
+      "interior_v": 0.082353,
+      "ratio_h": 0.4573,
+      "ratio_v": 0.3712,
+      "ratio_max": 0.4573,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_ao.png",
+      "seam_h": 0.001486,
+      "seam_v": 0.002941,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.1895,
+      "ratio_v": 0.375,
+      "ratio_max": 0.375,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_height.png",
+      "seam_h": 0.016299,
+      "seam_v": 0.018428,
+      "interior_h": 0.039216,
+      "interior_v": 0.039216,
+      "ratio_h": 0.4156,
+      "ratio_v": 0.4699,
+      "ratio_max": 0.4699,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_normal.png",
+      "seam_h": 0.0084,
+      "seam_v": 0.01396,
+      "interior_h": 0.031373,
+      "interior_v": 0.031373,
+      "ratio_h": 0.2677,
+      "ratio_v": 0.445,
+      "ratio_max": 0.445,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_roughness.png",
+      "seam_h": 0.040977,
+      "seam_v": 0.032828,
+      "interior_h": 0.215686,
+      "interior_v": 0.223529,
+      "ratio_h": 0.19,
+      "ratio_v": 0.1469,
+      "ratio_max": 0.19,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/ruby/ruby_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

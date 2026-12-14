@@ -1,0 +1,31 @@
+{
+  "id": "sulfur",
+  "source_id": "1106",
+  "seed": 1059,
+  "seed_applied": false,
+  "source_title": "Sulfur crystals",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "rusted_ore",
+  "recipe_cards": [
+    "hard-edge-posterize",
+    "exposed-crystal-pockets"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Yellow sulfur crystals.",
+  "representation": "terrain",
+  "graph_seed": 1059,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

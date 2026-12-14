@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_albedo.png",
+      "seam_h": 0.034697,
+      "seam_v": 0.038777,
+      "interior_h": 0.164706,
+      "interior_v": 0.168627,
+      "ratio_h": 0.2107,
+      "ratio_v": 0.23,
+      "ratio_max": 0.23,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_ao.png",
+      "seam_h": 0.013925,
+      "seam_v": 0.015916,
+      "interior_h": 0.035294,
+      "interior_v": 0.039216,
+      "ratio_h": 0.3945,
+      "ratio_v": 0.4059,
+      "ratio_max": 0.4059,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_height.png",
+      "seam_h": 0.012377,
+      "seam_v": 0.022013,
+      "interior_h": 0.047059,
+      "interior_v": 0.047059,
+      "ratio_h": 0.263,
+      "ratio_v": 0.4678,
+      "ratio_max": 0.4678,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_normal.png",
+      "seam_h": 0.035539,
+      "seam_v": 0.050158,
+      "interior_h": 0.137255,
+      "interior_v": 0.141176,
+      "ratio_h": 0.2589,
+      "ratio_v": 0.3553,
+      "ratio_max": 0.3553,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_roughness.png",
+      "seam_h": 0.018827,
+      "seam_v": 0.040303,
+      "interior_h": 0.117647,
+      "interior_v": 0.117647,
+      "ratio_h": 0.16,
+      "ratio_v": 0.3426,
+      "ratio_max": 0.3426,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/granite/granite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

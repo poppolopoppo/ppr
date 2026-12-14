@@ -1,0 +1,404 @@
+[
+  {
+    "stem": "algae",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "aluminum",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "anhydrite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "ash",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "autunite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "azurite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "basalt",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "bedrock",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "breccia",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "brine",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "calcite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "carbon_dioxide",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "chalk",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "chlorine",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "clay",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "clear_quartz",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "coal",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "conglomerate",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "copper",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "copper_ore",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "crude_oil",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "crystal",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "diamond",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "dirt",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "dolomite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "emerald",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "fluorite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "glass",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "gneiss",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "granite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "gypsum",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "hydrogen",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "ice",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "iron",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "iron_ore",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "laterite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "limestone",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "magma",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "magma_rock",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "masonry",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "natural_gas",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "obsidian",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "oxygen",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "pebbles",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "phosphorite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "polluted_ice",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "polluted_oxygen",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "polluted_water",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "pumice",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "regolith",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "ruby",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "rust",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "salt",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "sand",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "sandstone",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "shale",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "showcase_housing",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "showcase_pipe_horizontal",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "showcase_pipe_vertical",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "slime",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "snow",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "steam",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "sulfur",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "tuff",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "uranium_ore",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "water",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  },
+  {
+    "stem": "wolframite",
+    "pass": true,
+    "rc": 0,
+    "violations": []
+  }
+]

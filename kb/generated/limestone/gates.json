@@ -1,0 +1,247 @@
+{
+  "stem": "limestone",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "kb/generated/limestone/limestone_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_albedo.png",
+        "seam_h": 0.004938,
+        "seam_v": 0.011928,
+        "interior_h": 0.039216,
+        "interior_v": 0.054902,
+        "ratio_h": 0.1259,
+        "ratio_v": 0.2173,
+        "ratio_max": 0.2173,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_ao.png",
+        "seam_h": 0.001379,
+        "seam_v": 0.002037,
+        "interior_h": 0.007843,
+        "interior_v": 0.015686,
+        "ratio_h": 0.1758,
+        "ratio_v": 0.1299,
+        "ratio_max": 0.1758,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_height.png",
+        "seam_h": 0.003784,
+        "seam_v": 0.014047,
+        "interior_h": 0.031373,
+        "interior_v": 0.066667,
+        "ratio_h": 0.1206,
+        "ratio_v": 0.2107,
+        "ratio_max": 0.2107,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_normal.png",
+        "seam_h": 0.008752,
+        "seam_v": 0.015048,
+        "interior_h": 0.027451,
+        "interior_v": 0.054902,
+        "ratio_h": 0.3188,
+        "ratio_v": 0.2741,
+        "ratio_max": 0.3188,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_roughness.png",
+        "seam_h": 0.001394,
+        "seam_v": 0.003401,
+        "interior_h": 0.039216,
+        "interior_v": 0.039216,
+        "ratio_h": 0.0355,
+        "ratio_v": 0.0867,
+        "ratio_max": 0.0867,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "kb/generated/limestone/limestone_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "limestone",
+    "maps_dir": "/home/bek/Projects/ppr/kb/generated/limestone",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_albedo.png",
+        "mean_r": 0.621841,
+        "mean_g": 0.584683,
+        "mean_b": 0.5092,
+        "std": 0.085266,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.004938,
+          "seam_v": 0.011928,
+          "interior_h": 0.039216,
+          "interior_v": 0.054902,
+          "ratio_h": 0.1259,
+          "ratio_v": 0.2173,
+          "ratio_max": 0.2173
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -6e-06,
+        "mean_y": -2.3e-05,
+        "mean_z": 0.994324,
+        "std": 0.473159,
+        "seam": {
+          "seam_h": 0.008752,
+          "seam_v": 0.015048,
+          "interior_h": 0.027451,
+          "interior_v": 0.054902,
+          "ratio_h": 0.3188,
+          "ratio_v": 0.2741,
+          "ratio_max": 0.3188
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_roughness.png",
+        "min": 0.733333,
+        "max": 0.878431,
+        "mean": 0.79028,
+        "std": 0.019763,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001394,
+          "seam_v": 0.003401,
+          "interior_h": 0.039216,
+          "interior_v": 0.039216,
+          "ratio_h": 0.0355,
+          "ratio_v": 0.0867,
+          "ratio_max": 0.0867
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_height.png",
+        "min": 0.117647,
+        "max": 0.682353,
+        "mean": 0.403557,
+        "std": 0.101432,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.003784,
+          "seam_v": 0.014047,
+          "interior_h": 0.031373,
+          "interior_v": 0.066667,
+          "ratio_h": 0.1206,
+          "ratio_v": 0.2107,
+          "ratio_max": 0.2107
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_ao.png",
+        "min": 0.764706,
+        "max": 0.898039,
+        "mean": 0.850245,
+        "std": 0.018404,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001379,
+          "seam_v": 0.002037,
+          "interior_h": 0.007843,
+          "interior_v": 0.015686,
+          "ratio_h": 0.1758,
+          "ratio_v": 0.1299,
+          "ratio_max": 0.1758
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/generated/limestone/limestone_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/tmp/opencode/gates_all8/limestone/contact_sheet.png"
+}

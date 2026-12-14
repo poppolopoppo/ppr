@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_albedo.png",
+      "seam_h": 0.023376,
+      "seam_v": 0.013542,
+      "interior_h": 0.066667,
+      "interior_v": 0.066667,
+      "ratio_h": 0.3506,
+      "ratio_v": 0.2031,
+      "ratio_max": 0.3506,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_ao.png",
+      "seam_h": 0.003094,
+      "seam_v": 0.002742,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.263,
+      "ratio_v": 0.2331,
+      "ratio_max": 0.263,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_height.png",
+      "seam_h": 0.144654,
+      "seam_v": 0.101792,
+      "interior_h": 0.341176,
+      "interior_v": 0.341176,
+      "ratio_h": 0.424,
+      "ratio_v": 0.2984,
+      "ratio_max": 0.424,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_normal.png",
+      "seam_h": 0.218852,
+      "seam_v": 0.150592,
+      "interior_h": 0.533333,
+      "interior_v": 0.533333,
+      "ratio_h": 0.4103,
+      "ratio_v": 0.2824,
+      "ratio_max": 0.4103,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_roughness.png",
+      "seam_h": 0.037301,
+      "seam_v": 0.017923,
+      "interior_h": 0.070588,
+      "interior_v": 0.07451,
+      "ratio_h": 0.5284,
+      "ratio_v": 0.2405,
+      "ratio_max": 0.5284,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/water/water_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

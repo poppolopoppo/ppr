@@ -1,0 +1,31 @@
+{
+  "id": "slime",
+  "source_id": "981",
+  "seed": 1056,
+  "seed_applied": false,
+  "source_title": "Spider eggs",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "muck",
+  "recipe_cards": [
+    "translucent-fake",
+    "roughness-from-mask"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Spider-egg lobes shifted to green; gloss from slime reference.",
+  "representation": "terrain",
+  "graph_seed": 1056,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 0.85,
+  "absorption": 0.2
+}

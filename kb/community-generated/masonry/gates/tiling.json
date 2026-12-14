@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_albedo.png",
+      "seam_h": 0.089711,
+      "seam_v": 0.159048,
+      "interior_h": 0.160784,
+      "interior_v": 0.243137,
+      "ratio_h": 0.558,
+      "ratio_v": 0.6541,
+      "ratio_max": 0.6541,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_ao.png",
+      "seam_h": 0.029596,
+      "seam_v": 0.119256,
+      "interior_h": 0.066667,
+      "interior_v": 0.156863,
+      "ratio_h": 0.4439,
+      "ratio_v": 0.7603,
+      "ratio_max": 0.7603,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_height.png",
+      "seam_h": 0.084712,
+      "seam_v": 0.20383,
+      "interior_h": 0.129412,
+      "interior_v": 0.282353,
+      "ratio_h": 0.6546,
+      "ratio_v": 0.7219,
+      "ratio_max": 0.7219,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_normal.png",
+      "seam_h": 0.123146,
+      "seam_v": 0.286693,
+      "interior_h": 0.317647,
+      "interior_v": 0.435294,
+      "ratio_h": 0.3877,
+      "ratio_v": 0.6586,
+      "ratio_max": 0.6586,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_roughness.png",
+      "seam_h": 0.001394,
+      "seam_v": 0.005116,
+      "interior_h": 0.019608,
+      "interior_v": 0.039216,
+      "ratio_h": 0.0711,
+      "ratio_v": 0.1305,
+      "ratio_max": 0.1305,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/masonry/masonry_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

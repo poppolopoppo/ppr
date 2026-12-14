@@ -1,0 +1,32 @@
+{
+  "id": "copper",
+  "source_id": "228",
+  "seed": 1019,
+  "seed_applied": false,
+  "source_title": "Rocky ground",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Rocky host with pyrite-vein structure; Copper_01 colour only.",
+  "representation": "terrain",
+  "graph_seed": 1019,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,30 @@
+{
+  "id": "dolomite",
+  "source_id": "1416",
+  "seed": 1025,
+  "seed_applied": false,
+  "source_title": "Dolomite Rock",
+  "source_author": "Adamyuyuyu",
+  "source_license": "CC-BY",
+  "family": "sediment",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "height",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1416 Dolomite Rock alone, pale buff carbonate grade; height/AO derived from albedo.",
+  "representation": "terrain",
+  "graph_seed": 1025,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

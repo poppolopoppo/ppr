@@ -1,0 +1,32 @@
+{
+  "id": "masonry",
+  "source_id": "214",
+  "seed": 1039,
+  "seed_applied": false,
+  "source_title": "Stylized brick wall",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "manufactured",
+  "recipe_cards": [
+    "brick-bond",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Simple red brick wall; better at tile scale than the ornate 146.",
+  "representation": "terrain",
+  "graph_seed": 1039,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

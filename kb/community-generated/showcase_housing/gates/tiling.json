@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_albedo.png",
+      "seam_h": 0.015482,
+      "seam_v": 0.078636,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.564,
+      "ratio_v": 2.8646,
+      "ratio_max": 2.8646,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_ao.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_height.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_metallic.png",
+      "seam_h": 0.012822,
+      "seam_v": 0.010846,
+      "interior_h": 0.05098,
+      "interior_v": 0.05098,
+      "ratio_h": 0.2515,
+      "ratio_v": 0.2127,
+      "ratio_max": 0.2515,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_normal.png",
+      "seam_h": 0.226695,
+      "seam_v": 0.22789,
+      "interior_h": 0.098039,
+      "interior_v": 0.098039,
+      "ratio_h": 2.3123,
+      "ratio_v": 2.3245,
+      "ratio_max": 2.3245,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_roughness.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/showcase_housing/showcase_housing_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

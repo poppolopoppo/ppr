@@ -1,0 +1,33 @@
+{
+  "id": "iron_ore",
+  "source_id": "371",
+  "seed": 1035,
+  "seed_applied": false,
+  "source_title": "Simple Layered Rock",
+  "source_author": "Arnklit",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "ore-vein"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Layered rock structure with oxide colour only in the band region.",
+  "representation": "terrain",
+  "graph_seed": 1035,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.2,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

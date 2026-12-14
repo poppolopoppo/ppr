@@ -1,0 +1,62 @@
+{
+  "id": "pumice",
+  "family": "vesicular",
+  "palette": [
+    [
+      0.0,
+      [
+        0.16,
+        0.14,
+        0.12
+      ]
+    ],
+    [
+      0.5,
+      [
+        0.52,
+        0.48,
+        0.42
+      ]
+    ],
+    [
+      0.85,
+      [
+        0.78,
+        0.74,
+        0.66
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.9,
+        0.87,
+        0.8
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 19,
+    "holes": 12,
+    "holes_y": 16,
+    "soft": 2.5,
+    "rough": 0.9
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 7.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "vesicular-pumice"
+  ],
+  "graph": "pumice.ptex",
+  "rendered_by": "fallback"
+}

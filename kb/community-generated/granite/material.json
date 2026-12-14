@@ -1,0 +1,31 @@
+{
+  "id": "granite",
+  "source_id": "947",
+  "seed": 1030,
+  "seed_applied": false,
+  "source_title": "Stylized Stone1",
+  "source_author": "Saurav72",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "interlocking-granite",
+    "multi-scale-fbm"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Stone-block structure desaturated to granite grey.",
+  "representation": "terrain",
+  "graph_seed": 1030,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

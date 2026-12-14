@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_albedo.png",
+      "seam_h": 0.018924,
+      "seam_v": 0.01467,
+      "interior_h": 0.086275,
+      "interior_v": 0.082353,
+      "ratio_h": 0.2193,
+      "ratio_v": 0.1781,
+      "ratio_max": 0.2193,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_ao.png",
+      "seam_h": 0.005561,
+      "seam_v": 0.003585,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.2026,
+      "ratio_v": 0.1306,
+      "ratio_max": 0.2026,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_height.png",
+      "seam_h": 0.009084,
+      "seam_v": 0.005974,
+      "interior_h": 0.031373,
+      "interior_v": 0.031373,
+      "ratio_h": 0.2896,
+      "ratio_v": 0.1904,
+      "ratio_max": 0.2896,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_normal.png",
+      "seam_h": 0.033267,
+      "seam_v": 0.02454,
+      "interior_h": 0.154706,
+      "interior_v": 0.14902,
+      "ratio_h": 0.215,
+      "ratio_v": 0.1647,
+      "ratio_max": 0.215,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_roughness.png",
+      "seam_h": 0.006771,
+      "seam_v": 0.004274,
+      "interior_h": 0.023529,
+      "interior_v": 0.023529,
+      "ratio_h": 0.2878,
+      "ratio_v": 0.1816,
+      "ratio_max": 0.2878,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/polluted_water/polluted_water_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

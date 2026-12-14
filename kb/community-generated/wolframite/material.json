@@ -1,0 +1,32 @@
+{
+  "id": "wolframite",
+  "source_id": "498",
+  "seed": 1063,
+  "seed_applied": false,
+  "source_title": "Stylized Gray Rock Cliff",
+  "source_author": "wojtekpil",
+  "source_license": "CC0",
+  "family": "metal_ore",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Gray blade structure with white quartz colour in lows.",
+  "representation": "terrain",
+  "graph_seed": 1063,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

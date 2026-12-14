@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_albedo.png",
+      "seam_h": 0.029687,
+      "seam_v": 0.032307,
+      "interior_h": 0.094118,
+      "interior_v": 0.094118,
+      "ratio_h": 0.3154,
+      "ratio_v": 0.3433,
+      "ratio_max": 0.3433,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_ao.png",
+      "seam_h": 0.000827,
+      "seam_v": 0.001716,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.2109,
+      "ratio_v": 0.4375,
+      "ratio_max": 0.4375,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_height.png",
+      "seam_h": 0.007031,
+      "seam_v": 0.008869,
+      "interior_h": 0.023529,
+      "interior_v": 0.023529,
+      "ratio_h": 0.2988,
+      "ratio_v": 0.377,
+      "ratio_max": 0.377,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_normal.png",
+      "seam_h": 0.003365,
+      "seam_v": 0.005035,
+      "interior_h": 0.015686,
+      "interior_v": 0.015686,
+      "ratio_h": 0.2145,
+      "ratio_v": 0.321,
+      "ratio_max": 0.321,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_roughness.png",
+      "seam_h": 0.016376,
+      "seam_v": 0.017984,
+      "interior_h": 0.05098,
+      "interior_v": 0.05098,
+      "ratio_h": 0.3212,
+      "ratio_v": 0.3528,
+      "ratio_max": 0.3528,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/aluminum/aluminum_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

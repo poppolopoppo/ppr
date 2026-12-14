@@ -1,0 +1,2115 @@
+[
+  {
+    "id": "algae",
+    "source_id": "1422",
+    "seed": 1001,
+    "seed_applied": false,
+    "source_title": "Stylized Moss",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "muck",
+    "recipe_cards": [
+      "roughness-from-mask",
+      "height-first-stack"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "CC0 moss, darkened/wet for algae; AO/roughness from the algae reference.",
+    "representation": "terrain",
+    "graph_seed": 1001,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "aluminum",
+    "source_id": "474",
+    "seed": 1002,
+    "seed_applied": false,
+    "source_title": "Mars rocky ground",
+    "source_author": "pixelpoops",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Bauxite nodule structure alone; nonmetallic optics.",
+    "representation": "terrain",
+    "graph_seed": 1002,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "anhydrite",
+    "source_id": "783",
+    "seed": 1003,
+    "seed_applied": false,
+    "source_title": "ground HxH style",
+    "source_author": "aaws424",
+    "source_license": "CC-BY",
+    "family": "clay",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "783 ground HxH style alone, pale neutral grade; source roughness is flat, so roughness derives from height.",
+    "representation": "terrain",
+    "graph_seed": 1003,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "ash",
+    "source_id": "879",
+    "seed": 1004,
+    "seed_applied": true,
+    "source_title": "Scorched land",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "dirt-composite"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "particle",
+    "graph_seed": 1004,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "autunite",
+    "source_id": "1106",
+    "seed": 1005,
+    "seed_applied": false,
+    "source_title": "Sulfur crystals",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "rusted_ore",
+    "recipe_cards": [
+      "emissive-mask",
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1106 sulfur-crystal plates with hard-edged 1215 rock host (narrow 0.48-0.52 band, no fade); lemon-green autunite grade.",
+    "representation": "terrain",
+    "graph_seed": 1005,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "azurite",
+    "source_id": "300",
+    "seed": 1006,
+    "seed_applied": true,
+    "source_title": "Polished Turquoise",
+    "source_author": "LitmusZest",
+    "source_license": "CC0",
+    "family": "rusted_ore",
+    "recipe_cards": [
+      "gradient-map-coloring"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "terrain",
+    "graph_seed": 1006,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "basalt",
+    "source_id": "1215",
+    "seed": 1007,
+    "seed_applied": false,
+    "source_title": "Stylized Rock Cliff",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "jointed-columnar-rock",
+      "rock-planar-break"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Rugged cliff shifted to dark blue-grey basalt.",
+    "representation": "terrain",
+    "graph_seed": 1007,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "bedrock",
+    "source_id": "497",
+    "seed": 1008,
+    "seed_applied": false,
+    "source_title": "Stylized Rock Cliff",
+    "source_author": "wojtekpil",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "rock-planar-break",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Massive rock, slightly desaturated.",
+    "representation": "terrain",
+    "graph_seed": 1008,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "breccia",
+    "source_id": "1096",
+    "seed": 1009,
+    "seed_applied": false,
+    "source_title": "Stylized scree rocks",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "scatter-pebbles",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Angular scree structure alone, natural cement matrix.",
+    "representation": "terrain",
+    "graph_seed": 1009,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "brine",
+    "source_id": "484",
+    "seed": 1010,
+    "seed_applied": false,
+    "source_title": "Stylized Water",
+    "source_author": "LumiNinja",
+    "source_license": "CC0",
+    "family": "water",
+    "recipe_cards": [
+      "water-ripples"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stylized water desaturated and lifted to pale brine.",
+    "representation": "particle",
+    "graph_seed": 1010,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "calcite",
+    "source_id": "1538",
+    "seed": 1011,
+    "seed_applied": false,
+    "source_title": "Stylized Scree V2",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "bedded-sediment",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Pale scree structure with marble clouding only.",
+    "representation": "terrain",
+    "graph_seed": 1011,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "carbon_dioxide",
+    "source_id": "119",
+    "seed": 1012,
+    "seed_applied": true,
+    "source_title": "Animated 3D Smoke",
+    "source_author": "unfa",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Smoke puff lifted to a pale carbon-dioxide haze.",
+    "representation": "particle",
+    "graph_seed": 1012,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "chalk",
+    "source_id": "1954",
+    "seed": 1013,
+    "seed_applied": false,
+    "source_title": "Layered Rock",
+    "source_author": "Saurav72",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1954 Layered Rock alone, near-white desat grade; fine laminae read as faint chalk bedding ghosts.",
+    "representation": "terrain",
+    "graph_seed": 1013,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "chlorine",
+    "source_id": "262",
+    "seed": 1014,
+    "seed_applied": true,
+    "source_title": "Mold",
+    "source_author": "unfa",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "emissive-mask"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Mold growth; yellow-green particulate cloud for chlorine.",
+    "representation": "particle",
+    "graph_seed": 1014,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "clay",
+    "source_id": "703",
+    "seed": 1015,
+    "seed_applied": true,
+    "source_title": "Clay",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "clay",
+    "recipe_cards": [
+      "dirt-composite",
+      "bedded-sediment"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "terrain",
+    "graph_seed": 1015,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "clear_quartz",
+    "source_id": "409",
+    "seed": 1016,
+    "seed_applied": true,
+    "source_title": "Spikes - Mayterials2022",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [
+      "exposed-crystal-pockets",
+      "translucent-fake"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "terrain",
+    "graph_seed": 1016,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "coal",
+    "source_id": "698",
+    "seed": 1017,
+    "seed_applied": true,
+    "source_title": "Stylized Basalt Cliff",
+    "source_author": "hapty",
+    "source_license": "CC0",
+    "family": "refined_carbon",
+    "recipe_cards": [
+      "fissile-shale-plates",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Dark basalt cliff; tinted near-black for a coal seam.",
+    "representation": "terrain",
+    "graph_seed": 1017,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "conglomerate",
+    "source_id": "720",
+    "seed": 1018,
+    "seed_applied": false,
+    "source_title": "layered cliff side",
+    "source_author": "pixelpoops",
+    "source_license": "CC-BY",
+    "family": "sediment",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "720 layered cliff side alone, mildly neutral grade; irregular wavy beds and mixed rounded clasts.",
+    "representation": "terrain",
+    "graph_seed": 1018,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "copper",
+    "source_id": "228",
+    "seed": 1019,
+    "seed_applied": false,
+    "source_title": "Rocky ground",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Rocky host with pyrite-vein structure; Copper_01 colour only.",
+    "representation": "terrain",
+    "graph_seed": 1019,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "copper_ore",
+    "source_id": "983",
+    "seed": 1020,
+    "seed_applied": false,
+    "source_title": "Pyrite vein",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Pyrite/copper vein.",
+    "representation": "terrain",
+    "graph_seed": 1020,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "crude_oil",
+    "source_id": "2007",
+    "seed": 1021,
+    "seed_applied": true,
+    "source_title": "Peat Mud",
+    "source_author": "TophatKnight",
+    "source_license": "CC0",
+    "family": "refined_carbon",
+    "recipe_cards": [
+      "dirt-composite"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Peat mud; dark organic liquid for crude oil.",
+    "representation": "particle",
+    "graph_seed": 1021,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "crystal",
+    "source_id": "131",
+    "seed": 1068,
+    "seed_applied": false,
+    "source_title": "Purple Crystals",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "131 Purple Crystals alone, vivid amethyst grade with a modest lift; planar shard faces, no host blend.",
+    "representation": "terrain",
+    "graph_seed": 1068,
+    "emissive": [
+      0.55,
+      0.2,
+      0.95
+    ],
+    "emissive_strength": 0.35,
+    "metallic": 0.0,
+    "transmission": 0.7,
+    "absorption": 0.15
+  },
+  {
+    "id": "diamond",
+    "source_id": "1119",
+    "seed": 1023,
+    "seed_applied": false,
+    "source_title": "Crystalline Scree",
+    "source_author": "NotArme",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1119 crystalline scree alone, icy blue-white diamond grade; cool contrast vs chalk-white salt.",
+    "representation": "terrain",
+    "graph_seed": 1023,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "dirt",
+    "source_id": "615",
+    "seed": 1024,
+    "seed_applied": false,
+    "source_title": "Stylized Dirt",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "muck",
+    "recipe_cards": [
+      "dirt-composite",
+      "multi-scale-fbm"
+    ],
+    "fallback_channels": [],
+    "rendered_by": "material-maker-1.8-patched",
+    "notes": "Stylized dirt.",
+    "representation": "terrain",
+    "graph_seed": 1024,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "dolomite",
+    "source_id": "1416",
+    "seed": 1025,
+    "seed_applied": false,
+    "source_title": "Dolomite Rock",
+    "source_author": "Adamyuyuyu",
+    "source_license": "CC-BY",
+    "family": "sediment",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1416 Dolomite Rock alone, pale buff carbonate grade; height/AO derived from albedo.",
+    "representation": "terrain",
+    "graph_seed": 1025,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "emerald",
+    "source_id": "918",
+    "seed": 1069,
+    "seed_applied": false,
+    "source_title": "Stylized Rock",
+    "source_author": "mharitsnf",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "height",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "918 Stylized Rock alone, deep teal beryl grade; brecciated green mineral in dark matrix, no grid substrate, no host blend.",
+    "representation": "terrain",
+    "graph_seed": 1069,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "fluorite",
+    "source_id": "1538",
+    "seed": 1027,
+    "seed_applied": false,
+    "source_title": "Stylized Scree V2",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Pale scree host with purple crystal structure on the high mask and a muted green tint.",
+    "representation": "terrain",
+    "graph_seed": 1027,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "glass",
+    "source_id": "258",
+    "seed": 1028,
+    "seed_applied": false,
+    "source_title": "Medieval glass pane",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "manufactured",
+    "recipe_cards": [
+      "translucent-fake",
+      "hard-edge-posterize"
+    ],
+    "fallback_channels": [
+      "albedo",
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Community sample is leaded glass; PPR keeps the flat fallback pane.",
+    "representation": "terrain",
+    "graph_seed": 1028,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 0.95,
+    "absorption": 0.05
+  },
+  {
+    "id": "gneiss",
+    "source_id": "1215",
+    "seed": 1029,
+    "seed_applied": false,
+    "source_title": "Stylized Rock Cliff",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "folded-gneiss-ribbons",
+      "hard-edge-posterize"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Banded rock-cliff structure with strata colour modulation and a warm gneiss grade.",
+    "representation": "terrain",
+    "graph_seed": 1029,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "granite",
+    "source_id": "947",
+    "seed": 1030,
+    "seed_applied": false,
+    "source_title": "Stylized Stone1",
+    "source_author": "Saurav72",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "interlocking-granite",
+      "multi-scale-fbm"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stone-block structure desaturated to granite grey.",
+    "representation": "terrain",
+    "graph_seed": 1030,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "gypsum",
+    "source_id": "288",
+    "seed": 1031,
+    "seed_applied": false,
+    "source_title": "Cliff Rock",
+    "source_author": "Skywolf",
+    "source_license": "CC0",
+    "family": "clay",
+    "recipe_cards": [
+      "bedded-sediment",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Cliff striae structure with marble colour only; rough derives from height.",
+    "representation": "terrain",
+    "graph_seed": 1031,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "hydrogen",
+    "source_id": "682",
+    "seed": 1032,
+    "seed_applied": true,
+    "source_title": "Dust Cloud",
+    "source_author": "muhuk",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "particle",
+    "graph_seed": 1032,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "ice",
+    "source_id": "514",
+    "seed": 1033,
+    "seed_applied": false,
+    "source_title": "Iceberg",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "cavern",
+    "recipe_cards": [
+      "translucent-fake",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Iceberg sheets with cracks; low roughness from ice reference.",
+    "representation": "terrain",
+    "graph_seed": 1033,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 0.85,
+    "absorption": 0.08
+  },
+  {
+    "id": "iron",
+    "source_id": "680",
+    "seed": 1034,
+    "seed_applied": false,
+    "source_title": "Battered Armor",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "ao"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Battered armor.",
+    "representation": "terrain",
+    "graph_seed": 1034,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "iron_ore",
+    "source_id": "371",
+    "seed": 1035,
+    "seed_applied": false,
+    "source_title": "Simple Layered Rock",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "ore-vein"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Layered rock structure with oxide colour only in the band region.",
+    "representation": "terrain",
+    "graph_seed": 1035,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.2,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "laterite",
+    "source_id": "615",
+    "seed": 1036,
+    "seed_applied": false,
+    "source_title": "Stylized Dirt",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "dirt-composite",
+      "bedded-sediment"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stylized Dirt structure alone, red laterite grade.",
+    "representation": "terrain",
+    "graph_seed": 1036,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "limestone",
+    "source_id": "1423",
+    "seed": 1037,
+    "seed_applied": false,
+    "source_title": "Stylized Limestone Cliff",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "bedded-sediment",
+      "cavity-ao"
+    ],
+    "fallback_channels": [],
+    "rendered_by": "material-maker-1.8-patched",
+    "notes": "Stylized limestone cliff; large graph.",
+    "representation": "terrain",
+    "graph_seed": 1037,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "magma",
+    "source_id": "738",
+    "seed": 1038,
+    "seed_applied": false,
+    "source_title": "Floating magma rocks",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "cavern",
+    "recipe_cards": [
+      "emissive-fissure",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Floating magma rocks: irregular crust and hot melt.",
+    "representation": "particle",
+    "graph_seed": 1038,
+    "emissive": [
+      1.0,
+      0.35,
+      0.02
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "masonry",
+    "source_id": "214",
+    "seed": 1039,
+    "seed_applied": false,
+    "source_title": "Stylized brick wall",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "manufactured",
+    "recipe_cards": [
+      "brick-bond",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Simple red brick wall; better at tile scale than the ornate 146.",
+    "representation": "terrain",
+    "graph_seed": 1039,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "natural_gas",
+    "source_id": "988",
+    "seed": 1040,
+    "seed_applied": true,
+    "source_title": "Wet coastal sand",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Wet sand pattern desaturated to a pale methane haze.",
+    "representation": "particle",
+    "graph_seed": 1040,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "obsidian",
+    "source_id": "1103",
+    "seed": 1041,
+    "seed_applied": false,
+    "source_title": "Magma rocks",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "conchoidal-glass-scars",
+      "painterly-kuwahara"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Magma-rock dark masses with a low-roughness glass finish.",
+    "representation": "terrain",
+    "graph_seed": 1041,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "oxygen",
+    "source_id": "177",
+    "seed": 1042,
+    "seed_applied": true,
+    "source_title": "White Marble",
+    "source_author": "Maurehago",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "White marble, lifted to a white oxygen cloud.",
+    "representation": "particle",
+    "graph_seed": 1042,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "pebbles",
+    "source_id": "1730",
+    "seed": 1070,
+    "seed_applied": false,
+    "source_title": "Bloody pebbles",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "muck",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1730 Bloody pebbles alone, ochre-desat grade; closely packed water-rounded river gravel with iron-stain flecks, no gore, no host blend.",
+    "representation": "particle",
+    "graph_seed": 1070,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "phosphorite",
+    "source_id": "73",
+    "seed": 1044,
+    "seed_applied": true,
+    "source_title": "Interesting Rock",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "rusted_ore",
+    "recipe_cards": [
+      "scatter-pebbles",
+      "metal-mask"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Interesting rock surface tinted to a pale phosphate crust.",
+    "representation": "terrain",
+    "graph_seed": 1044,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "polluted_ice",
+    "source_id": "514",
+    "seed": 1045,
+    "seed_applied": false,
+    "source_title": "Iceberg",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "cavern",
+    "recipe_cards": [
+      "translucent-fake",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Iceberg structure with subdued peat colour in low recesses; no peat height/roughness.",
+    "representation": "terrain",
+    "graph_seed": 1045,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "polluted_oxygen",
+    "source_id": "985",
+    "seed": 1046,
+    "seed_applied": false,
+    "source_title": "Grass clumps",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Green particulate cloud; closest available CC0 gas-like albedo.",
+    "representation": "particle",
+    "graph_seed": 1046,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "polluted_water",
+    "source_id": "876",
+    "seed": 1047,
+    "seed_applied": true,
+    "source_title": "Toxic acid",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "water",
+    "recipe_cards": [
+      "water-ripples"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "",
+    "representation": "particle",
+    "graph_seed": 1047,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "pumice",
+    "source_id": "1104",
+    "seed": 1048,
+    "seed_applied": false,
+    "source_title": "Infected rock",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "vesicular-pumice",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Infected-rock pustules, desaturated to pumice grey.",
+    "representation": "terrain",
+    "graph_seed": 1048,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "regolith",
+    "source_id": "278",
+    "seed": 1049,
+    "seed_applied": false,
+    "source_title": "Moon",
+    "source_author": "dash",
+    "source_license": "CC-BY-SA",
+    "family": "sediment",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "278 Moon alone, small brightness lift; dark grey cratered regolith, no host blend.",
+    "representation": "particle",
+    "graph_seed": 1049,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "ruby",
+    "source_id": "1106",
+    "seed": 1050,
+    "seed_applied": false,
+    "source_title": "Sulfur crystals",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Sulfur-crystal structure graded true ruby red, pale marble host colour only.",
+    "representation": "terrain",
+    "graph_seed": 1050,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "rust",
+    "source_id": "1241",
+    "seed": 1051,
+    "seed_applied": false,
+    "source_title": "Realistic Rust",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "rusted_ore",
+    "recipe_cards": [
+      "height-first-stack",
+      "roughness-from-mask"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Realistic Rust structure and roughness; Rust_01 colour only.",
+    "representation": "terrain",
+    "graph_seed": 1051,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "salt",
+    "source_id": "1119",
+    "seed": 1052,
+    "seed_applied": false,
+    "source_title": "Crystalline Scree",
+    "source_author": "NotArme",
+    "source_license": "CC0",
+    "family": "halite",
+    "recipe_cards": [
+      "hard-edge-posterize",
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Crystalline scree structure alone for generic rock salt.",
+    "representation": "terrain",
+    "graph_seed": 1052,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "sand",
+    "source_id": "1522",
+    "seed": 1053,
+    "seed_applied": false,
+    "source_title": "Stylized Sand",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1522 Stylized Sand alone, raw warm tan ripples; no host blend.",
+    "representation": "particle",
+    "graph_seed": 1053,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "sandstone",
+    "source_id": "722",
+    "seed": 1054,
+    "seed_applied": false,
+    "source_title": "Sandstone cliff",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "bedded-sediment",
+      "cross-bed-laminae",
+      "height-first-stack"
+    ],
+    "fallback_channels": [],
+    "rendered_by": "material-maker-1.8-patched",
+    "notes": "Warm layered sandstone cliff.",
+    "representation": "terrain",
+    "graph_seed": 1054,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "shale",
+    "source_id": "1181",
+    "seed": 1055,
+    "seed_applied": false,
+    "source_title": "Stylized Strata Rock",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "fissile-shale-plates",
+      "bedded-sediment"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Strata rock shifted to blue-grey shale.",
+    "representation": "terrain",
+    "graph_seed": 1055,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "slime",
+    "source_id": "981",
+    "seed": 1056,
+    "seed_applied": false,
+    "source_title": "Spider eggs",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "muck",
+    "recipe_cards": [
+      "translucent-fake",
+      "roughness-from-mask"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Spider-egg lobes shifted to green; gloss from slime reference.",
+    "representation": "terrain",
+    "graph_seed": 1056,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 0.85,
+    "absorption": 0.2
+  },
+  {
+    "id": "snow",
+    "source_id": "1522",
+    "seed": 1057,
+    "seed_applied": true,
+    "source_title": "Stylized Sand",
+    "source_author": "rubberduck",
+    "source_license": "CC0",
+    "family": "sediment",
+    "recipe_cards": [
+      "sand-ripples"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stylized sand, lifted to snow.",
+    "representation": "particle",
+    "graph_seed": 1057,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "steam",
+    "source_id": "643",
+    "seed": 1058,
+    "seed_applied": false,
+    "source_title": "Stylized Stone Rocks",
+    "source_author": "Swiperino",
+    "source_license": "CC0",
+    "family": "gas",
+    "recipe_cards": [
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stone rocks blurred into a soft white steam haze.",
+    "representation": "particle",
+    "graph_seed": 1058,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "sulfur",
+    "source_id": "1106",
+    "seed": 1059,
+    "seed_applied": false,
+    "source_title": "Sulfur crystals",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "rusted_ore",
+    "recipe_cards": [
+      "hard-edge-posterize",
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Yellow sulfur crystals.",
+    "representation": "terrain",
+    "graph_seed": 1059,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "tuff",
+    "source_id": "517",
+    "seed": 1060,
+    "seed_applied": false,
+    "source_title": "Arizona Sandstone",
+    "source_author": "pemguin005",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "vesicular-pumice",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Arizona sandstone structure alone, graded ash gray.",
+    "representation": "terrain",
+    "graph_seed": 1060,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "uranium_ore",
+    "source_id": "998",
+    "seed": 1061,
+    "seed_applied": true,
+    "source_title": "Kryptonite",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "crystal",
+    "recipe_cards": [
+      "emissive-mask",
+      "exposed-crystal-pockets"
+    ],
+    "fallback_channels": [
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Kryptonite faceted crystals, kept green; source emission used.",
+    "representation": "terrain",
+    "graph_seed": 1061,
+    "emissive": [
+      0.45,
+      0.95,
+      0.15
+    ],
+    "emissive_strength": 0.4,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "water",
+    "source_id": "487",
+    "seed": 1062,
+    "seed_applied": false,
+    "source_title": "Stylized Water",
+    "source_author": "LumiNinja",
+    "source_license": "CC0",
+    "family": "water",
+    "recipe_cards": [
+      "water-ripples",
+      "tiling-safe-warp"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "metallic"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Stylized Water; 1197/667 were unsuitable or too heavy to export.",
+    "representation": "particle",
+    "graph_seed": 1062,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 0.0,
+    "transmission": 0.95,
+    "absorption": 0.05
+  },
+  {
+    "id": "wolframite",
+    "source_id": "498",
+    "seed": 1063,
+    "seed_applied": false,
+    "source_title": "Stylized Gray Rock Cliff",
+    "source_author": "wojtekpil",
+    "source_license": "CC0",
+    "family": "metal_ore",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "ao",
+      "emissive",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Gray blade structure with white quartz colour in lows.",
+    "representation": "terrain",
+    "graph_seed": 1063,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "showcase_housing",
+    "source_id": "567",
+    "seed": 1064,
+    "seed_applied": true,
+    "source_title": "Square Metal Panels Bolted",
+    "source_author": "muhuk",
+    "source_license": "CC0",
+    "family": "manufactured",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Bolted square metal panels for the service-bay housing.",
+    "representation": "terrain",
+    "graph_seed": 1064,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "showcase_pipe_horizontal",
+    "source_id": "359",
+    "seed": 1065,
+    "seed_applied": true,
+    "source_title": "Pipe trim sheet",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "manufactured",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "emissive"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Pipe trim sheet for horizontal service pipes.",
+    "representation": "terrain",
+    "graph_seed": 1065,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "showcase_pipe_vertical",
+    "source_id": "550",
+    "seed": 1066,
+    "seed_applied": true,
+    "source_title": "Pipe Patterns",
+    "source_author": "Arnklit",
+    "source_license": "CC0",
+    "family": "manufactured",
+    "recipe_cards": [
+      "metal-mask",
+      "edge-wear"
+    ],
+    "fallback_channels": [
+      "emissive",
+      "height",
+      "metallic",
+      "roughness"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "Pipe pattern sheet for vertical service pipes.",
+    "representation": "terrain",
+    "graph_seed": 1066,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 0.0,
+    "metallic": 1.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  },
+  {
+    "id": "magma_rock",
+    "source_id": "1103",
+    "seed": 1067,
+    "seed_applied": false,
+    "source_title": "Magma rocks",
+    "source_author": "Tarox",
+    "source_license": "CC0",
+    "family": "dark_rock",
+    "recipe_cards": [
+      "emissive-fissure",
+      "cavity-ao"
+    ],
+    "fallback_channels": [
+      "ao",
+      "metallic",
+      "normal"
+    ],
+    "rendered_by": "material-maker + fallback",
+    "notes": "1103 Magma rocks: dark volcanic crust with glowing heat cracks; spawns along magma.",
+    "representation": "terrain",
+    "graph_seed": 1067,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "emissive_strength": 2.0,
+    "metallic": 0.0,
+    "transmission": 1.0,
+    "absorption": 0.0
+  }
+]

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/granite/granite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_albedo.png",
+      "seam_h": 0.048999,
+      "seam_v": 0.046334,
+      "interior_h": 0.294118,
+      "interior_v": 0.290196,
+      "ratio_h": 0.1666,
+      "ratio_v": 0.1597,
+      "ratio_max": 0.1666,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_ao.png",
+      "seam_h": 0.003799,
+      "seam_v": 0.004228,
+      "interior_h": 0.015686,
+      "interior_v": 0.015686,
+      "ratio_h": 0.2422,
+      "ratio_v": 0.2695,
+      "ratio_max": 0.2695,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_height.png",
+      "seam_h": 0.023238,
+      "seam_v": 0.022212,
+      "interior_h": 0.141176,
+      "interior_v": 0.141176,
+      "ratio_h": 0.1646,
+      "ratio_v": 0.1573,
+      "ratio_max": 0.1646,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_normal.png",
+      "seam_h": 0.02043,
+      "seam_v": 0.0185,
+      "interior_h": 0.070588,
+      "interior_v": 0.070588,
+      "ratio_h": 0.2894,
+      "ratio_v": 0.2621,
+      "ratio_max": 0.2894,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_roughness.png",
+      "seam_h": 0.003385,
+      "seam_v": 0.003232,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.1727,
+      "ratio_v": 0.1648,
+      "ratio_max": 0.1727,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/granite/granite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

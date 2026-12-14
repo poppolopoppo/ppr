@@ -1,0 +1,128 @@
+{
+  "stem": "natural_gas",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/natural_gas",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_albedo.png",
+      "mean_r": 0.731498,
+      "mean_g": 0.827744,
+      "mean_b": 0.769995,
+      "std": 0.072347,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.004105,
+        "seam_v": 0.004733,
+        "interior_h": 0.015686,
+        "interior_v": 0.015686,
+        "ratio_h": 0.2617,
+        "ratio_v": 0.3018,
+        "ratio_max": 0.3018
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003948,
+      "mean_y": -0.003761,
+      "mean_z": 0.998231,
+      "std": 0.47392,
+      "seam": {
+        "seam_h": 0.001823,
+        "seam_v": 0.001925,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2324,
+        "ratio_v": 0.2454,
+        "ratio_max": 0.2454
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_roughness.png",
+      "min": 0.741176,
+      "max": 0.901961,
+      "mean": 0.840173,
+      "std": 0.031638,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.002114,
+        "seam_v": 0.002635,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2695,
+        "ratio_v": 0.3359,
+        "ratio_max": 0.3359
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_height.png",
+      "min": 0.133333,
+      "max": 0.8,
+      "mean": 0.502613,
+      "std": 0.117472,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.007414,
+        "seam_v": 0.009283,
+        "interior_h": 0.023529,
+        "interior_v": 0.031373,
+        "ratio_h": 0.3151,
+        "ratio_v": 0.2959,
+        "ratio_max": 0.3151
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_ao.png",
+      "min": 0.768627,
+      "max": 0.909804,
+      "mean": 0.87494,
+      "std": 0.020142,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.00144,
+        "seam_v": 0.001195,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3672,
+        "ratio_v": 0.3047,
+        "ratio_max": 0.3672
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/natural_gas/natural_gas_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

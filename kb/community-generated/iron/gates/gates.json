@@ -1,0 +1,247 @@
+{
+  "stem": "iron",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_albedo.png",
+        "seam_h": 0.027379,
+        "seam_v": 0.016432,
+        "interior_h": 0.082353,
+        "interior_v": 0.082353,
+        "ratio_h": 0.3325,
+        "ratio_v": 0.1995,
+        "ratio_max": 0.3325,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_ao.png",
+        "seam_h": 0.002665,
+        "seam_v": 0.002849,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.3398,
+        "ratio_v": 0.3633,
+        "ratio_max": 0.3633,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_height.png",
+        "seam_h": 0.00625,
+        "seam_v": 0.009206,
+        "interior_h": 0.015686,
+        "interior_v": 0.015686,
+        "ratio_h": 0.3984,
+        "ratio_v": 0.5869,
+        "ratio_max": 0.5869,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_metallic.png",
+        "seam_h": 0.148254,
+        "seam_v": 0.084115,
+        "interior_h": 0.439216,
+        "interior_v": 0.431373,
+        "ratio_h": 0.3375,
+        "ratio_v": 0.195,
+        "ratio_max": 0.3375,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_normal.png",
+        "seam_h": 0.023621,
+        "seam_v": 0.01468,
+        "interior_h": 0.07451,
+        "interior_v": 0.07451,
+        "ratio_h": 0.317,
+        "ratio_v": 0.197,
+        "ratio_max": 0.317,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_roughness.png",
+        "seam_h": 0.051042,
+        "seam_v": 0.03148,
+        "interior_h": 0.156863,
+        "interior_v": 0.156863,
+        "ratio_h": 0.3254,
+        "ratio_v": 0.2007,
+        "ratio_max": 0.3254,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "iron",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/iron",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_albedo.png",
+        "mean_r": 0.387585,
+        "mean_g": 0.387753,
+        "mean_b": 0.383876,
+        "std": 0.061938,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.027379,
+          "seam_v": 0.016432,
+          "interior_h": 0.082353,
+          "interior_v": 0.082353,
+          "ratio_h": 0.3325,
+          "ratio_v": 0.1995,
+          "ratio_max": 0.3325
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004278,
+        "mean_y": -0.004204,
+        "mean_z": 0.977471,
+        "std": 0.478506,
+        "seam": {
+          "seam_h": 0.023621,
+          "seam_v": 0.01468,
+          "interior_h": 0.07451,
+          "interior_v": 0.07451,
+          "ratio_h": 0.317,
+          "ratio_v": 0.197,
+          "ratio_max": 0.317
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_roughness.png",
+        "min": 0.286275,
+        "max": 0.803922,
+        "mean": 0.494597,
+        "std": 0.113768,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.051042,
+          "seam_v": 0.03148,
+          "interior_h": 0.156863,
+          "interior_v": 0.156863,
+          "ratio_h": 0.3254,
+          "ratio_v": 0.2007,
+          "ratio_max": 0.3254
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_height.png",
+        "min": 0.407843,
+        "max": 1.0,
+        "mean": 0.662267,
+        "std": 0.097172,
+        "clip_low": 0.0,
+        "clip_high": 0.000595,
+        "seam": {
+          "seam_h": 0.00625,
+          "seam_v": 0.009206,
+          "interior_h": 0.015686,
+          "interior_v": 0.015686,
+          "ratio_h": 0.3984,
+          "ratio_v": 0.5869,
+          "ratio_max": 0.5869
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_ao.png",
+        "min": 0.843137,
+        "max": 0.929412,
+        "mean": 0.899416,
+        "std": 0.010599,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.002665,
+          "seam_v": 0.002849,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.3398,
+          "ratio_v": 0.3633,
+          "ratio_max": 0.3633
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_metallic.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.716544,
+        "std": 0.321308,
+        "clip_low": 0.068192,
+        "clip_high": 0.27919,
+        "seam": {
+          "seam_h": 0.148254,
+          "seam_v": 0.084115,
+          "interior_h": 0.438627,
+          "interior_v": 0.431373,
+          "ratio_h": 0.338,
+          "ratio_v": 0.195,
+          "ratio_max": 0.338
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/iron/iron_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/iron/gates/contact_sheet.png"
+}

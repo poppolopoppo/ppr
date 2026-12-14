@@ -1,0 +1,33 @@
+{
+  "id": "showcase_pipe_vertical",
+  "source_id": "550",
+  "seed": 1066,
+  "seed_applied": true,
+  "source_title": "Pipe Patterns",
+  "source_author": "Arnklit",
+  "source_license": "CC0",
+  "family": "manufactured",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "height",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Pipe pattern sheet for vertical service pipes.",
+  "representation": "terrain",
+  "graph_seed": 1066,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

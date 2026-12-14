@@ -1,0 +1,30 @@
+{
+  "id": "regolith",
+  "source_id": "278",
+  "seed": 1049,
+  "seed_applied": false,
+  "source_title": "Moon",
+  "source_author": "dash",
+  "source_license": "CC-BY-SA",
+  "family": "sediment",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "278 Moon alone, small brightness lift; dark grey cratered regolith, no host blend.",
+  "representation": "particle",
+  "graph_seed": 1049,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

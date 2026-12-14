@@ -1,0 +1,36 @@
+{
+  "id": "glass",
+  "source_id": "258",
+  "seed": 1028,
+  "seed_applied": false,
+  "source_title": "Medieval glass pane",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "manufactured",
+  "recipe_cards": [
+    "translucent-fake",
+    "hard-edge-posterize"
+  ],
+  "fallback_channels": [
+    "albedo",
+    "ao",
+    "emissive",
+    "height",
+    "metallic",
+    "normal",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Community sample is leaded glass; PPR keeps the flat fallback pane.",
+  "representation": "terrain",
+  "graph_seed": 1028,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 0.95,
+  "absorption": 0.05
+}

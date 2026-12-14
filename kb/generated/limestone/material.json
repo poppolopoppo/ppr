@@ -1,0 +1,67 @@
+{
+  "id": "limestone",
+  "family": "sediment",
+  "palette": [
+    [
+      0.0,
+      [
+        0.32,
+        0.3,
+        0.26
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.66,
+        0.62,
+        0.54
+      ]
+    ],
+    [
+      0.8,
+      [
+        0.84,
+        0.8,
+        0.7
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.93,
+        0.9,
+        0.82
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 12,
+    "beds_x": 2,
+    "beds_y": 10,
+    "lam_x": 6,
+    "lam_y": 30,
+    "lam_width": 0.08,
+    "grain": 0.18,
+    "relief": 0.7,
+    "rough": 0.78,
+    "speckle": 0.08
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 4.0,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "bedded-sediment"
+  ],
+  "graph": "limestone.ptex",
+  "rendered_by": "fallback"
+}

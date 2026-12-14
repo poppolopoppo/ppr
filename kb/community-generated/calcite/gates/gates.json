@@ -1,0 +1,247 @@
+{
+  "stem": "calcite",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_albedo.png",
+        "seam_h": 0.02212,
+        "seam_v": 0.028636,
+        "interior_h": 0.078431,
+        "interior_v": 0.082353,
+        "ratio_h": 0.282,
+        "ratio_v": 0.3477,
+        "ratio_max": 0.3477,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_ao.png",
+        "seam_h": 0.002282,
+        "seam_v": 0.001838,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.291,
+        "ratio_v": 0.2344,
+        "ratio_max": 0.291,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_height.png",
+        "seam_h": 0.01008,
+        "seam_v": 0.013113,
+        "interior_h": 0.035294,
+        "interior_v": 0.035294,
+        "ratio_h": 0.2856,
+        "ratio_v": 0.3715,
+        "ratio_max": 0.3715,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_normal.png",
+        "seam_h": 0.003528,
+        "seam_v": 0.004631,
+        "interior_h": 0.019608,
+        "interior_v": 0.019608,
+        "ratio_h": 0.1799,
+        "ratio_v": 0.2362,
+        "ratio_max": 0.2362,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_roughness.png",
+        "seam_h": 0.032935,
+        "seam_v": 0.053339,
+        "interior_h": 0.160784,
+        "interior_v": 0.160784,
+        "ratio_h": 0.2048,
+        "ratio_v": 0.3317,
+        "ratio_max": 0.3317,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "calcite",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/calcite",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_albedo.png",
+        "mean_r": 0.72042,
+        "mean_g": 0.72111,
+        "mean_b": 0.71077,
+        "std": 0.090297,
+        "black": 0.0,
+        "white": 0.000443,
+        "seam": {
+          "seam_h": 0.02212,
+          "seam_v": 0.028636,
+          "interior_h": 0.078431,
+          "interior_v": 0.082353,
+          "ratio_h": 0.282,
+          "ratio_v": 0.3477,
+          "ratio_max": 0.3477
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003956,
+        "mean_y": -0.003935,
+        "mean_z": 0.996614,
+        "std": 0.474393,
+        "seam": {
+          "seam_h": 0.003528,
+          "seam_v": 0.004631,
+          "interior_h": 0.019608,
+          "interior_v": 0.019608,
+          "ratio_h": 0.1799,
+          "ratio_v": 0.2362,
+          "ratio_max": 0.2362
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_roughness.png",
+        "min": 0.047059,
+        "max": 0.94902,
+        "mean": 0.646816,
+        "std": 0.092323,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.032935,
+          "seam_v": 0.053339,
+          "interior_h": 0.160784,
+          "interior_v": 0.160784,
+          "ratio_h": 0.2048,
+          "ratio_v": 0.3317,
+          "ratio_max": 0.3317
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_height.png",
+        "min": 0.015686,
+        "max": 0.764706,
+        "mean": 0.269325,
+        "std": 0.125136,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.01008,
+          "seam_v": 0.013113,
+          "interior_h": 0.035294,
+          "interior_v": 0.035294,
+          "ratio_h": 0.2856,
+          "ratio_v": 0.3715,
+          "ratio_max": 0.3715
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_ao.png",
+        "min": 0.764706,
+        "max": 0.909804,
+        "mean": 0.82613,
+        "std": 0.01782,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.002282,
+          "seam_v": 0.001838,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.291,
+          "ratio_v": 0.2344,
+          "ratio_max": 0.291
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/calcite/calcite_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/calcite/gates/contact_sheet.png"
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_albedo.png",
+      "seam_h": 0.02308,
+      "seam_v": 0.028891,
+      "interior_h": 0.090196,
+      "interior_v": 0.090196,
+      "ratio_h": 0.2559,
+      "ratio_v": 0.3203,
+      "ratio_max": 0.3203,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_ao.png",
+      "seam_h": 0.001057,
+      "seam_v": 0.002175,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.2695,
+      "ratio_v": 0.5547,
+      "ratio_max": 0.5547,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_height.png",
+      "seam_h": 0.009651,
+      "seam_v": 0.014001,
+      "interior_h": 0.035294,
+      "interior_v": 0.035294,
+      "ratio_h": 0.2734,
+      "ratio_v": 0.3967,
+      "ratio_max": 0.3967,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_normal.png",
+      "seam_h": 0.076057,
+      "seam_v": 0.095501,
+      "interior_h": 0.290196,
+      "interior_v": 0.294118,
+      "ratio_h": 0.2621,
+      "ratio_v": 0.3247,
+      "ratio_max": 0.3247,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_roughness.png",
+      "seam_h": 0.003202,
+      "seam_v": 0.004412,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.2721,
+      "ratio_v": 0.375,
+      "ratio_max": 0.375,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/regolith/regolith_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

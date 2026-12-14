@@ -1,0 +1,1458 @@
+{
+ "schema_version": 1,
+ "materials": {
+  "algae": {
+   "source_id": 1422,
+   "family": "muck",
+   "cards": [
+    "roughness-from-mask",
+    "height-first-stack"
+   ],
+   "notes": "CC0 moss, darkened/wet for algae; AO/roughness from the algae reference.",
+   "force_fallback": [
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color": [
+    0,
+    1.0,
+    0.72
+   ],
+   "blend": {
+    "source_id": 506,
+    "weights": {
+     "albedo": 0.3,
+     "height": 0.3,
+     "normal": 0.3,
+     "roughness": 0.3
+    }
+   },
+   "seed": 1001
+  },
+  "aluminum": {
+   "source_id": 474,
+   "family": "metal_ore",
+   "seed": 1002,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Bauxite nodule structure alone; nonmetallic optics.",
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "anhydrite": {
+   "source_id": 783,
+   "family": "clay",
+   "seed": 1003,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive",
+    "roughness"
+   ],
+   "notes": "783 ground HxH style alone, pale neutral grade; source roughness is flat, so roughness derives from height.",
+   "color": [
+    0.0,
+    0.45,
+    1.5
+   ]
+  },
+  "ash": {
+   "source_id": 879,
+   "family": "dark_rock",
+   "seed": 1004,
+   "cards": [
+    "dirt-composite"
+   ],
+   "notes": "",
+   "color": [
+    0,
+    0.2,
+    0.8
+   ],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ]
+  },
+  "autunite": {
+   "source_id": 1106,
+   "family": "rusted_ore",
+   "seed": 1005,
+   "cards": [
+    "emissive-mask",
+    "exposed-crystal-pockets"
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1106 sulfur-crystal plates with hard-edged 1215 rock host (narrow 0.48-0.52 band, no fade); lemon-green autunite grade.",
+   "layers": [
+    {
+     "source_id": 1215,
+     "mask": {
+      "source_id": 1106,
+      "channel": "height",
+      "low": 0.48,
+      "high": 0.52,
+      "invert": true
+     },
+     "weights": {
+      "albedo": 1.0,
+      "height": 1.0,
+      "roughness": 1.0
+     },
+     "color": [
+      0.0,
+      0.1,
+      0.9
+     ]
+    }
+   ],
+   "color": [
+    0.06,
+    1.1,
+    1.0
+   ]
+  },
+  "azurite": {
+   "source_id": 300,
+   "family": "rusted_ore",
+   "seed": 1006,
+   "cards": [
+    "gradient-map-coloring"
+   ],
+   "notes": "",
+   "color": [
+    0.05,
+    1.0,
+    1.0
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "basalt": {
+   "source_id": 1215,
+   "family": "dark_rock",
+   "cards": [
+    "jointed-columnar-rock",
+    "rock-planar-break"
+   ],
+   "notes": "Rugged cliff shifted to dark blue-grey basalt.",
+   "color": [
+    0.5,
+    0.35,
+    0.55
+   ],
+   "seed": 1007
+  },
+  "bedrock": {
+   "source_id": 497,
+   "family": "dark_rock",
+   "cards": [
+    "rock-planar-break",
+    "cavity-ao"
+   ],
+   "notes": "Massive rock, slightly desaturated.",
+   "color": [
+    0,
+    0.55,
+    0.8
+   ],
+   "seed": 1008
+  },
+  "breccia": {
+   "source_id": 1096,
+   "family": "dark_rock",
+   "seed": 1009,
+   "cards": [
+    "scatter-pebbles",
+    "cavity-ao"
+   ],
+   "notes": "Angular scree structure alone, natural cement matrix.",
+   "color": [
+    0.08,
+    0.2,
+    1.0
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "brine": {
+   "source_id": 484,
+   "family": "water",
+   "seed": 1010,
+   "cards": [
+    "water-ripples"
+   ],
+   "notes": "Stylized water desaturated and lifted to pale brine.",
+   "color": [
+    0.0,
+    0.35,
+    1.2
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic",
+    "roughness"
+   ]
+  },
+  "calcite": {
+   "source_id": 1538,
+   "family": "sediment",
+   "seed": 1011,
+   "cards": [
+    "bedded-sediment",
+    "cavity-ao"
+   ],
+   "notes": "Pale scree structure with marble clouding only.",
+   "blends": [
+    {
+     "source_id": 177,
+     "weights": {
+      "albedo": 0.25
+     }
+    }
+   ],
+   "color": [
+    0.1,
+    0.2,
+    1.15
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "carbon_dioxide": {
+   "source_id": 119,
+   "family": "gas",
+   "seed": 1012,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "Smoke puff lifted to a pale carbon-dioxide haze.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.78,
+    0.82,
+    0.86
+   ],
+   "cloud_blur": 1.0,
+   "cloud_contrast": 0.28
+  },
+  "chalk": {
+   "source_id": 1954,
+   "family": "sediment",
+   "seed": 1013,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1954 Layered Rock alone, near-white desat grade; fine laminae read as faint chalk bedding ghosts.",
+   "color": [
+    0.0,
+    0.3,
+    1.45
+   ]
+  },
+  "chlorine": {
+   "source_id": 262,
+   "family": "gas",
+   "seed": 1014,
+   "cards": [
+    "emissive-mask"
+   ],
+   "notes": "Mold growth; yellow-green particulate cloud for chlorine.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.68,
+    0.88,
+    0.55
+   ],
+   "cloud_blur": 2.0,
+   "cloud_contrast": 0.2
+  },
+  "clay": {
+   "source_id": 703,
+   "family": "clay",
+   "seed": 1015,
+   "cards": [
+    "dirt-composite",
+    "bedded-sediment"
+   ],
+   "notes": "",
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "clear_quartz": {
+   "source_id": 409,
+   "family": "crystal",
+   "seed": 1016,
+   "cards": [
+    "exposed-crystal-pockets",
+    "translucent-fake"
+   ],
+   "notes": "",
+   "color": [
+    0,
+    0.2,
+    1.2
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "coal": {
+   "source_id": 698,
+   "family": "refined_carbon",
+   "seed": 1017,
+   "cards": [
+    "fissile-shale-plates",
+    "edge-wear"
+   ],
+   "notes": "Dark basalt cliff; tinted near-black for a coal seam.",
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "conglomerate": {
+   "source_id": 720,
+   "family": "sediment",
+   "seed": 1018,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "720 layered cliff side alone, mildly neutral grade; irregular wavy beds and mixed rounded clasts.",
+   "color": [
+    0.0,
+    0.85,
+    1.1
+   ]
+  },
+  "copper": {
+   "source_id": 228,
+   "family": "metal_ore",
+   "seed": 1019,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Rocky host with pyrite-vein structure; Copper_01 colour only.",
+   "layers": [
+    {
+     "source_id": 983,
+     "mask": {
+      "source_id": 983,
+      "channel": "height",
+      "low": 0.66,
+      "high": 0.8
+     },
+     "weights": {
+      "albedo": 1.0,
+      "height": 1.0,
+      "roughness": 1.0
+     }
+    },
+    {
+     "source_id": 765,
+     "mask": {
+      "source_id": 983,
+      "channel": "height",
+      "low": 0.66,
+      "high": 0.8
+     },
+     "weights": {
+      "albedo": 1.0
+     }
+    }
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "emissive"
+   ],
+   "metallic_from_mask": {
+    "source_id": 983,
+    "channel": "height",
+    "low": 0.66,
+    "high": 0.8
+   }
+  },
+  "copper_ore": {
+   "source_id": 983,
+   "family": "metal_ore",
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Pyrite/copper vein.",
+   "force_fallback": [
+    "metallic"
+   ],
+   "seed": 1020
+  },
+  "crude_oil": {
+   "source_id": 2007,
+   "family": "refined_carbon",
+   "seed": 1021,
+   "cards": [
+    "dirt-composite"
+   ],
+   "notes": "Peat mud; dark organic liquid for crude oil.",
+   "color": [
+    0,
+    0.2,
+    0.35
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "crystal": {
+   "source_id": 131,
+   "family": "crystal",
+   "seed": 1068,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "131 Purple Crystals alone, vivid amethyst grade with a modest lift; planar shard faces, no host blend.",
+   "color": [
+    0.0,
+    1.15,
+    1.3
+   ]
+  },
+  "diamond": {
+   "source_id": 1119,
+   "family": "crystal",
+   "seed": 1023,
+   "cards": [
+    "exposed-crystal-pockets"
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1119 crystalline scree alone, icy blue-white diamond grade; cool contrast vs chalk-white salt.",
+   "color": [
+    -0.05,
+    0.75,
+    1.35
+   ]
+  },
+  "dirt": {
+   "source_id": 615,
+   "family": "muck",
+   "cards": [
+    "dirt-composite",
+    "multi-scale-fbm"
+   ],
+   "notes": "Stylized dirt.",
+   "seed": 1024
+  },
+  "dolomite": {
+   "source_id": 1416,
+   "family": "sediment",
+   "seed": 1025,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1416 Dolomite Rock alone, pale buff carbonate grade; height/AO derived from albedo.",
+   "color": [
+    0.0,
+    0.85,
+    1.15
+   ]
+  },
+  "emerald": {
+   "source_id": 918,
+   "family": "crystal",
+   "seed": 1069,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "918 Stylized Rock alone, deep teal beryl grade; brecciated green mineral in dark matrix, no grid substrate, no host blend.",
+   "color": [
+    -0.245,
+    1.87,
+    0.72
+   ]
+  },
+  "fluorite": {
+   "source_id": 1538,
+   "family": "crystal",
+   "seed": 1027,
+   "cards": [
+    "exposed-crystal-pockets"
+   ],
+   "layers": [
+    {
+     "source_id": 131,
+     "mask": {
+      "source_id": 131,
+      "channel": "height",
+      "low": 0.4,
+      "high": 0.6
+     },
+     "weights": {
+      "albedo": 1.0,
+      "height": 1.0,
+      "roughness": 1.0
+     },
+     "color": [
+      0.8,
+      0.6,
+      1.4
+     ]
+    },
+    {
+     "source_id": 998,
+     "mask": {
+      "source_id": 131,
+      "channel": "height",
+      "low": 0.4,
+      "high": 0.6
+     },
+     "weights": {
+      "albedo": 0.08
+     },
+     "color": [
+      0.3,
+      0.4,
+      1.1
+     ]
+    }
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "Pale scree host with purple crystal structure on the high mask and a muted green tint."
+  },
+  "glass": {
+   "source_id": 258,
+   "family": "manufactured",
+   "cards": [
+    "translucent-fake",
+    "hard-edge-posterize"
+   ],
+   "notes": "Community sample is leaded glass; PPR keeps the flat fallback pane.",
+   "color": [
+    0.45,
+    0.4,
+    1.4
+   ],
+   "force_fallback": [
+    "albedo",
+    "normal",
+    "height",
+    "roughness",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "seed": 1028
+  },
+  "gneiss": {
+   "source_id": 1215,
+   "family": "dark_rock",
+   "seed": 1029,
+   "cards": [
+    "folded-gneiss-ribbons",
+    "hard-edge-posterize"
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "Banded rock-cliff structure with strata colour modulation and a warm gneiss grade.",
+   "layers": [
+    {
+     "source_id": 1181,
+     "mask": {
+      "source_id": 1215,
+      "channel": "height",
+      "low": 0.3,
+      "high": 0.7
+     },
+     "weights": {
+      "albedo": 0.25
+     }
+    }
+   ],
+   "color": [
+    0.95,
+    0.6,
+    1.15
+   ]
+  },
+  "granite": {
+   "source_id": 947,
+   "family": "dark_rock",
+   "cards": [
+    "interlocking-granite",
+    "multi-scale-fbm"
+   ],
+   "notes": "Stone-block structure desaturated to granite grey.",
+   "color": [
+    0,
+    0.12,
+    1.1
+   ],
+   "seed": 1030
+  },
+  "gypsum": {
+   "source_id": 288,
+   "family": "clay",
+   "seed": 1031,
+   "cards": [
+    "bedded-sediment",
+    "cavity-ao"
+   ],
+   "notes": "Cliff striae structure with marble colour only; rough derives from height.",
+   "blends": [
+    {
+     "source_id": 177,
+     "weights": {
+      "albedo": 0.35
+     }
+    }
+   ],
+   "color": [
+    0.08,
+    0.15,
+    1.15
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "hydrogen": {
+   "source_id": 682,
+   "family": "gas",
+   "seed": 1032,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.82,
+    0.86,
+    0.92
+   ],
+   "cloud_blur": 3.0,
+   "cloud_contrast": 0.1
+  },
+  "ice": {
+   "source_id": 514,
+   "family": "cavern",
+   "cards": [
+    "translucent-fake",
+    "cavity-ao"
+   ],
+   "notes": "Iceberg sheets with cracks; low roughness from ice reference.",
+   "color": [
+    0,
+    0.8,
+    1.0
+   ],
+   "force_fallback": [
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "blend": {
+    "source_id": 153,
+    "weights": {
+     "albedo": 0.2,
+     "height": 0.4,
+     "normal": 0.4,
+     "roughness": 0.3
+    }
+   },
+   "seed": 1033
+  },
+  "iron": {
+   "source_id": 680,
+   "family": "metal_ore",
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Battered armor.",
+   "seed": 1034
+  },
+  "iron_ore": {
+   "source_id": 371,
+   "family": "metal_ore",
+   "seed": 1035,
+   "cards": [
+    "metal-mask",
+    "ore-vein"
+   ],
+   "notes": "Layered rock structure with oxide colour only in the band region.",
+   "layers": [
+    {
+     "source_id": 1241,
+     "mask": {
+      "source_id": 371,
+      "channel": "height",
+      "low": 0.3,
+      "high": 0.7
+     },
+     "weights": {
+      "albedo": 0.3
+     }
+    }
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "laterite": {
+   "source_id": 615,
+   "family": "sediment",
+   "seed": 1036,
+   "cards": [
+    "dirt-composite",
+    "bedded-sediment"
+   ],
+   "color": [
+    0.95,
+    1.3,
+    0.9
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "Stylized Dirt structure alone, red laterite grade."
+  },
+  "limestone": {
+   "source_id": 1423,
+   "family": "sediment",
+   "cards": [
+    "bedded-sediment",
+    "cavity-ao"
+   ],
+   "notes": "Stylized limestone cliff; large graph.",
+   "seed": 1037
+  },
+  "magma": {
+   "source_id": 738,
+   "family": "cavern",
+   "seed": 1038,
+   "cards": [
+    "emissive-fissure",
+    "cavity-ao"
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ],
+   "notes": "Floating magma rocks: irregular crust and hot melt."
+  },
+  "masonry": {
+   "source_id": 214,
+   "family": "manufactured",
+   "cards": [
+    "brick-bond",
+    "cavity-ao"
+   ],
+   "notes": "Simple red brick wall; better at tile scale than the ornate 146.",
+   "color": null,
+   "seed": 1039
+  },
+  "natural_gas": {
+   "source_id": 988,
+   "family": "gas",
+   "seed": 1040,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "Wet sand pattern desaturated to a pale methane haze.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.76,
+    0.86,
+    0.8
+   ],
+   "cloud_blur": 3.0,
+   "cloud_contrast": 0.1
+  },
+  "obsidian": {
+   "source_id": 1103,
+   "family": "dark_rock",
+   "cards": [
+    "conchoidal-glass-scars",
+    "painterly-kuwahara"
+   ],
+   "notes": "Magma-rock dark masses with a low-roughness glass finish.",
+   "color": [
+    0.72,
+    0.15,
+    0.55
+   ],
+   "force_fallback": [
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "blend": {
+    "source_id": 1534,
+    "weights": {
+     "albedo": 0.2,
+     "height": 0.4,
+     "normal": 0.4,
+     "roughness": 0.3
+    }
+   },
+   "seed": 1041
+  },
+  "oxygen": {
+   "source_id": 177,
+   "family": "gas",
+   "seed": 1042,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "White marble, lifted to a white oxygen cloud.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.82,
+    0.9,
+    0.98
+   ],
+   "cloud_blur": 12.0,
+   "cloud_contrast": 0.1
+  },
+  "pebbles": {
+   "source_id": 1730,
+   "family": "muck",
+   "seed": 1070,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1730 Bloody pebbles alone, ochre-desat grade; closely packed water-rounded river gravel with iron-stain flecks, no gore, no host blend.",
+   "color": [
+    0.1,
+    0.32,
+    0.86
+   ]
+  },
+  "phosphorite": {
+   "source_id": 73,
+   "family": "rusted_ore",
+   "seed": 1044,
+   "cards": [
+    "scatter-pebbles",
+    "metal-mask"
+   ],
+   "notes": "Interesting rock surface tinted to a pale phosphate crust.",
+   "color": [
+    0,
+    0.3,
+    0.75
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic"
+   ]
+  },
+  "polluted_ice": {
+   "source_id": 514,
+   "family": "cavern",
+   "seed": 1045,
+   "cards": [
+    "translucent-fake",
+    "cavity-ao"
+   ],
+   "notes": "Iceberg structure with subdued peat colour in low recesses; no peat height/roughness.",
+   "layers": [
+    {
+     "source_id": 2007,
+     "mask": {
+      "source_id": 514,
+      "channel": "height",
+      "low": 0.15,
+      "high": 0.35,
+      "invert": true
+     },
+     "weights": {
+      "albedo": 0.4
+     },
+     "color": [
+      0.08,
+      0.4,
+      0.7
+     ]
+    }
+   ],
+   "color": [
+    0.0,
+    0.1,
+    1.4
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "polluted_oxygen": {
+   "source_id": 985,
+   "family": "gas",
+   "seed": 1046,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "Green particulate cloud; closest available CC0 gas-like albedo.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.62,
+    0.9,
+    0.5
+   ],
+   "cloud_blur": 2.0,
+   "cloud_contrast": 0.2
+  },
+  "polluted_water": {
+   "source_id": 876,
+   "family": "water",
+   "seed": 1047,
+   "cards": [
+    "water-ripples"
+   ],
+   "notes": "",
+   "color": [
+    0.05,
+    1.0,
+    0.8
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic",
+    "roughness"
+   ]
+  },
+  "pumice": {
+   "source_id": 1104,
+   "family": "dark_rock",
+   "cards": [
+    "vesicular-pumice",
+    "cavity-ao"
+   ],
+   "notes": "Infected-rock pustules, desaturated to pumice grey.",
+   "color": [
+    0,
+    0.05,
+    1.15
+   ],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "blend": {
+    "source_id": 981,
+    "weights": {
+     "albedo": 0.2,
+     "height": 0.4,
+     "normal": 0.4,
+     "roughness": 0.3
+    }
+   },
+   "seed": 1048
+  },
+  "regolith": {
+   "source_id": 278,
+   "family": "sediment",
+   "seed": 1049,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "278 Moon alone, small brightness lift; dark grey cratered regolith, no host blend.",
+   "color": [
+    0.0,
+    1.0,
+    1.12
+   ]
+  },
+  "ruby": {
+   "source_id": 1106,
+   "family": "crystal",
+   "seed": 1050,
+   "cards": [
+    "exposed-crystal-pockets"
+   ],
+   "notes": "Sulfur-crystal structure graded true ruby red, pale marble host colour only.",
+   "layers": [
+    {
+     "source_id": 177,
+     "mask": {
+      "source_id": 1106,
+      "channel": "height",
+      "low": 0.35,
+      "high": 0.55,
+      "invert": true
+     },
+     "weights": {
+      "albedo": 0.5
+     },
+     "color": [
+      0.0,
+      0.05,
+      1.15
+     ]
+    }
+   ],
+   "color": [
+    0.86,
+    1.3,
+    0.88
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "rust": {
+   "source_id": 1241,
+   "family": "rusted_ore",
+   "seed": 1051,
+   "cards": [
+    "height-first-stack",
+    "roughness-from-mask"
+   ],
+   "notes": "Realistic Rust structure and roughness; Rust_01 colour only.",
+   "blends": [
+    {
+     "source_id": 769,
+     "weights": {
+      "albedo": 0.25
+     }
+    }
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "salt": {
+   "source_id": 1119,
+   "family": "halite",
+   "seed": 1052,
+   "cards": [
+    "hard-edge-posterize",
+    "exposed-crystal-pockets"
+   ],
+   "notes": "Crystalline scree structure alone for generic rock salt.",
+   "color": [
+    0.0,
+    0.05,
+    1.15
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "sand": {
+   "source_id": 1522,
+   "family": "sediment",
+   "seed": 1053,
+   "cards": [],
+   "force_fallback": [
+    "metallic",
+    "emissive"
+   ],
+   "notes": "1522 Stylized Sand alone, raw warm tan ripples; no host blend."
+  },
+  "sandstone": {
+   "source_id": 722,
+   "family": "sediment",
+   "cards": [
+    "bedded-sediment",
+    "cross-bed-laminae",
+    "height-first-stack"
+   ],
+   "notes": "Warm layered sandstone cliff.",
+   "seed": 1054
+  },
+  "shale": {
+   "source_id": 1181,
+   "family": "sediment",
+   "cards": [
+    "fissile-shale-plates",
+    "bedded-sediment"
+   ],
+   "notes": "Strata rock shifted to blue-grey shale.",
+   "color": [
+    0.5,
+    0.4,
+    0.75
+   ],
+   "seed": 1055
+  },
+  "slime": {
+   "source_id": 981,
+   "family": "muck",
+   "cards": [
+    "translucent-fake",
+    "roughness-from-mask"
+   ],
+   "notes": "Spider-egg lobes shifted to green; gloss from slime reference.",
+   "color": [
+    0.3,
+    1.2,
+    1.0
+   ],
+   "force_fallback": [
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "blend": {
+    "source_id": 1104,
+    "weights": {
+     "albedo": 0.2,
+     "height": 0.4,
+     "normal": 0.4,
+     "roughness": 0.3
+    }
+   },
+   "seed": 1056
+  },
+  "snow": {
+   "source_id": 1522,
+   "family": "sediment",
+   "seed": 1057,
+   "cards": [
+    "sand-ripples"
+   ],
+   "notes": "Stylized sand, lifted to snow.",
+   "color": [
+    0,
+    0.05,
+    1.35
+   ],
+   "force_fallback": [
+    "emissive",
+    "metallic",
+    "roughness"
+   ]
+  },
+  "steam": {
+   "source_id": 643,
+   "family": "gas",
+   "seed": 1058,
+   "cards": [
+    "tiling-safe-warp"
+   ],
+   "notes": "Stone rocks blurred into a soft white steam haze.",
+   "force_fallback": [
+    "normal",
+    "height",
+    "ao",
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "color_mode": "cloud",
+   "cloud_color": [
+    0.92,
+    0.94,
+    0.96
+   ],
+   "cloud_blur": 24.0,
+   "cloud_contrast": 0.06
+  },
+  "sulfur": {
+   "source_id": 1106,
+   "family": "rusted_ore",
+   "cards": [
+    "hard-edge-posterize",
+    "exposed-crystal-pockets"
+   ],
+   "notes": "Yellow sulfur crystals.",
+   "seed": 1059
+  },
+  "tuff": {
+   "source_id": 517,
+   "family": "dark_rock",
+   "seed": 1060,
+   "cards": [
+    "vesicular-pumice",
+    "cavity-ao"
+   ],
+   "notes": "Arizona sandstone structure alone, graded ash gray.",
+   "color": [
+    0.0,
+    0.12,
+    0.92
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic",
+    "emissive"
+   ]
+  },
+  "uranium_ore": {
+   "source_id": 998,
+   "family": "crystal",
+   "cards": [
+    "emissive-mask",
+    "exposed-crystal-pockets"
+   ],
+   "notes": "Kryptonite faceted crystals, kept green; source emission used.",
+   "color": null,
+   "force_fallback": [
+    "metallic"
+   ],
+   "seed": 1061
+  },
+  "water": {
+   "source_id": 487,
+   "family": "water",
+   "cards": [
+    "water-ripples",
+    "tiling-safe-warp"
+   ],
+   "notes": "Stylized Water; 1197/667 were unsuitable or too heavy to export.",
+   "color": null,
+   "force_fallback": [
+    "roughness",
+    "metallic",
+    "emissive"
+   ],
+   "blend": {
+    "source_id": 484,
+    "weights": {
+     "albedo": 0.25,
+     "normal": 0.3,
+     "roughness": 0.2
+    }
+   },
+   "seed": 1062
+  },
+  "wolframite": {
+   "source_id": 498,
+   "family": "metal_ore",
+   "seed": 1063,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Gray blade structure with white quartz colour in lows.",
+   "layers": [
+    {
+     "source_id": 177,
+     "mask": {
+      "source_id": 498,
+      "channel": "height",
+      "low": 0.3,
+      "high": 0.5,
+      "invert": true
+     },
+     "weights": {
+      "albedo": 1.0
+     },
+     "color": [
+      0.0,
+      0.05,
+      1.2
+     ]
+    }
+   ],
+   "color": [
+    0.0,
+    0.1,
+    0.55
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "emissive"
+   ],
+   "metallic_from_mask": {
+    "source_id": 498,
+    "channel": "height",
+    "low": 0.55,
+    "high": 0.75
+   }
+  },
+  "showcase_housing": {
+   "source_id": 567,
+   "family": "manufactured",
+   "seed": 1064,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Bolted square metal panels for the service-bay housing.",
+   "color": [
+    0.0,
+    0.06,
+    0.92
+   ],
+   "force_fallback": [
+    "roughness"
+   ]
+  },
+  "showcase_pipe_horizontal": {
+   "source_id": 359,
+   "family": "manufactured",
+   "seed": 1065,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Pipe trim sheet for horizontal service pipes.",
+   "color": [
+    0.0,
+    0.06,
+    0.92
+   ]
+  },
+  "showcase_pipe_vertical": {
+   "source_id": 550,
+   "family": "manufactured",
+   "seed": 1066,
+   "cards": [
+    "metal-mask",
+    "edge-wear"
+   ],
+   "notes": "Pipe pattern sheet for vertical service pipes.",
+   "color": [
+    0.0,
+    0.06,
+    0.92
+   ]
+  },
+  "magma_rock": {
+   "source_id": 1103,
+   "family": "dark_rock",
+   "seed": 1067,
+   "cards": [
+    "emissive-fissure",
+    "cavity-ao"
+   ],
+   "force_fallback": [
+    "normal",
+    "ao",
+    "metallic"
+   ],
+   "notes": "1103 Magma rocks: dark volcanic crust with glowing heat cracks; spawns along magma."
+  }
+ }
+}

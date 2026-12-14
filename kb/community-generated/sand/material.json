@@ -1,0 +1,28 @@
+{
+  "id": "sand",
+  "source_id": "1522",
+  "seed": 1053,
+  "seed_applied": false,
+  "source_title": "Stylized Sand",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "1522 Stylized Sand alone, raw warm tan ripples; no host blend.",
+  "representation": "particle",
+  "graph_seed": 1053,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

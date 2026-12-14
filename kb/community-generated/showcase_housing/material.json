@@ -1,0 +1,30 @@
+{
+  "id": "showcase_housing",
+  "source_id": "567",
+  "seed": 1064,
+  "seed_applied": true,
+  "source_title": "Square Metal Panels Bolted",
+  "source_author": "muhuk",
+  "source_license": "CC0",
+  "family": "manufactured",
+  "recipe_cards": [
+    "metal-mask",
+    "edge-wear"
+  ],
+  "fallback_channels": [
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Bolted square metal panels for the service-bay housing.",
+  "representation": "terrain",
+  "graph_seed": 1064,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

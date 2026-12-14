@@ -1,0 +1,658 @@
+[
+  {
+    "id": "height-first-stack",
+    "graph": "card_graphs/height-first-stack.ptex",
+    "nodes": [
+      "fbm2",
+      "fbm2",
+      "blend2",
+      "tones",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal",
+      "roughness"
+    ]
+  },
+  {
+    "id": "gradient-map-coloring",
+    "graph": "card_graphs/gradient-map-coloring.ptex",
+    "nodes": [
+      "fbm2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "bedded-sediment",
+    "graph": "card_graphs/bedded-sediment.ptex",
+    "nodes": [
+      "fbm2",
+      "tones_step",
+      "fbm2",
+      "warp",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "cross-bed-laminae",
+    "graph": "card_graphs/cross-bed-laminae.ptex",
+    "nodes": [
+      "noise_anisotropic",
+      "fbm2",
+      "warp",
+      "tones_step",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "fissile-shale-plates",
+    "graph": "card_graphs/fissile-shale-plates.ptex",
+    "nodes": [
+      "noise_anisotropic",
+      "tones_step",
+      "bevel",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "jointed-columnar-rock",
+    "graph": "card_graphs/jointed-columnar-rock.ptex",
+    "nodes": [
+      "voronoi2",
+      "edge_detect",
+      "bevel",
+      "fbm2",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "conchoidal-glass-scars",
+    "graph": "card_graphs/conchoidal-glass-scars.ptex",
+    "nodes": [
+      "crystal",
+      "bevel",
+      "slope_blur2",
+      "invert",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "vesicular-pumice",
+    "graph": "card_graphs/vesicular-pumice.ptex",
+    "nodes": [
+      "voronoi2",
+      "invert",
+      "gaussian_blur",
+      "fbm2",
+      "blend2",
+      "bevel",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "interlocking-granite",
+    "graph": "card_graphs/interlocking-granite.ptex",
+    "nodes": [
+      "voronoi2",
+      "splatter",
+      "shape",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "folded-gneiss-ribbons",
+    "graph": "card_graphs/folded-gneiss-ribbons.ptex",
+    "nodes": [
+      "fbm2",
+      "directional_warp",
+      "transform2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "brick-bond",
+    "graph": "card_graphs/brick-bond.ptex",
+    "nodes": [
+      "bricks3",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "plank-grain",
+    "graph": "card_graphs/plank-grain.ptex",
+    "nodes": [
+      "bricks",
+      "noise_anisotropic",
+      "warp",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "tile-atlas-scatter",
+    "graph": "card_graphs/tile-atlas-scatter.ptex",
+    "nodes": [
+      "shape",
+      "tile2x2",
+      "tiler",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "tiling-safe-warp",
+    "graph": "card_graphs/tiling-safe-warp.ptex",
+    "nodes": [
+      "fbm2",
+      "fbm2",
+      "warp",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "multi-scale-fbm",
+    "graph": "card_graphs/multi-scale-fbm.ptex",
+    "nodes": [
+      "fbm2",
+      "fbm2",
+      "fbm2",
+      "blend2",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "domain-warp",
+    "graph": "card_graphs/domain-warp.ptex",
+    "nodes": [
+      "fbm2",
+      "fbm2",
+      "fbm2",
+      "warp",
+      "warp",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "directional-streaks",
+    "graph": "card_graphs/directional-streaks.ptex",
+    "nodes": [
+      "noise_anisotropic",
+      "directional_warp",
+      "slope_blur2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "painterly-kuwahara",
+    "graph": "card_graphs/painterly-kuwahara.ptex",
+    "nodes": [
+      "fbm2",
+      "colorize",
+      "anisotropic_kuwahara",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "hard-edge-posterize",
+    "graph": "card_graphs/hard-edge-posterize.ptex",
+    "nodes": [
+      "fbm2",
+      "quantize",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "cavity-ao",
+    "graph": "card_graphs/cavity-ao.ptex",
+    "nodes": [
+      "fbm2",
+      "hbao",
+      "gaussian_blur",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "edge-wear",
+    "graph": "card_graphs/edge-wear.ptex",
+    "nodes": [
+      "bricks3",
+      "edge_detect",
+      "bevel",
+      "colorize",
+      "colorize",
+      "blend2",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "curvature-mask",
+    "graph": "card_graphs/curvature-mask.ptex",
+    "nodes": [
+      "fbm2",
+      "smooth_curvature2",
+      "tones",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal",
+      "roughness"
+    ]
+  },
+  {
+    "id": "roughness-from-mask",
+    "graph": "card_graphs/roughness-from-mask.ptex",
+    "nodes": [
+      "fbm2",
+      "tones",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "ao",
+      "height",
+      "normal",
+      "roughness"
+    ]
+  },
+  {
+    "id": "metal-mask",
+    "graph": "card_graphs/metal-mask.ptex",
+    "nodes": [
+      "fbm2",
+      "uniform_greyscale",
+      "tones",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "ao",
+      "height",
+      "metallic",
+      "normal",
+      "roughness"
+    ]
+  },
+  {
+    "id": "emissive-mask",
+    "graph": "card_graphs/emissive-mask.ptex",
+    "nodes": [
+      "fbm2",
+      "edge_detect",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "emission",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "translucent-fake",
+    "graph": "card_graphs/translucent-fake.ptex",
+    "nodes": [
+      "voronoi2",
+      "gaussian_blur",
+      "fbm2",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "scatter-pebbles",
+    "graph": "card_graphs/scatter-pebbles.ptex",
+    "nodes": [
+      "shape",
+      "splatter",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "exposed-crystal-pockets",
+    "graph": "card_graphs/exposed-crystal-pockets.ptex",
+    "nodes": [
+      "crystal",
+      "bevel",
+      "fbm2",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "bark-directional",
+    "graph": "card_graphs/bark-directional.ptex",
+    "nodes": [
+      "fbm2",
+      "directional_warp",
+      "slope_blur2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "sand-ripples",
+    "graph": "card_graphs/sand-ripples.ptex",
+    "nodes": [
+      "pattern",
+      "fbm2",
+      "warp",
+      "tones_step",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "rock-planar-break",
+    "graph": "card_graphs/rock-planar-break.ptex",
+    "nodes": [
+      "fbm2",
+      "edge_detect",
+      "bevel",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "dirt-composite",
+    "graph": "card_graphs/dirt-composite.ptex",
+    "nodes": [
+      "dirt",
+      "fbm2",
+      "blend2",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "water-ripples",
+    "graph": "card_graphs/water-ripples.ptex",
+    "nodes": [
+      "pattern",
+      "fbm2",
+      "warp",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "height",
+      "normal"
+    ]
+  },
+  {
+    "id": "emissive-fissure",
+    "graph": "card_graphs/emissive-fissure.ptex",
+    "nodes": [
+      "fbm2",
+      "edge_detect",
+      "tones_step",
+      "colorize",
+      "normal_map2",
+      "occlusion2",
+      "material"
+    ],
+    "outputs": [
+      "albedo",
+      "ao",
+      "emission",
+      "height",
+      "normal"
+    ]
+  }
+]

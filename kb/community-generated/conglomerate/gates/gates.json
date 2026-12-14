@@ -1,0 +1,247 @@
+{
+  "stem": "conglomerate",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_albedo.png",
+        "seam_h": 0.042989,
+        "seam_v": 0.067703,
+        "interior_h": 0.117647,
+        "interior_v": 0.12549,
+        "ratio_h": 0.3654,
+        "ratio_v": 0.5395,
+        "ratio_max": 0.5395,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_ao.png",
+        "seam_h": 0.009881,
+        "seam_v": 0.329994,
+        "interior_h": 0.058824,
+        "interior_v": 0.196078,
+        "ratio_h": 0.168,
+        "ratio_v": 1.683,
+        "ratio_max": 1.683,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_height.png",
+        "seam_h": 0.010524,
+        "seam_v": 0.170803,
+        "interior_h": 0.027451,
+        "interior_v": 0.090196,
+        "ratio_h": 0.3834,
+        "ratio_v": 1.8937,
+        "ratio_max": 1.8937,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_normal.png",
+        "seam_h": 0.066697,
+        "seam_v": 0.133415,
+        "interior_h": 0.215686,
+        "interior_v": 0.290196,
+        "ratio_h": 0.3092,
+        "ratio_v": 0.4597,
+        "ratio_max": 0.4597,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_roughness.png",
+        "seam_h": 0.027068,
+        "seam_v": 0.142938,
+        "interior_h": 0.07451,
+        "interior_v": 0.129412,
+        "ratio_h": 0.3633,
+        "ratio_v": 1.1045,
+        "ratio_max": 1.1045,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "conglomerate",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/conglomerate",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_albedo.png",
+        "mean_r": 0.570733,
+        "mean_g": 0.509003,
+        "mean_b": 0.481365,
+        "std": 0.074522,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.042989,
+          "seam_v": 0.067703,
+          "interior_h": 0.117647,
+          "interior_v": 0.12549,
+          "ratio_h": 0.3654,
+          "ratio_v": 0.5395,
+          "ratio_max": 0.5395
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003463,
+        "mean_y": 0.002198,
+        "mean_z": 0.919414,
+        "std": 0.489397,
+        "seam": {
+          "seam_h": 0.066697,
+          "seam_v": 0.133415,
+          "interior_h": 0.215686,
+          "interior_v": 0.290196,
+          "ratio_h": 0.3092,
+          "ratio_v": 0.4597,
+          "ratio_max": 0.4597
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_roughness.png",
+        "min": 0.541176,
+        "max": 0.858824,
+        "mean": 0.625808,
+        "std": 0.042361,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.027068,
+          "seam_v": 0.142938,
+          "interior_h": 0.07451,
+          "interior_v": 0.129412,
+          "ratio_h": 0.3633,
+          "ratio_v": 1.1045,
+          "ratio_max": 1.1045
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_height.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.498369,
+        "std": 0.219297,
+        "clip_low": 0.002563,
+        "clip_high": 0.002426,
+        "seam": {
+          "seam_h": 0.010524,
+          "seam_v": 0.170803,
+          "interior_h": 0.027451,
+          "interior_v": 0.090196,
+          "ratio_h": 0.3834,
+          "ratio_v": 1.8937,
+          "ratio_max": 1.8937
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_ao.png",
+        "min": 0.196078,
+        "max": 1.0,
+        "mean": 0.930907,
+        "std": 0.142011,
+        "clip_low": 0.0,
+        "clip_high": 0.721054,
+        "seam": {
+          "seam_h": 0.009881,
+          "seam_v": 0.329994,
+          "interior_h": 0.058824,
+          "interior_v": 0.196078,
+          "ratio_h": 0.168,
+          "ratio_v": 1.683,
+          "ratio_max": 1.683
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/conglomerate_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/conglomerate/gates/contact_sheet.png"
+}

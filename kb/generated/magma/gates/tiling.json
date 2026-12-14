@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/magma/magma_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_albedo.png",
+      "seam_h": 0.000603,
+      "seam_v": 0.001716,
+      "interior_h": 0.019608,
+      "interior_v": 0.031373,
+      "ratio_h": 0.0307,
+      "ratio_v": 0.0547,
+      "ratio_max": 0.0547,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_ao.png",
+      "seam_h": 0.000613,
+      "seam_v": 0.001471,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.1562,
+      "ratio_v": 0.375,
+      "ratio_max": 0.375,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_emissive.png",
+      "seam_h": 0.000689,
+      "seam_v": 0.000194,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.0352,
+      "ratio_v": 0.0099,
+      "ratio_max": 0.0352,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_height.png",
+      "seam_h": 0.001409,
+      "seam_v": 0.004075,
+      "interior_h": 0.023529,
+      "interior_v": 0.043137,
+      "ratio_h": 0.0599,
+      "ratio_v": 0.0945,
+      "ratio_max": 0.0945,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_normal.png",
+      "seam_h": 0.001292,
+      "seam_v": 0.00361,
+      "interior_h": 0.007843,
+      "interior_v": 0.015686,
+      "ratio_h": 0.1647,
+      "ratio_v": 0.2301,
+      "ratio_max": 0.2301,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_roughness.png",
+      "seam_h": 0.000322,
+      "seam_v": 0.000306,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.0273,
+      "ratio_v": 0.026,
+      "ratio_max": 0.0273,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/magma/magma_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

@@ -1,0 +1,128 @@
+{
+  "stem": "tuff",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/tuff",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_albedo.png",
+      "mean_r": 0.876347,
+      "mean_g": 0.847731,
+      "mean_b": 0.831636,
+      "std": 0.046545,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.000608,
+        "seam_v": 0.008022,
+        "interior_h": 0.007843,
+        "interior_v": 0.015686,
+        "ratio_h": 0.0775,
+        "ratio_v": 0.5114,
+        "ratio_max": 0.5114
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003919,
+      "mean_y": -0.003876,
+      "mean_z": 0.994733,
+      "std": 0.474769,
+      "seam": {
+        "seam_h": 0.007174,
+        "seam_v": 0.017397,
+        "interior_h": 0.031373,
+        "interior_v": 0.047059,
+        "ratio_h": 0.2287,
+        "ratio_v": 0.3697,
+        "ratio_max": 0.3697
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_roughness.png",
+      "min": 0.211765,
+      "max": 0.94902,
+      "mean": 0.882319,
+      "std": 0.090905,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.021982,
+        "seam_v": 0.037852,
+        "interior_h": 0.101961,
+        "interior_v": 0.137255,
+        "ratio_h": 0.2156,
+        "ratio_v": 0.2758,
+        "ratio_max": 0.2758
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_height.png",
+      "min": 0.160784,
+      "max": 0.984314,
+      "mean": 0.799974,
+      "std": 0.112039,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.011826,
+        "seam_v": 0.029948,
+        "interior_h": 0.047059,
+        "interior_v": 0.062745,
+        "ratio_h": 0.2513,
+        "ratio_v": 0.4773,
+        "ratio_max": 0.4773
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_ao.png",
+      "min": 0.831373,
+      "max": 0.968627,
+      "mean": 0.933061,
+      "std": 0.019421,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.001532,
+        "seam_v": 0.002528,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.1953,
+        "ratio_v": 0.3223,
+        "ratio_max": 0.3223
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/tuff/tuff_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

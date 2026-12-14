@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_albedo.png",
+      "seam_h": 0.040074,
+      "seam_v": 0.047467,
+      "interior_h": 0.121569,
+      "interior_v": 0.12549,
+      "ratio_h": 0.3296,
+      "ratio_v": 0.3783,
+      "ratio_max": 0.3783,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_ao.png",
+      "seam_h": 0.001746,
+      "seam_v": 0.002558,
+      "interior_h": 0.003922,
+      "interior_v": 0.011765,
+      "ratio_h": 0.4453,
+      "ratio_v": 0.2174,
+      "ratio_max": 0.4453,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_height.png",
+      "seam_h": 0.009375,
+      "seam_v": 0.023085,
+      "interior_h": 0.031373,
+      "interior_v": 0.058824,
+      "ratio_h": 0.2988,
+      "ratio_v": 0.3924,
+      "ratio_max": 0.3924,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_normal.png",
+      "seam_h": 0.004841,
+      "seam_v": 0.008859,
+      "interior_h": 0.019608,
+      "interior_v": 0.031373,
+      "ratio_h": 0.2469,
+      "ratio_v": 0.2824,
+      "ratio_max": 0.2824,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_roughness.png",
+      "seam_h": 0.05458,
+      "seam_v": 0.054121,
+      "interior_h": 0.172549,
+      "interior_v": 0.219608,
+      "ratio_h": 0.3163,
+      "ratio_v": 0.2464,
+      "ratio_max": 0.3163,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/gneiss/gneiss_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

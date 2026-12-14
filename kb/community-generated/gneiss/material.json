@@ -1,0 +1,33 @@
+{
+  "id": "gneiss",
+  "source_id": "1215",
+  "seed": 1029,
+  "seed_applied": false,
+  "source_title": "Stylized Rock Cliff",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "dark_rock",
+  "recipe_cards": [
+    "folded-gneiss-ribbons",
+    "hard-edge-posterize"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Banded rock-cliff structure with strata colour modulation and a warm gneiss grade.",
+  "representation": "terrain",
+  "graph_seed": 1029,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/obsidian/obsidian_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_albedo.png",
+      "seam_h": 0.001384,
+      "seam_v": 0.005316,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.3529,
+      "ratio_v": 1.3555,
+      "ratio_max": 1.3555,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_ao.png",
+      "seam_h": 7.7e-05,
+      "seam_v": 0.000429,
+      "interior_h": 0.0,
+      "interior_v": 0.003922,
+      "ratio_h": 7.6593,
+      "ratio_v": 0.1094,
+      "ratio_max": 7.6593,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_height.png",
+      "seam_h": 0.000643,
+      "seam_v": 0.003156,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.1641,
+      "ratio_v": 0.8047,
+      "ratio_max": 0.8047,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_normal.png",
+      "seam_h": 0.001236,
+      "seam_v": 0.002916,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.3151,
+      "ratio_v": 0.7435,
+      "ratio_max": 0.7435,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_roughness.png",
+      "seam_h": 0.001455,
+      "seam_v": 0.006556,
+      "interior_h": 0.007843,
+      "interior_v": 0.011765,
+      "ratio_h": 0.1855,
+      "ratio_v": 0.5573,
+      "ratio_max": 0.5573,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/obsidian/obsidian_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

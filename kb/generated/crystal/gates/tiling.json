@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/crystal/crystal_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_albedo.png",
+      "seam_h": 0.019792,
+      "seam_v": 0.000107,
+      "interior_h": 0.07451,
+      "interior_v": 0.070588,
+      "ratio_h": 0.2656,
+      "ratio_v": 0.0015,
+      "ratio_max": 0.2656,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_ao.png",
+      "seam_h": 0.003646,
+      "seam_v": 0.000245,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.1859,
+      "ratio_v": 0.0125,
+      "ratio_max": 0.1859,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_emissive.png",
+      "seam_h": 0.005499,
+      "seam_v": 0.0,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.7012,
+      "ratio_v": 0.0,
+      "ratio_max": 0.7012,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_height.png",
+      "seam_h": 0.020726,
+      "seam_v": 0.000153,
+      "interior_h": 0.086275,
+      "interior_v": 0.082353,
+      "ratio_h": 0.2402,
+      "ratio_v": 0.0019,
+      "ratio_max": 0.2402,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_normal.png",
+      "seam_h": 0.009263,
+      "seam_v": 0.0012,
+      "interior_h": 0.054902,
+      "interior_v": 0.058824,
+      "ratio_h": 0.1687,
+      "ratio_v": 0.0204,
+      "ratio_max": 0.1687,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_roughness.png",
+      "seam_h": 0.015947,
+      "seam_v": 0.0,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.8133,
+      "ratio_v": 0.0,
+      "ratio_max": 0.8133,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/crystal/crystal_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

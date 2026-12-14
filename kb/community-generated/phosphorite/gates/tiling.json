@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_albedo.png",
+      "seam_h": 0.009135,
+      "seam_v": 0.009186,
+      "interior_h": 0.029216,
+      "interior_v": 0.054902,
+      "ratio_h": 0.3127,
+      "ratio_v": 0.1673,
+      "ratio_max": 0.3127,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_ao.png",
+      "seam_h": 0.005009,
+      "seam_v": 0.002436,
+      "interior_h": 0.019608,
+      "interior_v": 0.078431,
+      "ratio_h": 0.2555,
+      "ratio_v": 0.0311,
+      "ratio_max": 0.2555,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_height.png",
+      "seam_h": 0.008042,
+      "seam_v": 0.010616,
+      "interior_h": 0.019608,
+      "interior_v": 0.062745,
+      "ratio_h": 0.4102,
+      "ratio_v": 0.1692,
+      "ratio_max": 0.4102,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_normal.png",
+      "seam_h": 0.029233,
+      "seam_v": 0.035897,
+      "interior_h": 0.078431,
+      "interior_v": 0.117647,
+      "ratio_h": 0.3727,
+      "ratio_v": 0.3051,
+      "ratio_max": 0.3727,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_roughness.png",
+      "seam_h": 0.005362,
+      "seam_v": 0.005484,
+      "interior_h": 0.019608,
+      "interior_v": 0.027451,
+      "ratio_h": 0.2734,
+      "ratio_v": 0.1998,
+      "ratio_max": 0.2734,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/phosphorite/phosphorite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/pumice/pumice_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_albedo.png",
+      "seam_h": 0.003768,
+      "seam_v": 0.004927,
+      "interior_h": 0.035294,
+      "interior_v": 0.035294,
+      "ratio_h": 0.1068,
+      "ratio_v": 0.1396,
+      "ratio_max": 0.1396,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_ao.png",
+      "seam_h": 0.002022,
+      "seam_v": 0.002497,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.1719,
+      "ratio_v": 0.2122,
+      "ratio_max": 0.2122,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_height.png",
+      "seam_h": 0.003018,
+      "seam_v": 0.004534,
+      "interior_h": 0.035294,
+      "interior_v": 0.035294,
+      "ratio_h": 0.0855,
+      "ratio_v": 0.1285,
+      "ratio_max": 0.1285,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_normal.png",
+      "seam_h": 0.012092,
+      "seam_v": 0.015359,
+      "interior_h": 0.043137,
+      "interior_v": 0.043137,
+      "ratio_h": 0.2803,
+      "ratio_v": 0.3561,
+      "ratio_max": 0.3561,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_roughness.png",
+      "seam_h": 0.001057,
+      "seam_v": 0.001394,
+      "interior_h": 0.015686,
+      "interior_v": 0.015686,
+      "ratio_h": 0.0674,
+      "ratio_v": 0.0889,
+      "ratio_max": 0.0889,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/pumice/pumice_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

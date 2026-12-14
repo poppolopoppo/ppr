@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/bedrock/bedrock_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_albedo.png",
+      "seam_h": 0.001139,
+      "seam_v": 0.007654,
+      "interior_h": 0.047059,
+      "interior_v": 0.019608,
+      "ratio_h": 0.0242,
+      "ratio_v": 0.3904,
+      "ratio_max": 0.3904,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_ao.png",
+      "seam_h": 0.000582,
+      "seam_v": 0.002313,
+      "interior_h": 0.015686,
+      "interior_v": 0.007843,
+      "ratio_h": 0.0371,
+      "ratio_v": 0.2949,
+      "ratio_max": 0.2949,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_height.png",
+      "seam_h": 0.001149,
+      "seam_v": 0.018719,
+      "interior_h": 0.101961,
+      "interior_v": 0.039216,
+      "ratio_h": 0.0113,
+      "ratio_v": 0.4773,
+      "ratio_max": 0.4773,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_normal.png",
+      "seam_h": 0.002778,
+      "seam_v": 0.00455,
+      "interior_h": 0.054902,
+      "interior_v": 0.015686,
+      "ratio_h": 0.0506,
+      "ratio_v": 0.29,
+      "ratio_max": 0.29,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_roughness.png",
+      "seam_h": 0.000689,
+      "seam_v": 0.002359,
+      "interior_h": 0.015686,
+      "interior_v": 0.011765,
+      "ratio_h": 0.0439,
+      "ratio_v": 0.2005,
+      "ratio_max": 0.2005,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/bedrock/bedrock_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

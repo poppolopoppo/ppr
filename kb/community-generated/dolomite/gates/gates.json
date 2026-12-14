@@ -1,0 +1,247 @@
+{
+  "stem": "dolomite",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_albedo.png",
+        "seam_h": 0.01852,
+        "seam_v": 0.02017,
+        "interior_h": 0.05098,
+        "interior_v": 0.054902,
+        "ratio_h": 0.3633,
+        "ratio_v": 0.3674,
+        "ratio_max": 0.3674,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_ao.png",
+        "seam_h": 0.001808,
+        "seam_v": 0.00239,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2305,
+        "ratio_v": 0.3047,
+        "ratio_max": 0.3047,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_height.png",
+        "seam_h": 0.010662,
+        "seam_v": 0.012117,
+        "interior_h": 0.027451,
+        "interior_v": 0.035294,
+        "ratio_h": 0.3884,
+        "ratio_v": 0.3433,
+        "ratio_max": 0.3884,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_metallic.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_normal.png",
+        "seam_h": 0.026802,
+        "seam_v": 0.032149,
+        "interior_h": 0.129412,
+        "interior_v": 0.129412,
+        "ratio_h": 0.2071,
+        "ratio_v": 0.2484,
+        "ratio_max": 0.2484,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_roughness.png",
+        "seam_h": 0.105331,
+        "seam_v": 0.105806,
+        "interior_h": 0.364706,
+        "interior_v": 0.356863,
+        "ratio_h": 0.2888,
+        "ratio_v": 0.2965,
+        "ratio_max": 0.2965,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "dolomite",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/dolomite",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_albedo.png",
+        "mean_r": 0.8284,
+        "mean_g": 0.778507,
+        "mean_b": 0.702383,
+        "std": 0.071103,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.01852,
+          "seam_v": 0.02017,
+          "interior_h": 0.05098,
+          "interior_v": 0.054902,
+          "ratio_h": 0.3633,
+          "ratio_v": 0.3674,
+          "ratio_max": 0.3674
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.004604,
+        "mean_y": -0.00438,
+        "mean_z": 0.969015,
+        "std": 0.480432,
+        "seam": {
+          "seam_h": 0.026802,
+          "seam_v": 0.032149,
+          "interior_h": 0.129412,
+          "interior_v": 0.129412,
+          "ratio_h": 0.2071,
+          "ratio_v": 0.2484,
+          "ratio_max": 0.2484
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_roughness.png",
+        "min": 0.235294,
+        "max": 0.894118,
+        "mean": 0.671843,
+        "std": 0.118596,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.105331,
+          "seam_v": 0.105806,
+          "interior_h": 0.364706,
+          "interior_v": 0.356863,
+          "ratio_h": 0.2888,
+          "ratio_v": 0.2965,
+          "ratio_max": 0.2965
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_height.png",
+        "min": 0.172549,
+        "max": 1.0,
+        "mean": 0.501985,
+        "std": 0.117646,
+        "clip_low": 0.0,
+        "clip_high": 0.000168,
+        "seam": {
+          "seam_h": 0.010662,
+          "seam_v": 0.012117,
+          "interior_h": 0.027451,
+          "interior_v": 0.035294,
+          "ratio_h": 0.3884,
+          "ratio_v": 0.3433,
+          "ratio_max": 0.3884
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_ao.png",
+        "min": 0.792157,
+        "max": 0.929412,
+        "mean": 0.873371,
+        "std": 0.018494,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001808,
+          "seam_v": 0.00239,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.2305,
+          "ratio_v": 0.3047,
+          "ratio_max": 0.3047
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_metallic.png",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "std": 0.0,
+        "clip_low": 1.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.0,
+          "seam_v": 0.0,
+          "interior_h": 0.0,
+          "interior_v": 0.0,
+          "ratio_h": 0.0,
+          "ratio_v": 0.0,
+          "ratio_max": 0.0
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/dolomite/dolomite_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/dolomite/gates/contact_sheet.png"
+}

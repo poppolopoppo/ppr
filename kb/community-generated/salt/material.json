@@ -1,0 +1,33 @@
+{
+  "id": "salt",
+  "source_id": "1119",
+  "seed": 1052,
+  "seed_applied": false,
+  "source_title": "Crystalline Scree",
+  "source_author": "NotArme",
+  "source_license": "CC0",
+  "family": "halite",
+  "recipe_cards": [
+    "hard-edge-posterize",
+    "exposed-crystal-pockets"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Crystalline scree structure alone for generic rock salt.",
+  "representation": "terrain",
+  "graph_seed": 1052,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

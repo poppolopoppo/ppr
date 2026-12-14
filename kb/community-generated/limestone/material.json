@@ -1,0 +1,28 @@
+{
+  "id": "limestone",
+  "source_id": "1423",
+  "seed": 1037,
+  "seed_applied": false,
+  "source_title": "Stylized Limestone Cliff",
+  "source_author": "rubberduck",
+  "source_license": "CC0",
+  "family": "sediment",
+  "recipe_cards": [
+    "bedded-sediment",
+    "cavity-ao"
+  ],
+  "fallback_channels": [],
+  "rendered_by": "material-maker-1.8-patched",
+  "notes": "Stylized limestone cliff; large graph.",
+  "representation": "terrain",
+  "graph_seed": 1037,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

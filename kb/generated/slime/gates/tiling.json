@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/slime/slime_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_albedo.png",
+      "seam_h": 0.005693,
+      "seam_v": 0.006158,
+      "interior_h": 0.023529,
+      "interior_v": 0.023529,
+      "ratio_h": 0.242,
+      "ratio_v": 0.2617,
+      "ratio_max": 0.2617,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_ao.png",
+      "seam_h": 0.00193,
+      "seam_v": 0.002175,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.2461,
+      "ratio_v": 0.2773,
+      "ratio_max": 0.2773,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_height.png",
+      "seam_h": 0.011872,
+      "seam_v": 0.013266,
+      "interior_h": 0.043137,
+      "interior_v": 0.043137,
+      "ratio_h": 0.2752,
+      "ratio_v": 0.3075,
+      "ratio_max": 0.3075,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_normal.png",
+      "seam_h": 0.004136,
+      "seam_v": 0.002477,
+      "interior_h": 0.015686,
+      "interior_v": 0.015686,
+      "ratio_h": 0.2637,
+      "ratio_v": 0.1579,
+      "ratio_max": 0.2637,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_roughness.png",
+      "seam_h": 0.00288,
+      "seam_v": 0.003248,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.2448,
+      "ratio_v": 0.276,
+      "ratio_max": 0.276,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/slime/slime_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

@@ -1,0 +1,34 @@
+{
+  "id": "gypsum",
+  "source_id": "288",
+  "seed": 1031,
+  "seed_applied": false,
+  "source_title": "Cliff Rock",
+  "source_author": "Skywolf",
+  "source_license": "CC0",
+  "family": "clay",
+  "recipe_cards": [
+    "bedded-sediment",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Cliff striae structure with marble colour only; rough derives from height.",
+  "representation": "terrain",
+  "graph_seed": 1031,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

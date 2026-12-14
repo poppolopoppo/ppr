@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_albedo.png",
+      "seam_h": 0.010177,
+      "seam_v": 0.013455,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.3707,
+      "ratio_v": 0.4901,
+      "ratio_max": 0.4901,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_ao.png",
+      "seam_h": 0.001026,
+      "seam_v": 0.003615,
+      "interior_h": 0.007843,
+      "interior_v": 0.007843,
+      "ratio_h": 0.1309,
+      "ratio_v": 0.4609,
+      "ratio_max": 0.4609,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_height.png",
+      "seam_h": 0.010509,
+      "seam_v": 0.020297,
+      "interior_h": 0.039216,
+      "interior_v": 0.031373,
+      "ratio_h": 0.268,
+      "ratio_v": 0.647,
+      "ratio_max": 0.647,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_normal.png",
+      "seam_h": 0.048335,
+      "seam_v": 0.06561,
+      "interior_h": 0.14902,
+      "interior_v": 0.14902,
+      "ratio_h": 0.3244,
+      "ratio_v": 0.4403,
+      "ratio_max": 0.4403,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_roughness.png",
+      "seam_h": 0.028814,
+      "seam_v": 0.033441,
+      "interior_h": 0.066667,
+      "interior_v": 0.066667,
+      "ratio_h": 0.4322,
+      "ratio_v": 0.5016,
+      "ratio_max": 0.5016,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/emerald/emerald_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

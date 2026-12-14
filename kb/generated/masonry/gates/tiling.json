@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/masonry/masonry_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_albedo.png",
+      "seam_h": 0.010013,
+      "seam_v": 0.022503,
+      "interior_h": 0.113725,
+      "interior_v": 0.282353,
+      "ratio_h": 0.088,
+      "ratio_v": 0.0797,
+      "ratio_max": 0.088,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_ao.png",
+      "seam_h": 0.017693,
+      "seam_v": 0.002022,
+      "interior_h": 0.019608,
+      "interior_v": 0.031373,
+      "ratio_h": 0.9023,
+      "ratio_v": 0.0645,
+      "ratio_max": 0.9023,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_height.png",
+      "seam_h": 0.013971,
+      "seam_v": 0.033655,
+      "interior_h": 0.180392,
+      "interior_v": 0.466667,
+      "ratio_h": 0.0774,
+      "ratio_v": 0.0721,
+      "ratio_max": 0.0774,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_normal.png",
+      "seam_h": 0.041386,
+      "seam_v": 0.268326,
+      "interior_h": 0.070588,
+      "interior_v": 0.235294,
+      "ratio_h": 0.5863,
+      "ratio_v": 1.1404,
+      "ratio_max": 1.1404,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_roughness.png",
+      "seam_h": 0.001593,
+      "seam_v": 0.00576,
+      "interior_h": 0.023529,
+      "interior_v": 0.043137,
+      "ratio_h": 0.0677,
+      "ratio_v": 0.1335,
+      "ratio_max": 0.1335,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/masonry/masonry_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

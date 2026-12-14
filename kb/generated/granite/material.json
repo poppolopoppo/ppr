@@ -1,0 +1,68 @@
+{
+  "id": "granite",
+  "family": "granular",
+  "palette": [
+    [
+      0.0,
+      [
+        0.08,
+        0.07,
+        0.07
+      ]
+    ],
+    [
+      0.35,
+      [
+        0.34,
+        0.3,
+        0.28
+      ]
+    ],
+    [
+      0.62,
+      [
+        0.72,
+        0.66,
+        0.6
+      ]
+    ],
+    [
+      0.8,
+      [
+        0.86,
+        0.62,
+        0.56
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.92,
+        0.9,
+        0.86
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 18,
+    "grains": 28,
+    "rough": 0.62
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0,
+  "normal_strength": 3.5,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "interlocking-granite"
+  ],
+  "graph": "granite.ptex",
+  "rendered_by": "fallback"
+}

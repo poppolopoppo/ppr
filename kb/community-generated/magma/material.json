@@ -1,0 +1,33 @@
+{
+  "id": "magma",
+  "source_id": "738",
+  "seed": 1038,
+  "seed_applied": false,
+  "source_title": "Floating magma rocks",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "cavern",
+  "recipe_cards": [
+    "emissive-fissure",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "ao",
+    "emissive",
+    "metallic",
+    "normal"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Floating magma rocks: irregular crust and hot melt.",
+  "representation": "particle",
+  "graph_seed": 1038,
+  "emissive": [
+    1.0,
+    0.35,
+    0.02
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

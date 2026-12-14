@@ -1,0 +1,128 @@
+{
+  "stem": "carbon_dioxide",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_albedo.png",
+      "mean_r": 0.732904,
+      "mean_g": 0.76587,
+      "mean_b": 0.797908,
+      "std": 0.106895,
+      "black": 0.0,
+      "white": 0.100037,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.011765,
+        "interior_v": 0.011765,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003938,
+      "mean_y": -0.003907,
+      "mean_z": 0.999983,
+      "std": 0.473383,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_roughness.png",
+      "min": 0.819608,
+      "max": 0.901961,
+      "mean": 0.83841,
+      "std": 0.029471,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_height.png",
+      "min": 0.694118,
+      "max": 1.0,
+      "mean": 0.758754,
+      "std": 0.104763,
+      "clip_low": 0.0,
+      "clip_high": 0.097336,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_ao.png",
+      "min": 0.917647,
+      "max": 0.980392,
+      "mean": 0.930348,
+      "std": 0.019714,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/carbon_dioxide/carbon_dioxide_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

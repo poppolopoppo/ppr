@@ -1,0 +1,32 @@
+{
+  "id": "ice",
+  "source_id": "514",
+  "seed": 1033,
+  "seed_applied": false,
+  "source_title": "Iceberg",
+  "source_author": "Arnklit",
+  "source_license": "CC0",
+  "family": "cavern",
+  "recipe_cards": [
+    "translucent-fake",
+    "cavity-ao"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Iceberg sheets with cracks; low roughness from ice reference.",
+  "representation": "terrain",
+  "graph_seed": 1033,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 0.85,
+  "absorption": 0.08
+}

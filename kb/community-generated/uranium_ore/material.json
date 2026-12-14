@@ -1,0 +1,30 @@
+{
+  "id": "uranium_ore",
+  "source_id": "998",
+  "seed": 1061,
+  "seed_applied": true,
+  "source_title": "Kryptonite",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [
+    "emissive-mask",
+    "exposed-crystal-pockets"
+  ],
+  "fallback_channels": [
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "Kryptonite faceted crystals, kept green; source emission used.",
+  "representation": "terrain",
+  "graph_seed": 1061,
+  "emissive": [
+    0.45,
+    0.95,
+    0.15
+  ],
+  "emissive_strength": 0.4,
+  "metallic": 1.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

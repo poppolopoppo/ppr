@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_albedo.png",
+      "seam_h": 0.030836,
+      "seam_v": 0.012832,
+      "interior_h": 0.098039,
+      "interior_v": 0.058824,
+      "ratio_h": 0.3145,
+      "ratio_v": 0.2181,
+      "ratio_max": 0.3145,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_ao.png",
+      "seam_h": 0.001762,
+      "seam_v": 0.001225,
+      "interior_h": 0.007843,
+      "interior_v": 0.003922,
+      "ratio_h": 0.2246,
+      "ratio_v": 0.3125,
+      "ratio_max": 0.3125,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_height.png",
+      "seam_h": 0.015993,
+      "seam_v": 0.007858,
+      "interior_h": 0.035294,
+      "interior_v": 0.023529,
+      "ratio_h": 0.4531,
+      "ratio_v": 0.334,
+      "ratio_max": 0.4531,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_normal.png",
+      "seam_h": 0.00434,
+      "seam_v": 0.002604,
+      "interior_h": 0.023529,
+      "interior_v": 0.011765,
+      "ratio_h": 0.1845,
+      "ratio_v": 0.2214,
+      "ratio_max": 0.2214,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_roughness.png",
+      "seam_h": 0.040885,
+      "seam_v": 0.012071,
+      "interior_h": 0.176471,
+      "interior_v": 0.082353,
+      "ratio_h": 0.2317,
+      "ratio_v": 0.1466,
+      "ratio_max": 0.2317,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/diamond/diamond_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

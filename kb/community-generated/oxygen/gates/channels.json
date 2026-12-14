@@ -1,0 +1,128 @@
+{
+  "stem": "oxygen",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/oxygen",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_albedo.png",
+      "mean_r": 0.789248,
+      "mean_g": 0.865407,
+      "mean_b": 0.933687,
+      "std": 0.085618,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.002589,
+        "seam_v": 0.002528,
+        "interior_h": 0.007843,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3301,
+        "ratio_v": 0.6445,
+        "ratio_max": 0.6445
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003944,
+      "mean_y": -0.004033,
+      "mean_z": 0.999954,
+      "std": 0.473622,
+      "seam": {
+        "seam_h": 0.00118,
+        "seam_v": 0.001154,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3008,
+        "ratio_v": 0.2943,
+        "ratio_max": 0.3008
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_roughness.png",
+      "min": 0.745098,
+      "max": 0.901961,
+      "mean": 0.839967,
+      "std": 0.031258,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.001517,
+        "seam_v": 0.00121,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.3867,
+        "ratio_v": 0.3086,
+        "ratio_max": 0.3867
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_height.png",
+      "min": 0.137255,
+      "max": 0.752941,
+      "mean": 0.501964,
+      "std": 0.117599,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.005101,
+        "seam_v": 0.004902,
+        "interior_h": 0.015686,
+        "interior_v": 0.007843,
+        "ratio_h": 0.3252,
+        "ratio_v": 0.625,
+        "ratio_max": 0.625
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_ao.png",
+      "min": 0.811765,
+      "max": 0.929412,
+      "mean": 0.878635,
+      "std": 0.021194,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.001042,
+        "seam_v": 0.000705,
+        "interior_h": 0.003922,
+        "interior_v": 0.003922,
+        "ratio_h": 0.2656,
+        "ratio_v": 0.1797,
+        "ratio_max": 0.2656
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/oxygen/oxygen_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

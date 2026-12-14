@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_albedo.png",
+      "seam_h": 0.022442,
+      "seam_v": 0.010743,
+      "interior_h": 0.094118,
+      "interior_v": 0.094118,
+      "ratio_h": 0.2384,
+      "ratio_v": 0.1141,
+      "ratio_max": 0.2384,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_ao.png",
+      "seam_h": 0.004871,
+      "seam_v": 0.003018,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.1775,
+      "ratio_v": 0.1099,
+      "ratio_max": 0.1775,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_height.png",
+      "seam_h": 0.004994,
+      "seam_v": 0.002788,
+      "interior_h": 0.027451,
+      "interior_v": 0.027451,
+      "ratio_h": 0.1819,
+      "ratio_v": 0.1016,
+      "ratio_max": 0.1819,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_normal.png",
+      "seam_h": 0.034344,
+      "seam_v": 0.023703,
+      "interior_h": 0.168627,
+      "interior_v": 0.172549,
+      "ratio_h": 0.2037,
+      "ratio_v": 0.1374,
+      "ratio_max": 0.2037,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_roughness.png",
+      "seam_h": 0.006112,
+      "seam_v": 0.003002,
+      "interior_h": 0.035294,
+      "interior_v": 0.035294,
+      "ratio_h": 0.1732,
+      "ratio_v": 0.0851,
+      "ratio_max": 0.1732,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/anhydrite/anhydrite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

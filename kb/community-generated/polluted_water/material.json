@@ -1,0 +1,31 @@
+{
+  "id": "polluted_water",
+  "source_id": "876",
+  "seed": 1047,
+  "seed_applied": true,
+  "source_title": "Toxic acid",
+  "source_author": "Tarox",
+  "source_license": "CC0",
+  "family": "water",
+  "recipe_cards": [
+    "water-ripples"
+  ],
+  "fallback_channels": [
+    "emissive",
+    "metallic",
+    "roughness"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "",
+  "representation": "particle",
+  "graph_seed": 1047,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "metallic": 0.0,
+  "transmission": 1.0,
+  "absorption": 0.0
+}

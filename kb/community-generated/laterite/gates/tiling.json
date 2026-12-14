@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_albedo.png",
+      "seam_h": 0.006454,
+      "seam_v": 0.010555,
+      "interior_h": 0.031373,
+      "interior_v": 0.031373,
+      "ratio_h": 0.2057,
+      "ratio_v": 0.3364,
+      "ratio_max": 0.3364,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_ao.png",
+      "seam_h": 0.001547,
+      "seam_v": 0.001287,
+      "interior_h": 0.003922,
+      "interior_v": 0.003922,
+      "ratio_h": 0.3945,
+      "ratio_v": 0.3281,
+      "ratio_max": 0.3945,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_height.png",
+      "seam_h": 0.007475,
+      "seam_v": 0.00792,
+      "interior_h": 0.019608,
+      "interior_v": 0.019608,
+      "ratio_h": 0.3813,
+      "ratio_v": 0.4039,
+      "ratio_max": 0.4039,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_normal.png",
+      "seam_h": 0.002109,
+      "seam_v": 0.003125,
+      "interior_h": 0.011765,
+      "interior_v": 0.011765,
+      "ratio_h": 0.1793,
+      "ratio_v": 0.2656,
+      "ratio_max": 0.2656,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_roughness.png",
+      "seam_h": 0.012914,
+      "seam_v": 0.014905,
+      "interior_h": 0.043137,
+      "interior_v": 0.043137,
+      "ratio_h": 0.2994,
+      "ratio_v": 0.3455,
+      "ratio_max": 0.3455,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "/home/bek/Projects/ppr/kb/community-generated/laterite/laterite_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

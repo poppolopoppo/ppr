@@ -1,0 +1,247 @@
+{
+  "stem": "wolframite",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_albedo.png",
+        "seam_h": 0.026511,
+        "seam_v": 0.029248,
+        "interior_h": 0.113725,
+        "interior_v": 0.109804,
+        "ratio_h": 0.2331,
+        "ratio_v": 0.2664,
+        "ratio_max": 0.2664,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_ao.png",
+        "seam_h": 0.001593,
+        "seam_v": 0.001578,
+        "interior_h": 0.007843,
+        "interior_v": 0.007843,
+        "ratio_h": 0.2031,
+        "ratio_v": 0.2012,
+        "ratio_max": 0.2031,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_height.png",
+        "seam_h": 0.009651,
+        "seam_v": 0.014108,
+        "interior_h": 0.047059,
+        "interior_v": 0.043137,
+        "ratio_h": 0.2051,
+        "ratio_v": 0.3271,
+        "ratio_max": 0.3271,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_metallic.png",
+        "seam_h": 0.015012,
+        "seam_v": 0.004718,
+        "interior_h": 0.145098,
+        "interior_v": 0.082353,
+        "ratio_h": 0.1035,
+        "ratio_v": 0.0573,
+        "ratio_max": 0.1035,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_normal.png",
+        "seam_h": 0.005045,
+        "seam_v": 0.007991,
+        "interior_h": 0.027451,
+        "interior_v": 0.023529,
+        "ratio_h": 0.1838,
+        "ratio_v": 0.3396,
+        "ratio_max": 0.3396,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_roughness.png",
+        "seam_h": 0.001945,
+        "seam_v": 0.003692,
+        "interior_h": 0.015686,
+        "interior_v": 0.023529,
+        "ratio_h": 0.124,
+        "ratio_v": 0.1569,
+        "ratio_max": 0.1569,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "wolframite",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/wolframite",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_albedo.png",
+        "mean_r": 0.234169,
+        "mean_g": 0.232753,
+        "mean_b": 0.230425,
+        "std": 0.122606,
+        "black": 0.014191,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.026511,
+          "seam_v": 0.029248,
+          "interior_h": 0.113725,
+          "interior_v": 0.109804,
+          "ratio_h": 0.2331,
+          "ratio_v": 0.2664,
+          "ratio_max": 0.2664
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003822,
+        "mean_y": -0.003739,
+        "mean_z": 0.995709,
+        "std": 0.47439,
+        "seam": {
+          "seam_h": 0.005045,
+          "seam_v": 0.007991,
+          "interior_h": 0.027451,
+          "interior_v": 0.023529,
+          "ratio_h": 0.1838,
+          "ratio_v": 0.3396,
+          "ratio_max": 0.3396
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_roughness.png",
+        "min": 0.411765,
+        "max": 0.772549,
+        "mean": 0.647631,
+        "std": 0.041328,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001945,
+          "seam_v": 0.003692,
+          "interior_h": 0.015686,
+          "interior_v": 0.023529,
+          "ratio_h": 0.124,
+          "ratio_v": 0.1569,
+          "ratio_max": 0.1569
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_height.png",
+        "min": 0.129412,
+        "max": 0.952941,
+        "mean": 0.520161,
+        "std": 0.148707,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.009651,
+          "seam_v": 0.014108,
+          "interior_h": 0.047059,
+          "interior_v": 0.043137,
+          "ratio_h": 0.2051,
+          "ratio_v": 0.3271,
+          "ratio_max": 0.3271
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_ao.png",
+        "min": 0.796078,
+        "max": 0.952941,
+        "mean": 0.876827,
+        "std": 0.023137,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.001593,
+          "seam_v": 0.001578,
+          "interior_h": 0.007843,
+          "interior_v": 0.007843,
+          "ratio_h": 0.2031,
+          "ratio_v": 0.2012,
+          "ratio_max": 0.2031
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_metallic.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.210487,
+        "std": 0.350756,
+        "clip_low": 0.620514,
+        "clip_high": 0.082779,
+        "seam": {
+          "seam_h": 0.015012,
+          "seam_v": 0.004718,
+          "interior_h": 0.145098,
+          "interior_v": 0.082353,
+          "ratio_h": 0.1035,
+          "ratio_v": 0.0573,
+          "ratio_max": 0.1035
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/wolframite/wolframite_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/wolframite/gates/contact_sheet.png"
+}

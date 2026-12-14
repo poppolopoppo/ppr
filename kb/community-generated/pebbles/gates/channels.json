@@ -1,0 +1,128 @@
+{
+  "stem": "pebbles",
+  "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/pebbles",
+  "channels": {
+    "albedo": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_albedo.png",
+      "mean_r": 0.246419,
+      "mean_g": 0.240227,
+      "mean_b": 0.238095,
+      "std": 0.03488,
+      "black": 0.0,
+      "white": 0.0,
+      "seam": {
+        "seam_h": 0.014874,
+        "seam_v": 0.014915,
+        "interior_h": 0.066667,
+        "interior_v": 0.066667,
+        "ratio_h": 0.2231,
+        "ratio_v": 0.2237,
+        "ratio_max": 0.2237
+      }
+    },
+    "normal": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_normal.png",
+      "unit_fraction": 1.0,
+      "mean_x": -0.003688,
+      "mean_y": -0.00427,
+      "mean_z": 0.923206,
+      "std": 0.490029,
+      "seam": {
+        "seam_h": 0.034104,
+        "seam_v": 0.03245,
+        "interior_h": 0.192157,
+        "interior_v": 0.184314,
+        "ratio_h": 0.1775,
+        "ratio_v": 0.1761,
+        "ratio_max": 0.1775
+      }
+    },
+    "roughness": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_roughness.png",
+      "min": 0.047059,
+      "max": 0.807843,
+      "mean": 0.620456,
+      "std": 0.232737,
+      "clip_low": 0.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.017203,
+        "seam_v": 0.024571,
+        "interior_h": 0.054902,
+        "interior_v": 0.054314,
+        "ratio_h": 0.3133,
+        "ratio_v": 0.4524,
+        "ratio_max": 0.4524
+      }
+    },
+    "height": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_height.png",
+      "min": 0.419608,
+      "max": 1.0,
+      "mean": 0.650335,
+      "std": 0.149878,
+      "clip_low": 0.0,
+      "clip_high": 0.000946,
+      "seam": {
+        "seam_h": 0.013634,
+        "seam_v": 0.012071,
+        "interior_h": 0.066667,
+        "interior_v": 0.062745,
+        "ratio_h": 0.2045,
+        "ratio_v": 0.1924,
+        "ratio_max": 0.2045
+      }
+    },
+    "ao": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_ao.png",
+      "min": 0.392157,
+      "max": 1.0,
+      "mean": 0.905793,
+      "std": 0.122314,
+      "clip_low": 0.0,
+      "clip_high": 0.378387,
+      "seam": {
+        "seam_h": 0.026302,
+        "seam_v": 0.024112,
+        "interior_h": 0.117647,
+        "interior_v": 0.113725,
+        "ratio_h": 0.2236,
+        "ratio_v": 0.212,
+        "ratio_max": 0.2236
+      }
+    },
+    "metallic": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_metallic.png",
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "clip_low": 1.0,
+      "clip_high": 0.0,
+      "seam": {
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0
+      }
+    },
+    "emissive": {
+      "status": "ok",
+      "path": "/home/bek/Projects/ppr/kb/community-generated/pebbles/pebbles_emissive.png",
+      "coverage": 0.0,
+      "max": 0.0,
+      "mean": 0.0
+    }
+  },
+  "violations": [],
+  "pass": true
+}

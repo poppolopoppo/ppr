@@ -1,0 +1,247 @@
+{
+  "stem": "copper",
+  "pass": true,
+  "tiling": {
+    "threshold": 4.0,
+    "files": [
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_absorption.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_albedo.png",
+        "seam_h": 0.040584,
+        "seam_v": 0.057695,
+        "interior_h": 0.152941,
+        "interior_v": 0.152941,
+        "ratio_h": 0.2654,
+        "ratio_v": 0.3772,
+        "ratio_max": 0.3772,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_ao.png",
+        "seam_h": 0.002865,
+        "seam_v": 0.003784,
+        "interior_h": 0.011765,
+        "interior_v": 0.011765,
+        "ratio_h": 0.2435,
+        "ratio_v": 0.3216,
+        "ratio_max": 0.3216,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_emissive.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_height.png",
+        "seam_h": 0.013358,
+        "seam_v": 0.044485,
+        "interior_h": 0.054902,
+        "interior_v": 0.066667,
+        "ratio_h": 0.2433,
+        "ratio_v": 0.6673,
+        "ratio_max": 0.6673,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_metallic.png",
+        "seam_h": 0.003784,
+        "seam_v": 6.1e-05,
+        "interior_h": 0.047059,
+        "interior_v": 0.086275,
+        "ratio_h": 0.0804,
+        "ratio_v": 0.0007,
+        "ratio_max": 0.0804,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_normal.png",
+        "seam_h": 0.008747,
+        "seam_v": 0.009319,
+        "interior_h": 0.039216,
+        "interior_v": 0.047059,
+        "ratio_h": 0.223,
+        "ratio_v": 0.198,
+        "ratio_max": 0.223,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_roughness.png",
+        "seam_h": 0.033946,
+        "seam_v": 0.041605,
+        "interior_h": 0.129412,
+        "interior_v": 0.129412,
+        "ratio_h": 0.2623,
+        "ratio_v": 0.3215,
+        "ratio_max": 0.3215,
+        "pass": true,
+        "status": "ok"
+      },
+      {
+        "file": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_transmittance.png",
+        "seam_h": 0.0,
+        "seam_v": 0.0,
+        "interior_h": 0.0,
+        "interior_v": 0.0,
+        "ratio_h": 0.0,
+        "ratio_v": 0.0,
+        "ratio_max": 0.0,
+        "pass": true,
+        "status": "ok"
+      }
+    ],
+    "failures": 0
+  },
+  "channels": {
+    "stem": "copper",
+    "maps_dir": "/home/bek/Projects/ppr/kb/community-generated/copper",
+    "channels": {
+      "albedo": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_albedo.png",
+        "mean_r": 0.36157,
+        "mean_g": 0.309413,
+        "mean_b": 0.252795,
+        "std": 0.117724,
+        "black": 0.0,
+        "white": 0.0,
+        "seam": {
+          "seam_h": 0.040584,
+          "seam_v": 0.057695,
+          "interior_h": 0.152941,
+          "interior_v": 0.152941,
+          "ratio_h": 0.2654,
+          "ratio_v": 0.3772,
+          "ratio_max": 0.3772
+        }
+      },
+      "normal": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_normal.png",
+        "unit_fraction": 1.0,
+        "mean_x": -0.003418,
+        "mean_y": -0.002519,
+        "mean_z": 0.990096,
+        "std": 0.475354,
+        "seam": {
+          "seam_h": 0.008747,
+          "seam_v": 0.009319,
+          "interior_h": 0.039216,
+          "interior_v": 0.047059,
+          "ratio_h": 0.223,
+          "ratio_v": 0.198,
+          "ratio_max": 0.223
+        }
+      },
+      "roughness": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_roughness.png",
+        "min": 0.12549,
+        "max": 0.913725,
+        "mean": 0.717778,
+        "std": 0.068578,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.033946,
+          "seam_v": 0.041605,
+          "interior_h": 0.129412,
+          "interior_v": 0.129412,
+          "ratio_h": 0.2623,
+          "ratio_v": 0.3215,
+          "ratio_max": 0.3215
+        }
+      },
+      "height": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_height.png",
+        "min": 0.145098,
+        "max": 1.0,
+        "mean": 0.478061,
+        "std": 0.185398,
+        "clip_low": 0.0,
+        "clip_high": 0.002686,
+        "seam": {
+          "seam_h": 0.013358,
+          "seam_v": 0.044485,
+          "interior_h": 0.054902,
+          "interior_v": 0.066667,
+          "ratio_h": 0.2433,
+          "ratio_v": 0.6673,
+          "ratio_max": 0.6673
+        }
+      },
+      "ao": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_ao.png",
+        "min": 0.670588,
+        "max": 0.968627,
+        "mean": 0.864428,
+        "std": 0.027936,
+        "clip_low": 0.0,
+        "clip_high": 0.0,
+        "seam": {
+          "seam_h": 0.002865,
+          "seam_v": 0.003784,
+          "interior_h": 0.011765,
+          "interior_v": 0.011765,
+          "ratio_h": 0.2435,
+          "ratio_v": 0.3216,
+          "ratio_max": 0.3216
+        }
+      },
+      "metallic": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_metallic.png",
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.192094,
+        "std": 0.357392,
+        "clip_low": 0.715866,
+        "clip_high": 0.103561,
+        "seam": {
+          "seam_h": 0.003784,
+          "seam_v": 6.1e-05,
+          "interior_h": 0.047059,
+          "interior_v": 0.086275,
+          "ratio_h": 0.0804,
+          "ratio_v": 0.0007,
+          "ratio_max": 0.0804
+        }
+      },
+      "emissive": {
+        "status": "ok",
+        "path": "/home/bek/Projects/ppr/kb/community-generated/copper/copper_emissive.png",
+        "coverage": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      }
+    },
+    "violations": [],
+    "pass": true
+  },
+  "contact_sheet": "/home/bek/Projects/ppr/kb/community-generated/copper/gates/contact_sheet.png"
+}

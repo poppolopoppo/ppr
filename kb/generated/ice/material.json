@@ -1,0 +1,60 @@
+{
+  "id": "ice",
+  "family": "ice",
+  "palette": [
+    [
+      0.0,
+      [
+        0.28,
+        0.48,
+        0.62
+      ]
+    ],
+    [
+      0.45,
+      [
+        0.55,
+        0.74,
+        0.86
+      ]
+    ],
+    [
+      0.75,
+      [
+        0.76,
+        0.88,
+        0.95
+      ]
+    ],
+    [
+      1.0,
+      [
+        0.94,
+        0.98,
+        1.0
+      ]
+    ]
+  ],
+  "params": {
+    "seed": 27,
+    "bubbles": 24,
+    "rough": 0.16
+  },
+  "metallic": 0.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emissive_strength": 0.0,
+  "transmission": 0.85,
+  "absorption": 0.08,
+  "normal_strength": 2.5,
+  "representation": "terrain",
+  "notes": "",
+  "recipe_cards": [
+    "translucent-fake"
+  ],
+  "graph": "ice.ptex",
+  "rendered_by": "fallback"
+}

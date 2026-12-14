@@ -1,0 +1,114 @@
+{
+  "threshold": 4.0,
+  "files": [
+    {
+      "file": "kb/generated/algae/algae_absorption.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_albedo.png",
+      "seam_h": 0.017872,
+      "seam_v": 0.02646,
+      "interior_h": 0.101961,
+      "interior_v": 0.164706,
+      "ratio_h": 0.1753,
+      "ratio_v": 0.1607,
+      "ratio_max": 0.1753,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_ao.png",
+      "seam_h": 0.005116,
+      "seam_v": 0.008701,
+      "interior_h": 0.027451,
+      "interior_v": 0.039216,
+      "ratio_h": 0.1864,
+      "ratio_v": 0.2219,
+      "ratio_max": 0.2219,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_emissive.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_height.png",
+      "seam_h": 0.028799,
+      "seam_v": 0.037623,
+      "interior_h": 0.14902,
+      "interior_v": 0.196078,
+      "ratio_h": 0.1933,
+      "ratio_v": 0.1919,
+      "ratio_max": 0.1933,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_metallic.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_normal.png",
+      "seam_h": 0.017371,
+      "seam_v": 0.019633,
+      "interior_h": 0.086275,
+      "interior_v": 0.121569,
+      "ratio_h": 0.2013,
+      "ratio_v": 0.1615,
+      "ratio_max": 0.2013,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_roughness.png",
+      "seam_h": 0.023238,
+      "seam_v": 0.026134,
+      "interior_h": 0.34902,
+      "interior_v": 0.34902,
+      "ratio_h": 0.0666,
+      "ratio_v": 0.0749,
+      "ratio_max": 0.0749,
+      "pass": true,
+      "status": "ok"
+    },
+    {
+      "file": "kb/generated/algae/algae_transmittance.png",
+      "seam_h": 0.0,
+      "seam_v": 0.0,
+      "interior_h": 0.0,
+      "interior_v": 0.0,
+      "ratio_h": 0.0,
+      "ratio_v": 0.0,
+      "ratio_max": 0.0,
+      "pass": true,
+      "status": "ok"
+    }
+  ],
+  "failures": 0
+}

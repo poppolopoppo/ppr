@@ -1,0 +1,28 @@
+{
+  "id": "crystal",
+  "source_id": "131",
+  "seed": 1068,
+  "seed_applied": false,
+  "source_title": "Purple Crystals",
+  "source_author": "Arnklit",
+  "source_license": "CC0",
+  "family": "crystal",
+  "recipe_cards": [],
+  "fallback_channels": [
+    "emissive",
+    "metallic"
+  ],
+  "rendered_by": "material-maker + fallback",
+  "notes": "131 Purple Crystals alone, vivid amethyst grade with a modest lift; planar shard faces, no host blend.",
+  "representation": "terrain",
+  "graph_seed": 1068,
+  "emissive": [
+    0.55,
+    0.2,
+    0.95
+  ],
+  "emissive_strength": 0.35,
+  "metallic": 0.0,
+  "transmission": 0.7,
+  "absorption": 0.15
+}
