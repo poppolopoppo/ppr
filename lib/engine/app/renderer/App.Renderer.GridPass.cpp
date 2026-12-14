@@ -1935,8 +1935,9 @@ namespace pP {
             m_world.m_terrain_encoded_generations.clear();
             m_world.m_terrain_staging_encoded = false;
         }
-        if (m_world.m_gpu_particles and
-            (m_world.m_gpu_particles->m_pending_pack or m_world.m_gpu_particles->m_pending_motion_snapshot)) {
+        if (m_world.m_gpu_particles and (m_world.m_gpu_particles->m_pending_pack or
+                                            m_world.m_gpu_particles->m_pending_endpoint or
+                                            m_world.m_gpu_particles->m_pending_motion_snapshot)) {
             auto &particles = *m_world.m_gpu_particles;
             particles.m_motion_snapshot = std::move(particles.m_pending_motion_snapshot);
         }
@@ -1945,10 +1946,10 @@ namespace pP {
             auto &particles = *m_world.m_gpu_particles;
             particles.m_packed_owner = std::move(particles.m_pending_owner);
             particles.m_packed_epoch = particles.m_pending_epoch;
-            particles.m_packed_metadata = particles.m_pending_metadata;
-            particles.m_packed_terrain = particles.m_pending_terrain;
             particles.m_packed_count = particles.m_pending_count;
             particles.m_packed_origin = particles.m_view.m_origin;
+            particles.m_previous_tick = particles.m_pending_previous_tick;
+            particles.m_interpolation = particles.m_pending_interpolation;
             particles.m_packed_metadata_owner = std::move(particles.m_pending_packed_metadata_owner);
             particles.m_pending_pack = false;
         }
@@ -2026,6 +2027,11 @@ namespace pP {
             // key is committed here, never at encode time, so a definitely
             // unsubmitted attempt can never describe the retained slot.
             if (particles.m_pending_cull_valid) {
+                if (particles.m_pending_endpoint) {
+                    particles.m_interpolation = 1.0f;
+                    particles.m_pending_endpoint = false;
+                }
+
                 particles.m_cull = particles.m_pending_cull;
                 particles.m_cull_slot = particles.m_selected_slot;
                 particles.m_cull_valid = true;

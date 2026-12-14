@@ -1274,6 +1274,11 @@ export namespace pP {
             FenceCompletionValue submission) noexcept;
         [[nodiscard]] std::optional<ReleasedSceneFacts> releasedScene(ReleasedSceneStamp expected) const noexcept;
         [[nodiscard]] std::optional<ReleasedSceneStamp> releasedSceneStamp() const noexcept;
+        [[nodiscard]] bool hasParticleEndpoint() const noexcept {
+            return m_world.m_gpu_particles and
+                   m_world.m_gpu_particles->m_packed_owner and
+                   m_world.m_gpu_particles->m_interpolation < 1.0f;
+        }
         void invalidateReleasedScene() noexcept;
 
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> releasedParticleIdentity() const noexcept;
@@ -1828,6 +1833,7 @@ export namespace pP {
             std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kTileRingSize>, 4u> m_roots{};
             std::array<GpuParticleSlot, kTileRingSize> m_slots{};
             rhi::ComPtr<rhi::IBuffer> m_packed{}, m_ranks{}, m_counts{}, m_prefix{};
+            rhi::ComPtr<rhi::IBuffer> m_position_history{};
 
             // Two transactional orientation roles, indexed by role, 4 B per
             // capacity row each. `m_orientation_history` is the complete accepted
@@ -1863,8 +1869,7 @@ export namespace pP {
             GridParticleGpuView m_view{};
             std::shared_ptr<const std::atomic<u64>> m_packed_owner{}, m_pending_owner{};
 
-            u64 m_packed_epoch{std::numeric_limits<u64>::max()}, m_packed_metadata{}, m_packed_terrain{};
-            u64 m_pending_epoch{}, m_pending_metadata{}, m_pending_terrain{};
+            u64 m_packed_epoch{std::numeric_limits<u64>::max()}, m_pending_epoch{};
             // The metadata owner of the accepted packed rows. Admission and any
             // held recull must describe the rows actually drawn, never the latest
             // incoming view: a rejected attempt can leave a current-but-rejected
@@ -1879,6 +1884,8 @@ export namespace pP {
             u32 m_packed_count{}, m_pending_count{};
             double m_packed_origin{};
             GridParticlePresentationIdentity m_packed_identity{};
+            u64 m_previous_tick{}, m_pending_previous_tick{};
+            float m_interpolation{1.0f}, m_pending_interpolation{1.0f};
             u32 m_capacity{}, m_selected_slot{};
             // The compaction inputs the selected slot's ids/arguments/conic were
             // encoded from. The key is committed with the submission, never when
@@ -1889,6 +1896,7 @@ export namespace pP {
             u32 m_cull_slot{};
             bool m_cull_valid{};
             bool m_pending_cull_valid{};
+            bool m_pending_endpoint{};
             bool m_pending_pack{}, m_prepared{}, m_slot_encoded{};
         };
 

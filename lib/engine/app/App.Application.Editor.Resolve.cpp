@@ -56,6 +56,13 @@ namespace pP {
             .m_coverage_revision = scene.m_coverage,
             .m_camera_revision = scene.m_camera.m_revision,
             .m_released_scene = m_grid_pass->releasedSceneStamp(),
+            .m_motion_pending = not released and
+                                ((attempt.m_request.m_scene.m_particles and m_grid_pass->hasParticleEndpoint()) or
+                                    std::ranges::any_of(
+                                        attempt.m_request.m_triangle_stage.m_instances,
+                                        [](const auto &row) {
+                                            return row.m_finish_x != 0.0f or row.m_finish_y != 0.0f;
+                                        })),
         };
     }
 

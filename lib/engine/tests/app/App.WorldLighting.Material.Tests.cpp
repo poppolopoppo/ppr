@@ -6889,8 +6889,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
             surface_camera = camera;
             return grid.update(TimeSpan{}, camera);
         };
+        std::optional<GridParticleMotionFrame> motion;
+        bool released = false;
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, released ? grid.prepareReleasedParticles(context) : grid.prepareGpuParticles(context));
+            if (motion) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareParticleMotion(context, *motion));
+            }
+
             return grid.prepareParticleSurface(context, surface_camera, viewport, scissor);
         };
         const auto draw = [&](const DrawContext &context) -> std::error_code {
@@ -6919,7 +6926,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 GridPass, renderer.render(
                               string_literal{std::in_place, "held particle recull"}, pass_description, {submission},
                               PreRenderCallback{prepare}));
-            grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
+            grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue(), released);
             PPR_RETURN_ERROR_ON_FAIL(GridPass, renderer.waitOnHost());
             return renderer.retireCompletedFrames();
         };
@@ -7223,6 +7230,50 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 grid.particlePackedCountForTest(), worst_eigenvalue_error, camera_a_visible, camera_c_visible,
                 slot_two_ids.size(), grid.observations().m_dispatch_commands, grid.particlePackEncodesForTest(),
                 grid.particlePackedEpochForTest()));
+
+        // The expired solver view is not a history buffer. A new accepted
+        // publication interpolates against the last packed raw centres.
+        auto next = makeView(metadata, makeHot({5.0f, 9.0f}), cold, live, 2u);
+        next.m_previous_tick = 1u;
+        const auto checkCentre = [&](const float alpha, const float expected) {
+            next.m_interpolation = alpha;
+            PPR_TEST_ASSERT(not grid.applyGpuParticleView(next));
+            PPR_TEST_ASSERT(not encode());
+
+            const auto bytes = readPackedRows();
+            float centre{};
+            std::memcpy(&centre, bytes.data(), sizeof(centre));
+            PPR_TEST_ASSERT(centre == expected);
+        };
+
+        checkCentre(0.5f, 3.0f);
+        motion.emplace();
+        checkCentre(0.75f, 4.0f);
+        PPR_TEST_ASSERT(motion->m_snapshot != nullptr);
+        motion->m_previous = std::move(motion->m_snapshot);
+
+        // Same camera, expired solver view. Recull from the accepted pair.
+        live->store(3u, std::memory_order_release);
+        released = true;
+        const auto packs = grid.particlePackEncodesForTest();
+        PPR_TEST_ASSERT(grid.hasParticleEndpoint());
+        PPR_TEST_ASSERT(not encode());
+        PPR_TEST_ASSERT(not grid.hasParticleEndpoint());
+        PPR_TEST_ASSERT(motion->m_snapshot and motion->m_snapshot != motion->m_previous);
+        PPR_TEST_ASSERT(motion->m_snapshot->m_identity == motion->m_previous->m_identity);
+        motion.reset();
+        PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packs);
+        const auto endpoint = readPackedRows();
+        float x{};
+        std::memcpy(&x, endpoint.data(), sizeof(x));
+        PPR_TEST_ASSERT(x == 5.0f);
+        released = false;
+
+        // A terrain edit snaps immediately, even when identities survive.
+        next = makeView(metadata, makeHot({7.0f, 9.0f}), cold, live, 3u);
+        next.m_previous_tick = 2u;
+        next.m_terrain_revision = 2u;
+        checkCentre(0.5f, 7.0f);
     };
 
     PPR_UNIT_TEST (held_recull_keeps_global_ascending_ids_across_blocks) {

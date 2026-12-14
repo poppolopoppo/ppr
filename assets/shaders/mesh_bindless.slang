@@ -44,12 +44,12 @@ struct FrameConstants {
 // only the payload base participates in the instance index.
 struct DrawConstants {
     uint m_payload_base;
-    uint m_reserved0;
+    uint m_finish_motion;
     uint m_reserved1;
     uint m_reserved2;
 };
 
-// CPU mirror: 96 B. Field order, widths, signedness, and the m_pad that rounds
+// CPU mirror: 96 B. Field order, widths, signedness, and the XY offset that rounds
 // the element to a 16 B multiple are asserted on the CPU side.
 // Payload indices: C++ groups by (variant, bucket, vb_offset, ib_start, count,
 // base_vertex) and lays each group out contiguously, so a draw's instances are
@@ -63,8 +63,8 @@ struct InstancePayload {
     uint m_material;
     int m_base_vertex;
     uint m_moving;
-    // Scalar padding preserves the CPU's 96-byte std430 stride.
-    uint m_pad[2];
+    float m_finish_x;
+    float m_finish_y;
 };
 
 // Global scope carries NO ordinary data: a ConstantBuffer nested beside $Globals
@@ -134,6 +134,11 @@ BindlessVertexOutput meshVertex(uint sv_vertex_id, InstancePayload payload) {
     // Row-vector convention (mirrors the CPU Mango transform): translation in
     // row 3, positive clip.w for +Z view-space points.
     float4 world = mul(float4(v.m_position[0], v.m_position[1], v.m_position[2], 1.0), payload.m_model);
+    if (g_draw.m_finish_motion!=0u) {
+        // A path quad's +X end is fixed at the next waypoint.
+        float weight=(payload.m_moving&2u)!=0u ? 0.5-v.m_position[0] : 1.0;
+        world.xy+=weight*float2(payload.m_finish_x,payload.m_finish_y);
+    }
     output.position = mul(world, g_frame.m_view_projection);
     output.world = world.xyz;
     output.uv = v.m_uv;
@@ -161,7 +166,7 @@ HableActorVertexOutput vertexHableActor(
     uint sv_vertex_id : SV_VertexID,
     uint sv_instance_id : SV_InstanceID) {
     InstancePayload payload = g_payloads[g_draw.m_payload_base + sv_instance_id];
-    return {meshVertex(sv_vertex_id, payload), payload.m_moving};
+    return {meshVertex(sv_vertex_id, payload), payload.m_moving&1u};
 }
 
 // The texture heap and shared sampler ride FRAGMENT entry-point params, keeping

@@ -46,6 +46,9 @@ struct PrepareFrame {
     float centreLayer;
     // The guarded field extends only the non-gas cull. Gas uses planes above.
     float4 surfacePlanes[6];
+    float interpolation;
+    uint historyMode;
+    uint2 reserved;
 };
 ConstantBuffer<PrepareFrame> g_particle_prepare;
 StructuredBuffer<NumericalRow> g_numerical;
@@ -53,6 +56,9 @@ StructuredBuffer<ReadonlyRow> g_readonly;
 StructuredBuffer<MetadataRow> g_metadata;
 StructuredBuffer<MaterialColor> g_particle_palette;
 RWStructuredBuffer<PresentationRow> g_packed;
+// Previous and current unblended metres. One invocation owns each pair.
+RWStructuredBuffer<float4> g_position_history;
+StructuredBuffer<float4> g_sample_positions;
 RWStructuredBuffer<uint> g_ranks;
 RWStructuredBuffer<uint> g_block_counts;
 RWStructuredBuffer<uint> g_block_prefix;
@@ -208,6 +214,18 @@ void packParticles(uint3 id:SV_DispatchThreadID) {
     particle.material_flags_temperature=
         (material&kParticleMaterialMask)|(class_flags<<12u)|(metadata.materialTemperature&0xffff0000u);
 
+    float2 current=particle.position;
+    float2 previous=current;
+    if (g_particle_prepare.historyMode!=0u && metadata.sourceRow!=0xffffffffu) {
+        // A disabled row has zero packed radius. Its first visible sample
+        // starts at the new centre, even when metadata storage was reused.
+        if (g_packed[id.x].radius>0.0) {
+            float4 pair=g_position_history[id.x];
+            previous=g_particle_prepare.historyMode==1u ? pair.zw : pair.xy;
+            particle.position=lerp(previous,current,g_particle_prepare.interpolation);
+        }
+    }
+    g_position_history[id.x]=float4(previous,current);
     g_packed[id.x]=particle;
 }
 
@@ -616,7 +634,17 @@ bool visible(PresentationRow particle) {
 [shader("compute")]
 [numthreads(256,1,1)]
 void rankParticles(uint3 id:SV_DispatchThreadID,uint3 local:SV_GroupThreadID,uint3 group:SV_GroupID) {
-    bool selected=id.x<g_particle_prepare.count ? visible(g_packed[id.x]) : false;
+    // Released redraw: each lane owns its packed row. Finish motion before
+    // visibility so a particle crossing the frustum edge can enter or leave.
+    bool selected=false;
+    if (id.x<g_particle_prepare.count) {
+        PresentationRow particle=g_packed[id.x];
+        if (g_particle_prepare.historyMode==3u && particle.radius>0.0) {
+            particle.position=g_sample_positions[id.x].zw;
+            g_packed[id.x]=particle;
+        }
+        selected=visible(particle);
+    }
     // The orientation update is fused here because rank already visits every row:
     // culling must not skip a row's history. It contains no barrier and no early
     // return, so every lane still reaches scanLane's group barriers.

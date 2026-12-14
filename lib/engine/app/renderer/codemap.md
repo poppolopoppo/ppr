@@ -265,9 +265,15 @@ stale unencoded values before backend work. Prepared slots pin both exact source
 owners through the existing frame fence, including world retirement.
 
 `App.Renderer.GridPass.Particles.cpp` owns `grid_particle_prepare.slang`: one pack
-dispatch on source changes, then three stable frustum-compaction dispatches per
+dispatch on source or interpolation changes, then three stable frustum-compaction dispatches per
 frame. Scratch is O(N), bounded by the global 1M-particle capacity; numerical
-rows never reorder. Gas is the only direct particle draw; its sampled disk retains
+rows never reorder. A separate 16-byte world-position pair per row advances
+on compatible sampled ticks, independently of reconstruction motion. A changed
+metadata owner, world, terrain revision or unmatched tick snaps to current;
+ordinary holds use already packed rows. Released redraws can finish a
+partial sample in rank before culling and refresh the reconstruction
+snapshot despite an unchanged particle epoch. Only submission commits
+that endpoint. Gas is the only direct particle draw; its sampled disk retains
 cold28/palette RGB and multiplies it by the current fine-CH angular mean; it alpha-composites
 over the already shaded scene without relighting the background, adding an
 ambient floor, or contributing authored/thermal transport emission. Phase flags

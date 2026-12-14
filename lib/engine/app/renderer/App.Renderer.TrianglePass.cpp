@@ -691,6 +691,10 @@ namespace pP {
             const SubmittedInstance &instance = stage.m_instances[index];
             PPR_RETURN_ERROR_ON_FAIL(
                 TrianglePass, submitInstance(instance.m_bag, instance.m_material, instance.m_model));
+            auto &submitted = m_submitted_instances.back();
+            submitted.m_finish_x = instance.m_finish_x;
+            submitted.m_finish_y = instance.m_finish_y;
+            submitted.m_anchor_end = instance.m_anchor_end;
 
             if (not same_sequence) {
                 continue;
@@ -701,7 +705,7 @@ namespace pP {
             constexpr float motion_epsilon = 1.0e-5f;
             const float *const current = instance.m_model.data();
             const float *const previous = m_previous_instances[index].m_model.data();
-            bool moving = false;
+            bool moving = instance.m_finish_x != 0.0f or instance.m_finish_y != 0.0f;
             for (u32 component = 0u; component < 16u; ++component) {
                 if (not (std::abs(current[component] - previous[component]) <= motion_epsilon)) {
                     moving = true;
@@ -1169,6 +1173,9 @@ namespace pP {
             const TrianglePass::SubmittedInstance &lhs, const TrianglePass::SubmittedInstance &rhs) noexcept {
             if (not (lhs.m_bag == rhs.m_bag) or
                 not (lhs.m_material == rhs.m_material) or
+                lhs.m_finish_x != rhs.m_finish_x or
+                lhs.m_finish_y != rhs.m_finish_y or
+                lhs.m_anchor_end != rhs.m_anchor_end or
                 lhs.m_moving != rhs.m_moving) {
                 return false;
             }
@@ -1197,6 +1204,8 @@ namespace pP {
                 lhs.m_payload.m_index_count != rhs.m_payload.m_index_count or
                 lhs.m_payload.m_material != rhs.m_payload.m_material or
                 lhs.m_payload.m_base_vertex != rhs.m_payload.m_base_vertex or
+                lhs.m_payload.m_finish_x != rhs.m_payload.m_finish_x or
+                lhs.m_payload.m_finish_y != rhs.m_payload.m_finish_y or
                 lhs.m_payload.m_moving != rhs.m_payload.m_moving) {
                 return false;
             }
@@ -1514,7 +1523,9 @@ namespace pP {
         // base rides descriptor-backed g_draw instead and the draw
         // starts at instance 0; binding both would double-count the offset for
         // any non-zero base.
-        const DrawConstants draw{.m_payload_base = group.m_first_payload};
+        const DrawConstants draw{
+            .m_payload_base = group.m_first_payload,
+            .m_finish_motion = scene_actors and m_accepted_actors_read ? 1u : 0u};
         PPR_RETURN_ERROR_ON_FAIL(TrianglePass, draw_cursor.setData(&draw, sizeof(draw)));
 
         // Full-buffer ranges via makeFullRange (never bare Binding()).
@@ -1600,7 +1611,9 @@ namespace pP {
         payload.m_index_count = bag->m_range.m_count;
         payload.m_material = *material_slot;
         payload.m_base_vertex = bag->m_range.m_base;
-        payload.m_moving = instance.m_moving ? 1u : 0u;
+        payload.m_moving = (instance.m_moving ? 1u : 0u) | (instance.m_anchor_end ? 2u : 0u);
+        payload.m_finish_x = instance.m_finish_x;
+        payload.m_finish_y = instance.m_finish_y;
         const float *const model_data = instance.m_model.data();
         for (u32 component = 0u; component < 16u; ++component) {
             payload.m_model[component] = model_data[component];
@@ -1765,7 +1778,7 @@ namespace pP {
                               : std::make_error_code(std::errc::invalid_argument));
 
         constexpr std::array<std::string_view, 4> draw_fields{
-            "m_payload_base", "m_reserved0", "m_reserved1", "m_reserved2"};
+            "m_payload_base", "m_finish_motion", "m_reserved1", "m_reserved2"};
         for (unsigned index = 0u; index < draw_fields.size(); ++index) {
             auto *const field = draw_layout->getFieldByIndex(index);
             auto *const type = field->getTypeLayout();

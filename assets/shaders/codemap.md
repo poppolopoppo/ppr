@@ -141,10 +141,12 @@ about 7–39 samples. Probe tests still resolve the draw explicitly.
 ## Design
 
 `grid_particle_prepare.slang` is GridPass-owned resident-particle presentation:
-numerical64/readonly28/metadata32/packed24/frame128 byte protocols. The cold row's
+numerical72/readonly28/metadata32/packed24/history16/frame256 byte protocols. The cold row's
 last word is the engine's immutable substance-property index; presentation ignores
 it and retains its original physical/visual fields. Packing uses
-the committed hot/cold row identity and physical metric; three stable visibility
+the committed hot/cold row identity and physical metric. The pack invocation
+keeps unblended previous/current world centres in a separate `float4` per
+row, blending only compatible live samples before culling. Three stable visibility
 scan/compaction dispatches produce ordered IDs and indirect arguments without
 reordering solver storage. The packed row's fourth word is the stable-identity
 material-UV seed; the palette tint is decoded from the row's own element at
@@ -419,9 +421,12 @@ eight post-integration stages and exact semantic restart. Circle presentation
 remains a separate implementation gate. Current evidence/limitations live under
 `out/diagnostics/pbmpm-recovery-20261022/native-batch1/`.
 
-Mesh vertex triples and instance padding use scalar arrays so SPIR-V std430
+Mesh vertex triples and instance endpoint offsets use scalar storage so SPIR-V std430
 retains the CPU offsets and 64-byte vertex / 96-byte instance strides. A float3
 or uint3 in these locations adds alignment padding on Vulkan.
+The draw word at byte 4 enables remaining XY displacement (instance bytes
+88 and 92) for accepted actors. Motion bit 1 anchors the far path endpoint;
+bit 0 supplies the movement classification.
 
 
 The grid material palette and grid_particle_prepare MaterialColor carrier

@@ -1287,6 +1287,18 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(result and std::get<RetainedB>(*result).picture == all.m_accepted->m_picture);
         }
 
+        auto moving = held;
+        moving.m_accepted->m_source.m_motion_pending = true;
+        const auto throttled = choose(sealed, moving);
+        PPR_TEST_ASSERT(throttled and std::holds_alternative<RetainedB>(*throttled));
+        auto budgeted = sealed;
+        budgeted.m_advance_motion = true;
+        const auto endpoint = choose(budgeted, moving);
+        PPR_TEST_ASSERT(endpoint and std::get<ReleasedAB>(*endpoint).scene.m_stamp == scene);
+        moving.m_released.reset();
+        const auto fallback = choose(budgeted, moving);
+        PPR_TEST_ASSERT(fallback and std::get<RetainedB>(*fallback).picture == all.m_accepted->m_picture);
+
         const WorldOffer foreign{{19u, 33u}, PictureReadOnly{}};
         auto overlay_required = held;
         overlay_required.m_overlay_compatible = false;

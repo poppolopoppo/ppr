@@ -49,14 +49,14 @@ export namespace pP {
         // alignment, and an explicit 16-byte shader upload size.
         struct DrawConstants {
             u32 m_payload_base{};
-            u32 m_reserved0{};
+            u32 m_finish_motion{};
             u32 m_reserved1{};
             u32 m_reserved2{};
         };
 
         static_assert(sizeof(DrawConstants) == 16u and alignof(DrawConstants) == alignof(u32));
         static_assert(PPR_OFFSETOF(DrawConstants, m_payload_base) == 0u);
-        static_assert(PPR_OFFSETOF(DrawConstants, m_reserved0) == 4u);
+        static_assert(PPR_OFFSETOF(DrawConstants, m_finish_motion) == 4u);
         static_assert(PPR_OFFSETOF(DrawConstants, m_reserved1) == 8u);
         static_assert(PPR_OFFSETOF(DrawConstants, m_reserved2) == 12u);
 
@@ -64,6 +64,9 @@ export namespace pP {
             TriangleBagHandle m_bag{};
             MaterialHandle m_material{};
             float4x4 m_model = float4x4{float4{1, 0, 0, 0}, float4{0, 1, 0, 0}, float4{0, 0, 1, 0}, float4{0, 0, 0, 1}};
+            // Remaining XY displacement from the staged pose to the raw sample.
+            float m_finish_x{}, m_finish_y{};
+            bool m_anchor_end{};
             // Owner-lane classification against the last accepted actor frame.
             bool m_moving = true;
         };
@@ -98,7 +101,7 @@ export namespace pP {
             u32 m_material = 0u;
             i32 m_base_vertex = 0;
             u32 m_moving = 1u;
-            u32 m_pad[2]{};
+            float m_finish_x{}, m_finish_y{};
         };
 
         static_assert(std::is_trivially_copyable_v<InstancePayload>);
@@ -110,7 +113,8 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(InstancePayload, m_material) == 76u);
         static_assert(PPR_OFFSETOF(InstancePayload, m_base_vertex) == 80u);
         static_assert(PPR_OFFSETOF(InstancePayload, m_moving) == 84u);
-        static_assert(PPR_OFFSETOF(InstancePayload, m_pad) == 88u);
+        static_assert(PPR_OFFSETOF(InstancePayload, m_finish_x) == 88u);
+        static_assert(PPR_OFFSETOF(InstancePayload, m_finish_y) == 92u);
 
         // Draw planning: each group has one fixed geometry range and pipeline
         // variant, while its contiguous payload interval carries the

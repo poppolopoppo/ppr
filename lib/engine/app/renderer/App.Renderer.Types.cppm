@@ -108,6 +108,8 @@ export namespace pP {
     struct WorldOffer {
         WorldScope m_scope{};
         std::variant<LiveInputPermit, ReleasedRedrawPermit, PictureReadOnly> m_access{};
+        // Client budget for an optional redraw with an unchanged camera.
+        bool m_advance_motion{};
 
         [[nodiscard]] static WorldOffer live(const WorldBoundary &boundary, const StagingSlotLease slot = {}) noexcept {
             return {boundary.scope(), LiveInputPermit{boundary, slot}};
@@ -201,6 +203,8 @@ export namespace pP {
         GridWorldIdentity m_world{};
         u64 m_device_epoch{}, m_publication{}, m_terrain_revision{}, m_joint_tick{};
         double m_origin{3.0};
+        u64 m_previous_tick{};
+        float m_interpolation{1.0f};
         u32 m_layout{kGridParticleNumericalLayout};
         u32 m_stride{kGridParticleNumericalStride};
         u32 m_readonly_stride{kGridParticleReadonlyStride};

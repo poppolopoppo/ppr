@@ -81,9 +81,14 @@ namespace pP {
             float m_surface_guard{};
             float m_centre_layer{};
             std::array<std::array<float, 4u>, 6u> m_surface_planes{};
+            float m_interpolation{1.0f};
+            u32 m_history_mode{};
+            u32 m_reserved[2]{};
         };
 
-        static_assert(sizeof(ParticlePrepareFrame) == 240u and alignof(ParticlePrepareFrame) == 16u);
+        static_assert(sizeof(ParticlePrepareFrame) == 256u and alignof(ParticlePrepareFrame) == 16u);
+        static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_interpolation) == 240u);
+        static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_history_mode) == 244u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_cell_metres) == 96u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_count) == 104u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_block_count) == 112u);
@@ -400,6 +405,7 @@ namespace pP {
         auto *const readonly = field("g_readonly");
         auto *const packed = field("g_packed");
         auto *const frame = field("g_particle_prepare");
+        auto *const history = field("g_position_history");
         auto *const palette = field("g_particle_palette");
         auto *const orientation = field("g_orientation_current");
         PPR_RETURN_ERROR_ON_FAIL(
@@ -434,7 +440,9 @@ namespace pP {
                     orientation->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleOrientationGpu) and
                     orientation->getFieldCount() == 1u and
                     frame->getSize() == sizeof(ParticlePrepareFrame) and
-                    frame->getFieldCount() == 14u and
+                    history and
+                    history->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == 4u * sizeof(float) and
+                    frame->getFieldCount() == 17u and
                     frame->getFieldByIndex(1u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_cell_metres) and
                     frame->getFieldByIndex(3u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_count) and
                     frame->getFieldByIndex(7u)->getOffset() ==
@@ -444,7 +452,9 @@ namespace pP {
                     frame->getFieldByIndex(12u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_centre_layer) and
                     std::string_view{frame->getFieldByIndex(12u)->getName()} == "centreLayer" and
                     frame->getFieldByIndex(13u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_surface_planes) and
-                    std::string_view{frame->getFieldByIndex(13u)->getName()} == "surfacePlanes"
+                    std::string_view{frame->getFieldByIndex(13u)->getName()} == "surfacePlanes" and
+                    frame->getFieldByIndex(14u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_interpolation) and
+                    frame->getFieldByIndex(15u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_history_mode)
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 
@@ -830,7 +840,7 @@ namespace pP {
                 const bool retained = particles.m_cull_valid and
                                       particles.m_cull_slot == particles.m_selected_slot and
                                       particles.m_cull == key;
-                if (not retained) {
+                if (not retained or (released and hasParticleEndpoint())) {
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, recullGpuParticles_(context, released));
                 }
             }
@@ -945,13 +955,16 @@ namespace pP {
         frame.m_orientation_remap = 0u;
         frame.m_orientation_previous_count = 0u;
         frame.m_orientation_owned = 0u;
+        const bool endpoint = released and hasParticleEndpoint();
+        frame.m_history_mode = endpoint ? 3u : 0u;
 
         for (auto *const buffer:
             {particles.m_ranks.get(), particles.m_counts.get(), particles.m_prefix.get(), slot.m_ids.get(),
                 slot.m_args.get(), slot.m_conic.get()}) {
             context.m_encoder.setBufferState(buffer, rhi::ResourceState::UnorderedAccess);
         }
-        context.m_encoder.setBufferState(particles.m_packed, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setBufferState(particles.m_packed, rhi::ResourceState::UnorderedAccess);
+        context.m_encoder.setBufferState(particles.m_position_history, rhi::ResourceState::ShaderResource);
         context.m_encoder.setBufferState(orientation, rhi::ResourceState::ShaderResource);
 
         rhi::IBuffer *const previous_metadata = particles.m_orientation_metadata
@@ -978,6 +991,7 @@ namespace pP {
             if (phase == 0u) {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_ranks", particles.m_ranks));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_packed", particles.m_packed));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_sample_positions", particles.m_position_history));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_block_counts", particles.m_counts));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_metadata", metadata.m_rows));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_previous_metadata", previous_metadata));
@@ -1037,6 +1051,7 @@ namespace pP {
 
         particles.m_pending_cull = key;
         particles.m_pending_cull_valid = true;
+        particles.m_pending_endpoint = endpoint;
         particles.m_slot_encoded = true;
         return {};
     }
@@ -1140,6 +1155,11 @@ namespace pP {
             GridPass, particleBuffer(
                           device, static_cast<u64>(replacement->m_capacity) * sizeof(ParticleGpu), sizeof(ParticleGpu),
                           nullptr, replacement->m_packed));
+        constexpr u32 history_stride = 4u * sizeof(float);
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, particleBuffer(
+                          device, u64{replacement->m_capacity} * history_stride, history_stride, nullptr,
+                          replacement->m_position_history));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, particleBuffer(device, indices_bytes, sizeof(u32), nullptr, replacement->m_ranks));
 
@@ -1277,8 +1297,6 @@ namespace pP {
         particles.m_pending_pack = false;
         particles.m_pending_owner.reset();
         particles.m_pending_epoch = 0u;
-        particles.m_pending_metadata = 0u;
-        particles.m_pending_terrain = 0u;
         particles.m_pending_count = 0u;
         // A pending compaction key can only survive a frame that was definitely
         // not submitted. Its encoded ids, arguments and conic never reached the
@@ -1286,6 +1304,7 @@ namespace pP {
         // clear the pending key and put the selected slot back on the committed
         // cull, which is what a later hold must reuse.
         particles.m_pending_cull_valid = false;
+        particles.m_pending_endpoint = false;
         if (particles.m_cull_valid) {
             particles.m_selected_slot = particles.m_cull_slot;
         }
@@ -1447,9 +1466,36 @@ namespace pP {
         // no render-frame counter in this decision.
         const GridParticlePresentationIdentity presentation{
             view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick};
+        // Same immutable metadata means identical row identities. Any edit,
+        // restore, growth or missed endpoint starts a fresh position pair.
+        const auto &last = storage.m_packed_identity;
+        const bool compatible = storage.m_packed_owner == view.m_live_epoch and
+                                storage.m_packed_metadata_owner == view.m_metadata and
+                                storage.m_packed_origin == view.m_origin and
+                                last.m_world == view.m_world and
+                                last.m_terrain_revision == view.m_terrain_revision and
+                                not m_world.m_catalog_candidate_active;
+        const bool advance = compatible and
+                             last.m_joint_tick == view.m_previous_tick and
+                             view.m_previous_tick < view.m_joint_tick;
+        const bool repeat = compatible and
+                            last == presentation and
+                            storage.m_packed_epoch == view.m_device_epoch and
+                            storage.m_previous_tick == view.m_previous_tick and
+                            storage.m_interpolation < 1.0f;
+        if ((advance or repeat) and
+            view.m_interpolation >= 0.0f and
+            view.m_interpolation < 1.0f and
+            census_world_edge == 0u) {
+            frame.m_history_mode = advance ? 1u : 2u;
+            frame.m_interpolation = repeat ? std::max(view.m_interpolation, storage.m_interpolation)
+                                           : view.m_interpolation;
+        }
+
         const bool pack = storage.m_packed_owner != view.m_live_epoch or
                           storage.m_packed_epoch != view.m_device_epoch or
-                          storage.m_packed_metadata != metadata.m_version or
+                          storage.m_packed_metadata_owner != view.m_metadata or
+                          storage.m_interpolation != frame.m_interpolation or
                           m_world.m_catalog_candidate_active;
         const bool owner_changed = storage.m_orientation_valid and
                                    storage.m_orientation_metadata.get() != view.m_metadata.get();
@@ -1638,6 +1684,7 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_metadata", metadata.m_rows));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_readonly", view.m_readonly));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_particle_palette", m_world.m_terrain_palette));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_position_history", storage.m_position_history));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_packed", storage.m_packed));
             } else if (phase == 2u) {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_block_counts", storage.m_counts));
@@ -1646,6 +1693,7 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_ranks", storage.m_ranks));
                 if (phase == 1u) {
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_packed", storage.m_packed));
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_sample_positions", storage.m_position_history));
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_block_counts", storage.m_counts));
                     // The derived six-byte conic record: rank derives each pair
                     // from the canonical word it just wrote (or read, on a repeated
@@ -1748,13 +1796,15 @@ namespace pP {
             context.m_encoder.setBufferState(metadata.m_rows, rhi::ResourceState::ShaderResource);
             context.m_encoder.setBufferState(view.m_readonly, rhi::ResourceState::ShaderResource);
             context.m_encoder.setBufferState(m_world.m_terrain_palette, rhi::ResourceState::ShaderResource);
+            context.m_encoder.setBufferState(storage.m_position_history, rhi::ResourceState::UnorderedAccess);
             PPR_RETURN_ERROR_ON_FAIL(GridPass, encode(0u));
+            context.m_encoder.setBufferState(storage.m_position_history, rhi::ResourceState::ShaderResource);
             ++m_particle_pack_encodes;
 
+            storage.m_pending_previous_tick = view.m_previous_tick;
+            storage.m_pending_interpolation = frame.m_interpolation;
             storage.m_pending_owner = view.m_live_epoch;
             storage.m_pending_epoch = view.m_device_epoch;
-            storage.m_pending_metadata = metadata.m_version;
-            storage.m_pending_terrain = view.m_terrain_revision;
             storage.m_pending_count = count;
             // Retain the exact owner these rows were packed from; it becomes the
             // accepted metadata of the drawable cohort on submission.
@@ -1922,7 +1972,9 @@ namespace pP {
         };
 
         const auto &cached = storage->m_motion_snapshot;
+        // A released endpoint changes centres without changing publication.
         if (not packed_here and
+            not storage->m_pending_endpoint and
             cached and
             cached->m_packed_epoch == epoch and
             cached->m_metadata == metadata and
