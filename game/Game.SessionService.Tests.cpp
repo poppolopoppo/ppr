@@ -151,6 +151,40 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
+    PPR_UNIT_TEST (world_upload_waits_for_activation_and_preserves_cancellation_during_append) {
+        WorldUpload upload;
+        GridStagedFrame source{};
+        source.m_uploads.resize(9u);
+        PPR_TEST_ASSERT(upload.next(9u, false) == EGridWorldCommand::begin);
+        upload.acknowledge({.m_kind = EGridWorldCommand::begin});
+
+        GridWorldCommand first{};
+        upload.append(source, first);
+        PPR_TEST_ASSERT(not first.m_final_batch and first.m_stage.m_uploads.size() == 8u);
+        upload.cancel();
+        upload.acknowledge({.m_kind = EGridWorldCommand::append, .m_ready = true});
+        PPR_TEST_ASSERT(upload.next(9u, true) == EGridWorldCommand::cancel);
+        upload.acknowledge({.m_kind = EGridWorldCommand::cancel});
+        PPR_TEST_ASSERT(upload.idle());
+
+        upload = {};
+        upload.acknowledge({.m_kind = EGridWorldCommand::begin});
+        PPR_TEST_ASSERT(upload.next(0u, true) == EGridWorldCommand::advance);
+        upload.acknowledge({.m_kind = EGridWorldCommand::advance, .m_ready = true});
+        PPR_TEST_ASSERT(not upload.next(0u, false));
+        PPR_TEST_ASSERT(upload.next(0u, true) == EGridWorldCommand::activate);
+
+        auto activation = std::make_shared<GridWorldCommand>();
+        activation->m_kind = *upload.next(0u, true);
+        std::shared_ptr<const GridWorldCommand> retained = activation;
+        auto admitted = upload;
+        admitted.cancelPending(retained, true);
+        PPR_TEST_ASSERT(retained == activation and not admitted.cancelling());
+
+        upload.cancelPending(retained, false);
+        PPR_TEST_ASSERT(not retained and upload.next(0u, true) == EGridWorldCommand::cancel);
+    };
+
     PPR_UNIT_TEST (world_latency_matches_first_return_and_independent_fence_drain) {
         using namespace std::chrono_literals;
         GameTelemetry telemetry;
@@ -1543,6 +1577,7 @@ namespace pP::game::tests {
             detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
             detail::presentation_tracks_identity_and_rejects_stale_samples,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
+            detail::world_upload_waits_for_activation_and_preserves_cancellation_during_append,
             detail::world_latency_matches_first_return_and_independent_fence_drain,
             detail::session_pacing_batches_game_time_and_excludes_paused_time,
             detail::retained_workshop_selection_follows_bundle_authority,

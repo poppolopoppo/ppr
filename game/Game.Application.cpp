@@ -67,19 +67,20 @@ namespace demo {
         const ITimerClock *m_observation_clock{};
         bool m_worldgen_report{};
         bool m_worldgen_acceptance{};
-        bool m_acceptance_trace{};
-        bool m_acceptance_trace_initialized{};
-        bool m_acceptance_trace_activated{};
-        bool m_acceptance_trace_started{};
+        std::optional<game::EProfileCaptureSdkOperation> m_acceptance_trace{};
         game::WorldAcceptance m_acceptance{};
         u64 m_acceptance_initial_seed{};
-        u32 m_map_size{1024u}, m_requested_map_size{1024u};
+        u32 m_map_size{1024u};
         game::GameDiagnostics m_diagnostics{};
         game::GameTelemetry m_telemetry{};
 
         [[nodiscard]] u32 observationPhase_() const noexcept {
             return m_world_modal ? static_cast<u32>(m_world_view.m_stage) : m_diagnostics.kLiveWorldObservation;
         }
+
+        // ------------------------------------------------------------------
+        // live session and replacement jobs
+        // ------------------------------------------------------------------
 
         game::GameSession m_session{};
         colony::MatterRuntime m_matter_runtime{};
@@ -99,12 +100,18 @@ namespace demo {
         std::unique_ptr<colony::WorldJob> m_world_job{};
         std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
         u64 m_checkpoint_job_id{};
+
+        // ------------------------------------------------------------------
+        // workshop and preview publication
+        // ------------------------------------------------------------------
+
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
         game::ui::ChromeBounds m_ui_chrome{};
         std::array<colony::ColonyToolChrome, 2u> m_terrain_chrome{};
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         game::WorkshopDocuments m_documents{m_workshop_ui};
+
         enum class WorkshopGamePhase : u8 {
             none,
             draining_preview,
@@ -113,10 +120,17 @@ namespace demo {
         WorkshopGamePhase m_workshop_game_phase{};
         bool m_workshop_edit_terrain{};
         std::filesystem::path m_workshop_root{};
-        std::unique_ptr<GridStagedFrame> m_workshop_restore{}, m_workshop_stage{}, m_workshop_queued{};
-        std::shared_ptr<const colony::WorldgenPreviewResult> m_workshop_staged_preview{}, m_workshop_queued_preview{},
-            m_workshop_displayed_preview{};
-        std::filesystem::path m_workshop_staged_root{}, m_workshop_queued_root{}, m_workshop_displayed_root{};
+
+        struct PreviewPublication {
+            std::unique_ptr<GridStagedFrame> m_frame{};
+            std::shared_ptr<const colony::WorldgenPreviewResult> m_preview{};
+            std::filesystem::path m_root{};
+        };
+
+        std::unique_ptr<GridStagedFrame> m_workshop_restore{};
+        PreviewPublication m_staged{}, m_queued{};
+        std::shared_ptr<const colony::WorldgenPreviewResult> m_workshop_displayed_preview{};
+        std::filesystem::path m_workshop_displayed_root{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
             m_workshop_closing{}, m_workshop_restoring{};
         bool m_workshop_pause{}, m_workshop_focused{}, m_workshop_displayed{};
@@ -129,9 +143,13 @@ namespace demo {
         config::Diagnostics m_workshop_edit_diagnostics{32u};
         u64 m_workshop_edit_diagnostics_revision{};
         std::filesystem::path m_workshop_edit_diagnostics_root{};
+
+        // ------------------------------------------------------------------
+        // world admission and renderer handoff
+        // ------------------------------------------------------------------
+
         mutable std::atomic<bool> m_close_requested{};
         std::atomic<bool> m_defer_close{};
-        bool m_loading_presented{};
         bool m_world_modal{true};
         bool m_world_published{};
         bool m_world_frame_presented{};
@@ -150,13 +168,15 @@ namespace demo {
         u64 m_candidate_generation{};
         u64 m_candidate_fingerprint{};
 
-        std::size_t m_candidate_next_chunk{};
+        game::WorldUpload m_upload{};
         bool m_world_command_waiting{};
-        bool m_candidate_begun{};
-        bool m_candidate_ready{};
         bool m_candidate_activated{};
-        bool m_candidate_cancel_needed{};
         bool m_world_cancel_requested{};
+
+        // ------------------------------------------------------------------
+        // player input
+        // ------------------------------------------------------------------
+
         // Action slots: colony key rows first (one per shortcut in the
         // binding table below), then both tool buttons and the tool cursor. The tool
         // slots derive from the colony count, so adding a binding row
@@ -206,8 +226,7 @@ namespace demo {
         // arms exactly one capture, then the completed frame writes it and
         // finally requests the real exit.
         std::optional<std::filesystem::path> m_capture_frame_path{};
-        u64 m_capture_frame_sequence{};
-        bool m_capture_frame_armed{};
+        std::optional<u64> m_capture_frame_sequence{};
         bool m_capture_exit_pending{};
         std::atomic<bool> m_capture_frame_complete{};
         mutable std::atomic<bool> m_capture_deferred{};
@@ -291,53 +310,11 @@ namespace demo {
         std::optional<game::DisplayExercise> m_display_exercise{};
         game::TerrainExercise m_terrain_exercise{};
         std::filesystem::path m_exercise_output{};
-        u64 m_exercise_live_revision{1u};
-        Array<std::pair<u64, u64>> m_exercise_frame_revisions{};
-        u64 m_exercise_presented_frame{};
-        u64 m_exercise_presented_generation{};
-        u64 m_exercise_presented_live_revision{};
-        GridWorldIdentity m_exercise_presented_world{};
-        bool m_exercise_history_available{};
-        bool m_exercise_history_established{};
-        u64 m_exercise_history_reset_count{};
-        ReconstructionHistoryStamp m_exercise_history_last_reset{};
-        bool m_exercise_presented_inspection{};
-        LightingInspectionSettings m_exercise_presented_inspection_settings{};
-        u64 m_exercise_focus_losses{};
-        u64 m_exercise_iconify_events{};
-        bool m_exercise_iconified{};
-        bool m_exercise_action_submitted{};
-        std::error_code m_exercise_action_error{};
-        std::string m_exercise_action_message{};
-        bool m_exercise_capture_armed{};
-        bool m_exercise_capture_complete{};
-        u64 m_exercise_capture_sequence{};
-        std::error_code m_exercise_capture_error{};
-        std::string m_exercise_capture_path{};
+        game::DisplayExerciseObservation m_evidence{.m_live_revision = 1u};
+        game::ExerciseFrames m_exercise_frames{};
         std::filesystem::path m_exercise_capture_target{};
-        bool m_exercise_save_complete{};
-        std::error_code m_exercise_save_error{};
-        bool m_exercise_reload_complete{};
-        std::error_code m_exercise_reload_error{};
-        DisplaySettings m_exercise_reload_display{};
-        game::WorldLightDisplaySettings m_exercise_reload_world_light{};
-        game::PixelDisplaySettings m_exercise_reload_pixel{};
-        game::PostDisplaySettings m_exercise_reload_post{};
-        game::WorldLightDisplaySettings m_exercise_startup_world_light{};
-        game::PixelDisplaySettings m_exercise_startup_pixel{};
-        game::PostDisplaySettings m_exercise_startup_post{};
-        Array<std::string> m_exercise_cli_assignments{};
-        bool m_exercise_capabilities_valid{};
-        DisplayCapabilities m_exercise_capabilities{};
-        std::error_code m_exercise_capabilities_error{};
-        // Cold-world lighting transport committed from the display draft when a
-        // new world generation becomes active. The live world keeps the
-        // transport it was created with; the panel is a next-world selector.
+        std::optional<u64> m_exercise_capture_sequence{};
         bool m_exercise_identity_queried{};
-        std::string m_exercise_backend{};
-        std::string m_exercise_gpu{};
-        std::string m_exercise_executable_path{};
-        u64 m_exercise_executable_bytes{};
 
         // ------------------------------------------------------------------
         // bounded profiling capture
@@ -352,16 +329,9 @@ namespace demo {
         bool m_profile_backend_noted{};
         game::ProfileCaptureSdkStatus m_profile_sdk_status{};
         std::error_code m_profile_sdk_result{};
-        u32 m_profile_accepted_frames{};
-        u32 m_profile_ui_only_frames{};
-        u32 m_profile_rejected_frames{};
-        double m_profile_active_seconds{};
-        double m_profile_last_active_seconds{};
-        bool m_profile_active_baseline_seeded{};
-        u64 m_profile_last_scene_frame{};
-        u64 m_profile_last_screen_frame{};
+        game::ProfileFrames m_profile_frames{};
         u64 m_profile_last_tick{};
-        GridWorldIdentity m_profile_presented_world{};
+
         // Slice 4 selection: the stable agent key (NEVER a row index) plus
         // scratch naming the selection on the status line. The hovered key
         // is the marker under the pointer (same pick a click runs), and the
@@ -409,10 +379,7 @@ namespace demo {
         EGridDiagnosticMode m_committed_preview_mode{EGridDiagnosticMode::textured};
         float m_committed_temperature_min_k{200.0f};
         float m_committed_temperature_max_k{400.0f};
-        bool m_capture_access{};
-        u64 m_capture_generation{};
-        u64 m_capture_slab_revision{};
-        std::array<u64, sim::kChunkCount> m_capture_ack_revisions{};
+        std::optional<game::CapturedWorldAcks> m_capture_acks{};
 
         [[nodiscard]] std::error_code advanceAcceptance_() {
             if (not m_worldgen_acceptance or m_acceptance.complete()) {
@@ -453,7 +420,7 @@ namespace demo {
             cancelToolGesture_();
             m_pause_before_job = m_session.driver()->paused();
             m_session.driver()->setPaused(true);
-            m_capture_generation = m_session.driver()->worldGeneration();
+            const auto generation = m_session.driver()->worldGeneration();
             const auto error = m_session.preview(
                 *m_world_job, mode, m_ui_state.m_temperature_min_k, m_ui_state.m_temperature_max_k);
             if (error) {
@@ -462,19 +429,15 @@ namespace demo {
             }
             m_world_transition = {};
             m_world_cancel_requested = false;
-            m_capture_access = true;
+            m_capture_acks.emplace(generation);
             m_driver_ready = false;
-            m_capture_slab_revision = 0u;
-            m_capture_ack_revisions.fill(0u);
             m_preview_job = true;
             m_world_modal = true;
             m_world_published = false;
             m_world_frame_presented = false;
-            m_candidate_generation = m_capture_generation;
+            m_candidate_generation = generation;
             m_candidate_fingerprint = 0u;
-            m_candidate_next_chunk = 0u;
-            m_candidate_begun = false;
-            m_candidate_ready = false;
+            m_upload = {};
             m_candidate_activated = false;
             m_world_view = m_world_job->view();
             return {};
@@ -515,7 +478,7 @@ namespace demo {
                               not m_world_job->busy() and
                               not m_world_command and
                               not m_world_result and
-                              not m_capture_access
+                              not m_capture_acks
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
@@ -526,7 +489,7 @@ namespace demo {
             endTerrainGesture_(game::ESessionTerrainInput::release);
             clearToolGesture_();
             m_pause_before_job = m_session.driver()->paused();
-            m_capture_generation = m_session.driver()->worldGeneration();
+            const auto generation = m_session.driver()->worldGeneration();
             m_session.driver()->setPaused(true);
 
             const auto admitted = m_session.checkpoint(*m_world_job, m_checkpoint_slot);
@@ -536,9 +499,7 @@ namespace demo {
             }
 
             m_checkpoint_job_id = m_world_job->view().m_id;
-            m_capture_slab_revision = 0u;
-            m_capture_ack_revisions.fill(0u);
-            m_capture_access = true;
+            m_capture_acks.emplace(generation);
             m_driver_ready = false;
             m_world_modal = true;
             return {};
@@ -641,7 +602,7 @@ namespace demo {
         [[nodiscard]] std::error_code requestWorld_(
             const u64 seed, colony::WorldJob::Prepare prepare = {}, std::optional<u32> world_edge = {}) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_world_command and not m_world_result and not m_candidate_cancel_needed
+                Demo, not m_world_command and not m_world_result and not m_upload.cancelling()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             if (not prepare and m_authored_game_source) {
@@ -664,7 +625,6 @@ namespace demo {
                         .m_world_edge = selected_edge},
                     std::move(prepare)));
 
-            m_requested_map_size = selected_edge;
             m_workshop_game_particles.reset();
 
             m_world_transition = {};
@@ -676,10 +636,7 @@ namespace demo {
             m_requested_seed = seed;
             m_candidate_generation = m_session.driver() ? m_session.driver()->worldGeneration() + 1u : 1u;
             m_candidate_fingerprint = 0u;
-            m_candidate_next_chunk = 0u;
-            m_candidate_begun = false;
-            m_candidate_cancel_needed = false;
-            m_candidate_ready = false;
+            m_upload = {};
             m_candidate_activated = false;
             clearControlInput_();
             m_pause_before_job = m_session.driver() and m_session.driver()->paused();
@@ -851,18 +808,13 @@ namespace demo {
             command->m_world_generation = m_candidate_generation;
             command->m_content_fingerprint = m_candidate_fingerprint;
             if (kind == EGridWorldCommand::begin) {
-                auto &source = m_workshop_stage ? *m_workshop_stage : m_world_job->presentation();
+                auto &source = m_staged.m_frame ? *m_staged.m_frame : m_world_job->presentation();
                 command->m_stage = colony::makeWorldCandidateHeader(
                     source, {command->m_job_id, command->m_world_generation, command->m_content_fingerprint});
                 command->m_final_batch = source.m_uploads.empty();
             } else if (kind == EGridWorldCommand::append) {
-                auto &source = m_workshop_stage ? *m_workshop_stage : m_world_job->presentation();
-                const auto end = std::min(source.m_uploads.size(), m_candidate_next_chunk + 8u);
-                command->m_stage.m_uploads.reserve(end - m_candidate_next_chunk);
-                while (m_candidate_next_chunk < end) {
-                    command->m_stage.m_uploads.push_back(std::move(source.m_uploads[m_candidate_next_chunk++]));
-                }
-                command->m_final_batch = end == source.m_uploads.size();
+                auto &source = m_staged.m_frame ? *m_staged.m_frame : m_world_job->presentation();
+                m_upload.append(source, *command);
             }
             m_world_command = std::move(command);
             return {};
@@ -878,7 +830,7 @@ namespace demo {
             // still reversible and must not become commit intent accidentally.
             if (m_world_command->m_kind == EGridWorldCommand::activate and
                 not m_preview_job and
-                not m_workshop_stage and
+                not m_staged.m_frame and
                 not replacementCommitted_() and
                 (m_world_cancel_requested or m_close_requested.load(std::memory_order_acquire))) {
                 m_world_command.reset();
@@ -903,7 +855,7 @@ namespace demo {
                 m_workshop_game_particles.reset();
             }
 
-            if (m_world_command->m_kind == EGridWorldCommand::activate and not m_preview_job and not m_workshop_stage) {
+            if (m_world_command->m_kind == EGridWorldCommand::activate and not m_preview_job and not m_staged.m_frame) {
                 const auto step = game::advanceSessionWorldTransition(
                     m_world_transition, m_session.driver(), m_world_job->preparedDriver(), m_matter_runtime,
                     {.m_activation_admitted = true});
@@ -913,34 +865,45 @@ namespace demo {
             return {};
         }
 
+        [[nodiscard]] std::error_code takeWorldResult_(std::optional<GridWorldResult> &settled) {
+            const auto result = *std::exchange(m_world_result, std::nullopt);
+            m_world_command_waiting = false;
+            if (result.m_kind == EGridWorldCommand::begin and result.m_error == std::errc::device_or_resource_busy) {
+                // Retirement deferred admission. Keep the exact header for retry.
+                return {};
+            }
+
+            m_world_command.reset();
+            if (result.m_error) {
+                if (result.m_kind == EGridWorldCommand::activate or result.m_kind == EGridWorldCommand::cancel) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, result.m_error);
+                }
+                m_upload.cancel();
+            } else {
+                m_upload.acknowledge(result);
+            }
+            settled = result;
+            return {};
+        }
+
         void resumeCapturedWorld_(const bool retain_presentation) {
             m_session.restore(*m_world_job, retain_presentation);
             m_driver_ready = true;
-            m_capture_access = false;
             m_resume_matter = not m_session.driver()->matterAttached();
             m_simulation.suspend();
 
-            Array<colony::ColonyDriver::DirtyChunk> ack{};
-            for (u32 chunk = 0u; chunk < sim::kChunkCount; ++chunk) {
-                if (m_capture_ack_revisions[chunk] != 0u) {
-                    ack.push_back(
-                        {{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge}, m_capture_ack_revisions[chunk]});
-                }
-            }
-
-            m_session.driver()->ackPresentChunks(ack);
-            m_session.driver()->ackSlabRevision(std::exchange(m_capture_slab_revision, 0u));
-            m_capture_ack_revisions.fill(0u);
+            m_capture_acks->apply(*m_session.driver());
+            m_capture_acks.reset();
             clearControlInput_();
         }
 
         [[nodiscard]] std::error_code advanceWorldJob_(const bool allow_preparation = true) {
             const bool checkpoint_job = m_checkpoint_job_id != 0u and m_world_job->view().m_id == m_checkpoint_job_id;
             if (checkpoint_job and m_world_job->busy()) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true, true, true));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true));
 
                 const auto captured = m_world_job->view();
-                if (m_capture_access && captured.m_state == colony::EWorldJobState::prepared) {
+                if (m_capture_acks and captured.m_state == colony::EWorldJobState::prepared) {
                     resumeCapturedWorld_(false);
                     m_session.driver()->setPaused(m_pause_before_job);
                     m_world_modal = false;
@@ -955,40 +918,17 @@ namespace demo {
             }
 
             if (m_world_result) {
-                const auto result = *std::exchange(m_world_result, std::nullopt);
-                m_world_command_waiting = false;
-                if (result.m_kind == EGridWorldCommand::begin and
-                    result.m_error == std::errc::device_or_resource_busy) {
-                    // Retirement is expected absence of admission, not failed generation.
-                } else {
-                    m_world_command.reset();
-                    if (result.m_error) {
-                        if (result.m_kind == EGridWorldCommand::activate or
-                            result.m_kind == EGridWorldCommand::cancel) {
-                            PPR_RETURN_ERROR_ON_FAIL(Demo, result.m_error);
-                        }
-                        m_candidate_cancel_needed = true;
-                        if (not m_preview_job) {
-                            PPR_RETAIN_ERROR_ON_FAIL(Demo, m_world_transition.m_error, result.m_error);
-                            m_world_transition.m_phase = game::ESessionWorldPhase::cancelling;
-                        } else if (m_world_job->view().m_state == colony::EWorldJobState::prepared) {
-                            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->presentationFailed(result.m_error));
-                        }
-                    } else {
-                        switch (result.m_kind) {
-                            case EGridWorldCommand::begin: m_candidate_begun = true; break;
-                            case EGridWorldCommand::append:
-                            case EGridWorldCommand::advance: m_candidate_ready = result.m_ready; break;
-                            case EGridWorldCommand::activate:
-                                m_candidate_activated = true;
-                                m_candidate_begun = false;
-                                break;
-                            case EGridWorldCommand::cancel:
-                                m_candidate_begun = false;
-                                m_candidate_cancel_needed = false;
-                                break;
-                        }
+                std::optional<GridWorldResult> result;
+                PPR_RETURN_ERROR_ON_FAIL(Demo, takeWorldResult_(result));
+                if (result and result->m_error) {
+                    if (not m_preview_job) {
+                        PPR_RETAIN_ERROR_ON_FAIL(Demo, m_world_transition.m_error, result->m_error);
+                        m_world_transition.m_phase = game::ESessionWorldPhase::cancelling;
+                    } else if (m_world_job->view().m_state == colony::EWorldJobState::prepared) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->presentationFailed(result->m_error));
                     }
+                } else if (result and result->m_kind == EGridWorldCommand::activate) {
+                    m_candidate_activated = true;
                 }
             }
 
@@ -1005,13 +945,8 @@ namespace demo {
             if (cancelling) {
                 m_world_cancel_requested = true;
                 m_preview_pending.reset();
-                if (m_world_command and
-                    not m_world_command_waiting and
-                    m_world_command->m_kind != EGridWorldCommand::cancel) {
-                    m_world_command.reset();
-                }
+                m_upload.cancelPending(m_world_command, m_world_command_waiting);
 
-                m_candidate_cancel_needed = m_candidate_cancel_needed or m_candidate_begun;
                 if (not m_world_job->preparedDriver()) {
                     m_world_job->cancel();
                 }
@@ -1026,9 +961,9 @@ namespace demo {
             }
 
             const bool header_retained = m_world_command and m_world_command->m_kind == EGridWorldCommand::begin;
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(m_loading_presented, not header_retained, true));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true, not header_retained));
 
-            if (m_capture_access and m_world_job->view().m_state == colony::EWorldJobState::prepared) {
+            if (m_capture_acks and m_world_job->view().m_state == colony::EWorldJobState::prepared) {
                 resumeCapturedWorld_(true);
             }
 
@@ -1045,7 +980,8 @@ namespace demo {
                 m_world_view = view;
                 if (view.m_state == colony::EWorldJobState::prepared and
                     view.m_stage == colony::EWorldJobStage::publishing and
-                    not m_candidate_ready and
+                    not m_upload.ready() and
+                    not m_candidate_activated and
                     not m_world_published) {
                     m_world_view.m_stage = colony::EWorldJobStage::staging;
                 }
@@ -1064,9 +1000,7 @@ namespace demo {
                     m_world_transition, m_session.driver(), candidate, m_matter_runtime,
                     {.m_world = {view.m_id, m_candidate_generation, m_candidate_fingerprint},
                         .m_cancel = cancelling,
-                        .m_renderer_idle = not m_world_command and
-                                           not m_candidate_begun and
-                                           not m_candidate_cancel_needed,
+                        .m_renderer_idle = not m_world_command and m_upload.idle(),
                         .m_activated = m_candidate_activated});
                 PPR_RETURN_ERROR_ON_FAIL(Demo, step);
 
@@ -1169,16 +1103,11 @@ namespace demo {
 
             const bool prepared = view.m_state == colony::EWorldJobState::prepared;
             if (not prepared and not m_world_published and not activationPending_()) {
-                if (m_world_command and
-                    not m_world_command_waiting and
-                    m_world_command->m_kind != EGridWorldCommand::cancel) {
-                    m_world_command.reset();
-                }
-                m_candidate_cancel_needed = m_candidate_cancel_needed or m_candidate_begun;
+                m_upload.cancelPending(m_world_command, m_world_command_waiting);
             }
 
             if (not m_world_command) {
-                if (m_candidate_cancel_needed) {
+                if (m_upload.cancelling()) {
                     PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::cancel));
                 } else if (prepared and
                            not m_candidate_activated and
@@ -1188,23 +1117,17 @@ namespace demo {
                            m_world_transition.m_phase != game::ESessionWorldPhase::resuming) {
                     auto &source = m_world_job->presentation();
                     m_candidate_fingerprint = source.m_content_fingerprint;
-                    if (not m_candidate_begun) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::begin));
-                    } else if (m_candidate_next_chunk < source.m_uploads.size()) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::append));
-                    } else {
-                        if (not m_candidate_ready) {
-                            PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::advance));
-                        } else if (m_preview_job or m_world_transition.m_phase == game::ESessionWorldPhase::prepared) {
-                            PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::activate));
-                        }
+                    const bool can_activate = m_preview_job or
+                                              m_world_transition.m_phase == game::ESessionWorldPhase::prepared;
+                    if (const auto next = m_upload.next(source.m_uploads.size(), can_activate)) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(*next));
                     }
                 }
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
 
-            if (not m_world_job->busy() and not m_world_command and not m_candidate_cancel_needed) {
+            if (not m_world_job->busy() and not m_world_command and not m_upload.cancelling()) {
                 if (m_close_requested.load(std::memory_order_acquire) and not m_workshop_open) {
                     if (m_session.driver()) {
                         cancelToolGesture_();
@@ -1262,12 +1185,12 @@ namespace demo {
         [[nodiscard]] bool drawWorldModal_() {
             const bool closing = m_close_requested.load(std::memory_order_acquire);
             const bool open = m_world_modal or closing;
-            const auto job = m_world_job and m_capture_access and m_world_job->view().m_id == m_checkpoint_job_id
+            const auto job = m_world_job and m_capture_acks and m_world_job->view().m_id == m_checkpoint_job_id
                                  ? m_world_job->view()
                                  : m_world_view;
             const bool terminal = not m_world_command and
                                   not m_world_result and
-                                  not m_candidate_cancel_needed and
+                                  not m_upload.cancelling() and
                                   (job.m_state == colony::EWorldJobState::failed or
                                       job.m_state == colony::EWorldJobState::cancelled);
             const auto pending_chunks = m_world_command and m_world_command->m_kind == EGridWorldCommand::append
@@ -1277,14 +1200,14 @@ namespace demo {
                 .m_job = job,
                 .m_diagnostic = job.m_error and m_world_job ? m_world_job->diagnosticText() : std::string_view{},
                 .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
-                .m_staged_chunks = static_cast<u32>(m_candidate_next_chunk - pending_chunks),
+                .m_staged_chunks = static_cast<u32>(m_upload.cursor() - pending_chunks),
                 .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
                 .m_open = open,
                 .m_closing = closing,
                 .m_terminal = terminal,
                 .m_published = m_world_published,
                 .m_activation_pending = activationPending_(),
-                .m_candidate_ready = m_candidate_ready};
+                .m_candidate_ready = m_upload.ready() or m_candidate_activated};
 
             const auto drawn = game::ui::drawWorldProgress(view);
             if (drawn.m_action != game::ui::EWorldAction::none) {
@@ -1359,7 +1282,7 @@ namespace demo {
                 return "Wait for the game world to be presented.";
             }
 
-            if (m_capture_access or m_inspection_capture_requested) {
+            if (m_capture_acks or m_inspection_capture_requested) {
                 return "Wait for the world capture.";
             }
 
@@ -2058,7 +1981,7 @@ namespace demo {
                 m_on_window_focused = [this](const Window &, const bool focused) noexcept -> std::error_code {
                     m_window_focused = focused;
                     if (not focused) {
-                        ++m_exercise_focus_losses;
+                        ++m_evidence.m_focus_losses;
                         cancelToolGesture_();
                         clearControlInput_();
                     }
@@ -2066,8 +1989,8 @@ namespace demo {
                 };
                 m_focus_handle = windows->whenWindowFocused(m_on_window_focused);
                 m_on_window_iconified = [this](const Window &, const bool iconified) noexcept -> std::error_code {
-                    m_exercise_iconified = iconified;
-                    ++m_exercise_iconify_events;
+                    m_evidence.m_iconified = iconified;
+                    ++m_evidence.m_iconify_events;
                     return default_value_v;
                 };
                 m_iconified_handle = windows->whenWindowIconified(m_on_window_iconified);
@@ -2329,7 +2252,7 @@ namespace demo {
                 .m_ui_chrome = m_ui_chrome,
                 .m_terrain_chrome = m_terrain_chrome,
                 .m_materials = m_ui_terrain_materials,
-                .m_presented_world = m_exercise_presented_world,
+                .m_presented_world = m_evidence.m_presented_world,
                 .m_cursor = m_tool.m_cursor_client,
                 .m_stroke = m_tool.m_terrain ? std::optional{m_tool.m_terrain->m_stroke} : std::nullopt,
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
@@ -2354,23 +2277,15 @@ namespace demo {
 
         [[nodiscard]] game::DisplayExerciseObservation buildDisplayExerciseObservation_(
             const game::TerrainExercise::Inputs &inputs) {
-            game::DisplayExerciseObservation observation{};
+            auto observation = m_evidence;
 
             if (m_display_exercise->needsCapabilities()) {
                 if (auto capabilities = displayCapabilities()) {
-                    m_exercise_capabilities = std::move(*capabilities);
-                    m_exercise_capabilities_valid = true;
-                    m_exercise_capabilities_error = {};
+                    observation.m_capabilities = std::move(*capabilities);
+                    observation.m_capabilities_available = true;
                 } else {
-                    m_exercise_capabilities = {};
-                    m_exercise_capabilities_valid = false;
-                    m_exercise_capabilities_error = capabilities.error();
+                    observation.m_capabilities_error = capabilities.error();
                 }
-            }
-            if (m_display_exercise->needsCapabilities()) {
-                observation.m_capabilities = m_exercise_capabilities;
-                observation.m_capabilities_available = m_exercise_capabilities_valid;
-                observation.m_capabilities_error = m_exercise_capabilities_error;
             }
 
             observation.m_committed = displayController().committed();
@@ -2382,9 +2297,6 @@ namespace demo {
             observation.m_confirm_armed = m_ui_state.m_display.m_confirm.m_armed;
             observation.m_confirm_seconds_left = m_ui_state.m_display.m_confirm.m_seconds_left;
 
-            observation.m_action_submitted = m_exercise_action_submitted;
-            observation.m_action_error = m_exercise_action_error;
-            observation.m_action_message = m_exercise_action_message;
             m_terrain_exercise.observe(inputs, observation);
 
             if (not observation.m_action_error and m_ui_state.m_notice.m_error) {
@@ -2406,9 +2318,6 @@ namespace demo {
             }
 
             observation.m_focused = m_window_focused;
-            observation.m_iconified = m_exercise_iconified;
-            observation.m_focus_losses = m_exercise_focus_losses;
-            observation.m_iconify_events = m_exercise_iconify_events;
             const DisplayView display_view = displayView();
             observation.m_background_priority = display_view.m_background_priority;
             observation.m_throttle_active = display_view.m_throttle_active;
@@ -2417,56 +2326,24 @@ namespace demo {
                                         m_driver_ready and
                                         not m_world_modal and
                                         m_world_published;
-            observation.m_presented_frame = m_exercise_presented_frame;
-            observation.m_presented_generation = m_exercise_presented_generation;
-            observation.m_presented_world = m_exercise_presented_world;
-            observation.m_presented_inspection = m_exercise_presented_inspection;
-            observation.m_presented_inspection_settings = m_exercise_presented_inspection_settings;
-            observation.m_live_revision = m_exercise_live_revision;
-            observation.m_presented_live_revision = m_exercise_presented_live_revision;
-            observation.m_history_available = m_exercise_history_available;
-            observation.m_history_established = m_exercise_history_established;
-            observation.m_history_reset_count = m_exercise_history_reset_count;
-            observation.m_history_last_reset = m_exercise_history_last_reset;
 
             observation.m_live_world_light = m_ui_state.m_world_light;
             observation.m_live_pixel = game::PixelDisplaySettings{m_ui_state.m_pixel_scale};
             observation.m_live_post = m_ui_state.m_post;
 
-            observation.m_capture_complete = m_exercise_capture_complete;
-            observation.m_capture_error = m_exercise_capture_error;
-            observation.m_capture_path = m_exercise_capture_path;
-            observation.m_save_complete = m_exercise_save_complete;
-            observation.m_save_error = m_exercise_save_error;
-            observation.m_reload_complete = m_exercise_reload_complete;
-            observation.m_reload_error = m_exercise_reload_error;
-            observation.m_reload_display = m_exercise_reload_display;
-            observation.m_reload_world_light = m_exercise_reload_world_light;
-            observation.m_reload_pixel = m_exercise_reload_pixel;
-            observation.m_reload_post = m_exercise_reload_post;
-
             observation.m_close_requested = m_close_requested.load(std::memory_order_acquire);
             observation.m_shutdown_error = m_input_error;
 
             observation.m_startup_display = m_display_session.baseline().m_value;
-            observation.m_startup_world_light = m_exercise_startup_world_light;
-            observation.m_startup_pixel = m_exercise_startup_pixel;
-            observation.m_startup_post = m_exercise_startup_post;
-            observation.m_cli_assignments = m_exercise_cli_assignments;
-
-            observation.m_backend = m_exercise_backend;
-            observation.m_gpu = m_exercise_gpu;
-            observation.m_executable_path = m_exercise_executable_path;
-            observation.m_executable_bytes = m_exercise_executable_bytes;
             return observation;
         }
 
         void executeDisplayExerciseAction_(
             const game::DisplayExerciseAction &action, const game::TerrainExercise::Inputs &inputs) {
             m_terrain_exercise.reset(inputs);
-            m_exercise_action_submitted = false;
-            m_exercise_action_error = {};
-            m_exercise_action_message.clear();
+            m_evidence.m_action_submitted = false;
+            m_evidence.m_action_error = {};
+            m_evidence.m_action_message.clear();
             m_ui_state.m_notice = {};
             m_ui_state.m_display.m_last_error.clear();
 
@@ -2483,12 +2360,12 @@ namespace demo {
             }
 
             const auto captureResult = [this]() {
-                m_exercise_action_submitted = m_ui_state.m_display.m_watch_ack;
+                m_evidence.m_action_submitted = m_ui_state.m_display.m_watch_ack;
                 if (m_ui_state.m_notice.m_error) {
-                    m_exercise_action_error = m_ui_state.m_notice.m_error;
-                    m_exercise_action_message = m_ui_state.m_display.m_last_error.empty()
-                                                    ? m_ui_state.m_notice.m_text
-                                                    : m_ui_state.m_display.m_last_error;
+                    m_evidence.m_action_error = m_ui_state.m_notice.m_error;
+                    m_evidence.m_action_message = m_ui_state.m_display.m_last_error.empty()
+                                                      ? m_ui_state.m_notice.m_text
+                                                      : m_ui_state.m_display.m_last_error;
                 }
             };
 
@@ -2513,24 +2390,24 @@ namespace demo {
                     break;
                 case game::EDisplayExerciseActionKind::save_display:
                     applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_save, false});
-                    m_exercise_save_complete = true;
-                    m_exercise_save_error = m_ui_state.m_notice.m_error;
+                    m_evidence.m_save_complete = true;
+                    m_evidence.m_save_error = m_ui_state.m_notice.m_error;
                     break;
                 case game::EDisplayExerciseActionKind::live_picture:
                     m_ui_state.m_world_light = action.m_world_light;
                     m_ui_state.m_pixel_scale = action.m_pixel.m_pixel_scale;
                     m_ui_state.m_post = action.m_post;
-                    ++m_exercise_live_revision;
+                    ++m_evidence.m_live_revision;
                     break;
                 case game::EDisplayExerciseActionKind::reset_live_picture:
                     applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::reset_lighting_post, false});
-                    ++m_exercise_live_revision;
+                    ++m_evidence.m_live_revision;
                     break;
                 case game::EDisplayExerciseActionKind::restore_live_baseline:
-                    m_ui_state.m_world_light = m_exercise_startup_world_light;
-                    m_ui_state.m_pixel_scale = m_exercise_startup_pixel.m_pixel_scale;
-                    m_ui_state.m_post = m_exercise_startup_post;
-                    ++m_exercise_live_revision;
+                    m_ui_state.m_world_light = m_evidence.m_startup_world_light;
+                    m_ui_state.m_pixel_scale = m_evidence.m_startup_pixel.m_pixel_scale;
+                    m_ui_state.m_post = m_evidence.m_startup_post;
+                    ++m_evidence.m_live_revision;
                     break;
                 case game::EDisplayExerciseActionKind::minimize_window:
                     if (const safe_ptr<IWindowService> windows = getServices().tryGet<IWindowService>();
@@ -2568,26 +2445,25 @@ namespace demo {
         }
 
         void armExerciseCapture_(const std::string_view image) {
-            m_exercise_capture_complete = false;
-            m_exercise_capture_error = {};
-            m_exercise_capture_path.clear();
+            m_evidence.m_capture_complete = false;
+            m_evidence.m_capture_error = {};
+            m_evidence.m_capture_path.clear();
             m_exercise_capture_target = m_exercise_output / std::string{image};
             if (const std::error_code error = requestFrameCapture()) {
-                m_exercise_capture_complete = true;
-                m_exercise_capture_error = error;
+                m_evidence.m_capture_complete = true;
+                m_evidence.m_capture_error = error;
                 return;
             }
             m_exercise_capture_sequence = currentFrameCaptureSequence();
-            m_exercise_capture_armed = true;
         }
 
         void settleExerciseCapture_(const RenderFrameResult &result) {
-            if (not m_exercise_capture_armed or
+            if (not m_exercise_capture_sequence or
                 not result.m_surface_capture_attempted or
                 result.m_surface_capture_sequence != m_exercise_capture_sequence) {
                 return;
             }
-            m_exercise_capture_armed = false;
+            m_exercise_capture_sequence.reset();
 
             std::error_code error = result.m_surface_capture_error;
             if (not error and
@@ -2597,10 +2473,10 @@ namespace demo {
             if (not error) {
                 error = writeSurfacePng(*result.m_surface_pixels, m_exercise_capture_target);
             }
-            m_exercise_capture_error = error;
-            m_exercise_capture_complete = true;
+            m_evidence.m_capture_error = error;
+            m_evidence.m_capture_complete = true;
             if (not error) {
-                m_exercise_capture_path = m_exercise_capture_target.string();
+                m_evidence.m_capture_path = m_exercise_capture_target.string();
             }
             // Only a clean completed capture re-arms the base one-shot; a
             // failed capture leaves later attempts reportable as failures
@@ -2608,16 +2484,16 @@ namespace demo {
             if (not error) {
                 const std::error_code rearm = rearmFrameCapture();
                 if (rearm) {
-                    m_exercise_capture_error = rearm;
+                    m_evidence.m_capture_error = rearm;
                 }
             }
         }
 
         void reloadExerciseOverlay_() {
-            m_exercise_reload_complete = true;
-            m_exercise_reload_error = {};
+            m_evidence.m_reload_complete = true;
+            m_evidence.m_reload_error = {};
             if (m_display_session.overlayPath().empty()) {
-                m_exercise_reload_error = std::make_error_code(std::errc::no_such_file_or_directory);
+                m_evidence.m_reload_error = std::make_error_code(std::errc::no_such_file_or_directory);
                 return;
             }
 
@@ -2626,13 +2502,13 @@ namespace demo {
             auto invocation = game::resolveGameInvocationWithOverlay(
                 1, const_cast<char **>(reload_argv), m_display_session.overlayPath(), diagnostics);
             if (not invocation) {
-                m_exercise_reload_error = std::make_error_code(std::errc::invalid_argument);
+                m_evidence.m_reload_error = std::make_error_code(std::errc::invalid_argument);
                 return;
             }
-            m_exercise_reload_display = invocation->m_display.m_value;
-            m_exercise_reload_world_light = invocation->m_world_light.m_value;
-            m_exercise_reload_pixel = invocation->m_pixel.m_value;
-            m_exercise_reload_post = invocation->m_post.m_value;
+            m_evidence.m_reload_display = invocation->m_display.m_value;
+            m_evidence.m_reload_world_light = invocation->m_world_light.m_value;
+            m_evidence.m_reload_pixel = invocation->m_pixel.m_value;
+            m_evidence.m_reload_post = invocation->m_post.m_value;
         }
 
         void refreshExerciseIdentity_() {
@@ -2643,10 +2519,10 @@ namespace demo {
             if (const safe_ptr<IRhiService> rhi = getServices().tryGet<IRhiService>(); rhi.isValid()) {
                 const rhi::DeviceInfo &info = rhi->getDevice().getInfo();
                 if (info.apiName != nullptr) {
-                    m_exercise_backend = info.apiName;
+                    m_evidence.m_backend = info.apiName;
                 }
                 if (info.adapterName != nullptr) {
-                    m_exercise_gpu = info.adapterName;
+                    m_evidence.m_gpu = info.adapterName;
                 }
             }
         }
@@ -3461,12 +3337,14 @@ namespace demo {
             m_observation_clock = &clock;
             m_diagnostics.start(clock.now());
             m_worldgen_acceptance = settings.m_worldgen_acceptance;
-            m_acceptance_trace = settings.m_acceptance_trace;
+            if (settings.m_acceptance_trace) {
+                m_acceptance_trace = game::EProfileCaptureSdkOperation::initialize;
+            }
             if (m_acceptance_trace and not m_profile_sdk) {
                 m_profile_sdk = game::createProfileCaptureSdk();
                 if (not m_profile_sdk) {
                     PPR_LOG(Demo, warning, "acceptance trace requested but the Nsight Graphics SDK is unavailable", {});
-                    m_acceptance_trace = false;
+                    m_acceptance_trace.reset();
                 }
             }
             m_acceptance_initial_seed = settings.m_worldgen_seed;
@@ -3570,9 +3448,9 @@ namespace demo {
         void noteDisplayExerciseStartup(
             const game::WorldLightDisplaySettings &world_light, const game::PixelDisplaySettings &pixel,
             const game::PostDisplaySettings &post) {
-            m_exercise_startup_world_light = world_light;
-            m_exercise_startup_pixel = pixel;
-            m_exercise_startup_post = post;
+            m_evidence.m_startup_world_light = world_light;
+            m_evidence.m_startup_pixel = pixel;
+            m_evidence.m_startup_post = post;
         }
 
         /// Starts the permanent exercise driver. Must run before initialize()/run():
@@ -3589,14 +3467,14 @@ namespace demo {
             // Binary identity and explicit CLI display assignments for the
             // report. Origins come from the resolved startup baseline.
             if (const auto executable = hal::process::currentExecutablePath(); not executable.empty()) {
-                m_exercise_executable_path = executable.string();
+                m_evidence.m_executable_path = executable.string();
                 std::error_code size_error{};
                 const auto bytes = std::filesystem::file_size(executable, size_error);
-                m_exercise_executable_bytes = size_error ? 0u : static_cast<u64>(bytes);
+                m_evidence.m_executable_bytes = size_error ? 0u : static_cast<u64>(bytes);
             }
             for (const config::PropertyOrigin &origin: m_display_session.baseline().m_origins) {
                 if (origin.m_source == config::ESource::cli) {
-                    m_exercise_cli_assignments.push_back(origin.m_name);
+                    m_evidence.m_cli_assignments.push_back(origin.m_name);
                 }
             }
             return {};
@@ -3695,24 +3573,26 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, pollProfileSdkOperation_());
             admitProfileSdkOperation_();
 
+            using Operation = game::EProfileCaptureSdkOperation;
             if (m_profile_sdk_completed_operation) {
-                const game::EProfileCaptureSdkOperation operation = *m_profile_sdk_completed_operation;
+                const Operation operation = *m_profile_sdk_completed_operation;
                 const std::error_code error = m_profile_sdk_result;
                 m_profile_sdk_completed_operation.reset();
                 if (error and error != std::errc::not_connected) {
                     PPR_LOG(
                         Demo, warning, "acceptance trace SDK operation failed",
                         {{"operation", static_cast<u32>(operation)}, {"error", error.message()}});
-                    m_acceptance_trace = false;
+                    m_acceptance_trace.reset();
                     return {};
                 }
 
-                if (not error and operation == game::EProfileCaptureSdkOperation::initialize) {
-                    m_acceptance_trace_initialized = true;
-                } else if (not error and operation == game::EProfileCaptureSdkOperation::activate) {
-                    m_acceptance_trace_activated = true;
-                } else if (not error and operation == game::EProfileCaptureSdkOperation::start_trace) {
-                    m_acceptance_trace_started = true;
+                if (not error) {
+                    if (operation == Operation::start_trace) {
+                        m_acceptance_trace.reset();
+                        return {};
+                    }
+                    m_acceptance_trace = operation == Operation::initialize ? Operation::activate
+                                                                            : Operation::start_trace;
                 }
             }
 
@@ -3720,12 +3600,8 @@ namespace demo {
                 return {};
             }
 
-            if (not m_acceptance_trace_initialized) {
-                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::initialize;
-            } else if (not m_acceptance_trace_activated) {
-                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::activate;
-            } else if (not m_acceptance_trace_started and m_acceptance.stationary()) {
-                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::start_trace;
+            if (*m_acceptance_trace != Operation::start_trace or m_acceptance.stationary()) {
+                m_profile_sdk_requested = m_acceptance_trace;
             }
             return {};
         }
@@ -3766,10 +3642,10 @@ namespace demo {
         game::ProfileCaptureObservation buildProfileCaptureObservation_() {
             game::ProfileCaptureObservation observation{};
 
-            observation.m_accepted_scene_frames = std::exchange(m_profile_accepted_frames, 0u);
-            observation.m_ui_only_frames = std::exchange(m_profile_ui_only_frames, 0u);
-            observation.m_rejected_frames = std::exchange(m_profile_rejected_frames, 0u);
-            observation.m_active_presentation_seconds = std::exchange(m_profile_active_seconds, 0.0);
+            observation.m_accepted_scene_frames = std::exchange(m_profile_frames.m_accepted, 0u);
+            observation.m_ui_only_frames = std::exchange(m_profile_frames.m_ui_only, 0u);
+            observation.m_rejected_frames = std::exchange(m_profile_frames.m_rejected, 0u);
+            observation.m_active_presentation_seconds = std::exchange(m_profile_frames.m_active_seconds, 0.0);
 
             observation.m_world_admitted = m_session.driver() and
                                            m_driver_ready and
@@ -3778,10 +3654,10 @@ namespace demo {
             observation.m_simulation_paused = m_session.driver() and m_session.driver()->paused();
             observation.m_tick = m_session.driver() ? m_session.driver()->tickCount() : m_profile_last_tick;
             m_profile_last_tick = observation.m_tick;
-            observation.m_scene_frame_index = m_profile_last_scene_frame;
-            observation.m_screen_frame_index = m_profile_last_screen_frame;
-            observation.m_world_id = m_profile_presented_world.m_world_generation;
-            observation.m_publication_id = m_profile_presented_world.m_job_id;
+            observation.m_scene_frame_index = m_profile_frames.m_frame;
+            observation.m_screen_frame_index = m_profile_frames.m_frame;
+            observation.m_world_id = m_profile_frames.m_world.m_world_generation;
+            observation.m_publication_id = m_profile_frames.m_world.m_job_id;
 
             if (const safe_ptr<Camera> camera = getMainCamera(); camera.isValid()) {
                 observation.m_camera_origin = camera->getOrigin();
@@ -4106,16 +3982,13 @@ namespace demo {
             m_workshop_open = false;
             m_workshop_closing = false;
             m_workshop_restoring = false;
-            m_workshop_stage.reset();
-            m_workshop_queued.reset();
+            m_staged = {};
+            m_queued = {};
             m_workshop_restore.reset();
-            m_workshop_staged_preview.reset();
-            m_workshop_queued_preview.reset();
             m_workshop_displayed_preview.reset();
             m_world_modal = false;
             m_world_published = true;
-            m_candidate_begun = false;
-            m_candidate_cancel_needed = false;
+            m_upload = {};
             const bool edit_terrain = std::exchange(m_workshop_edit_terrain, false);
             if (m_session.driver()) {
                 if (not m_session.driver()->matterAttached() and m_session.driver()->matterState() != nullptr) {
@@ -4169,8 +4042,7 @@ namespace demo {
                 colony::AuthoredGameSource{session->draftSnapshot(), qualified->string()});
             m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
             m_workshop->cancel();
-            m_workshop_queued.reset();
-            m_workshop_queued_preview.reset();
+            m_queued = {};
             m_workshop_game_phase = WorkshopGamePhase::draining_preview;
             return {};
         }
@@ -4184,7 +4056,7 @@ namespace demo {
                 return "Wait for the current transition.";
             }
 
-            if (m_workshop->busy() or m_workshop_stage or m_documents.loading()) {
+            if (m_workshop->busy() or m_staged.m_frame or m_documents.loading()) {
                 return "Wait for validation and current work.";
             }
 
@@ -4224,12 +4096,12 @@ namespace demo {
                     m_authored_game_source = std::move(m_pending_authored_game_source);
                     m_workshop_game_phase = WorkshopGamePhase::none;
                     m_workshop_open = false;
-                    m_workshop_stage.reset();
-                    m_workshop_queued.reset();
+                    m_staged = {};
+                    m_queued = {};
                     m_workshop_displayed_preview.reset();
                     m_workshop_restore.reset();
                     m_workshop_displayed = false;
-                } else if (not m_world_job->busy() and not m_world_command and not m_candidate_cancel_needed) {
+                } else if (not m_world_job->busy() and not m_world_command and not m_upload.cancelling()) {
                     const auto job = m_world_job->view();
                     if (job.m_state == colony::EWorldJobState::failed or
                         job.m_state == colony::EWorldJobState::cancelled) {
@@ -4260,8 +4132,7 @@ namespace demo {
 
                 m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
                 m_workshop->cancel();
-                m_workshop_queued.reset();
-                m_workshop_queued_preview.reset();
+                m_queued = {};
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_workshop->update());
@@ -4272,111 +4143,80 @@ namespace demo {
                 acceptWorkshopExit_();
             }
 
-            if (m_workshop_capturing) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true));
-                if (m_world_job->view().m_state == colony::EWorldJobState::prepared) {
-                    if (not m_world_job->view().m_error) {
-                        m_workshop_restore = std::make_unique<GridStagedFrame>(std::move(m_world_job->presentation()));
-                    } else {
-                        m_workshop_error = m_world_job->view().m_error.message();
-                    }
-                    m_session.restore(*m_world_job, false);
-                    m_driver_ready = true;
-                    m_workshop_capturing = false;
-                    // Entry requires a restorable game picture before replacing it.
-                    if (not m_workshop_restore) {
-                        PPR_LOG(
-                            Demo, warning, "Workshop entry failed; retaining game presentation",
-                            {{"error", m_workshop_error}});
-                        return finishWorkshop_();
-                    }
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true));
+            if (m_workshop_capturing and m_world_job->view().m_state == colony::EWorldJobState::prepared) {
+                if (not m_world_job->view().m_error) {
+                    m_workshop_restore = std::make_unique<GridStagedFrame>(std::move(m_world_job->presentation()));
+                } else {
+                    m_workshop_error = m_world_job->view().m_error.message();
                 }
-            } else {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true));
+
+                m_session.restore(*m_world_job, false);
+                m_driver_ready = true;
+                m_workshop_capturing = false;
+
+                // Entry requires a restorable game picture before replacing it.
+                if (not m_workshop_restore) {
+                    PPR_LOG(
+                        Demo, warning, "Workshop entry failed; retaining game presentation",
+                        {{"error", m_workshop_error}});
+                    return finishWorkshop_();
+                }
             }
 
             if (auto prepared = m_workshop->takePresentation();
                 prepared and not m_workshop_closing and m_workshop_game_phase == WorkshopGamePhase::none) {
-                m_workshop_queued = std::move(prepared);
-                m_workshop_queued_preview = m_workshop->previewHandle();
-                m_workshop_queued_root = m_workshop->session()->root();
+                m_queued = {std::move(prepared), m_workshop->previewHandle(), m_workshop->session()->root()};
             }
 
             if (m_world_result) {
-                const auto result = *std::exchange(m_world_result, std::nullopt);
-                m_world_command_waiting = false;
-                if (result.m_kind == EGridWorldCommand::begin and
-                    result.m_error == std::errc::device_or_resource_busy) {
+                std::optional<GridWorldResult> result;
+                PPR_RETURN_ERROR_ON_FAIL(Demo, takeWorldResult_(result));
+                if (not result) {
                     return {};
                 }
-                m_world_command.reset();
-                if (result.m_error) {
-                    if (m_workshop_restoring or
-                        result.m_kind == EGridWorldCommand::activate or
-                        result.m_kind == EGridWorldCommand::cancel) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, result.m_error);
+
+                if (result->m_error) {
+                    if (m_workshop_restoring) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, result->m_error);
                     }
-                    m_workshop_error = "Preview publication failed: " + result.m_error.message();
-                    m_candidate_cancel_needed = true;
-                } else {
-                    switch (result.m_kind) {
-                        case EGridWorldCommand::begin: m_candidate_begun = true; break;
-                        case EGridWorldCommand::append:
-                        case EGridWorldCommand::advance: m_candidate_ready = result.m_ready; break;
-                        case EGridWorldCommand::activate:
-                            m_candidate_begun = false;
-                            m_candidate_ready = false;
-                            m_workshop_displayed = true;
-                            m_workshop_displayed_preview = std::move(m_workshop_staged_preview);
-                            m_workshop_displayed_root = std::move(m_workshop_staged_root);
-                            m_workshop_displayed_mode = m_workshop_stage->m_diagnostic_mode;
-                            m_workshop_stage.reset();
-                            m_workshop_staged_preview.reset();
-                            if (m_workshop_restoring) {
-                                return finishWorkshop_();
-                            }
-                            break;
-                        case EGridWorldCommand::cancel:
-                            m_candidate_begun = false;
-                            m_candidate_cancel_needed = false;
-                            m_workshop_stage.reset();
-                            m_workshop_staged_preview.reset();
-                            break;
+                    m_workshop_error = "Preview publication failed: " + result->m_error.message();
+                } else if (result->m_kind == EGridWorldCommand::activate) {
+                    m_workshop_displayed = true;
+                    m_workshop_displayed_preview = std::move(m_staged.m_preview);
+                    m_workshop_displayed_root = std::move(m_staged.m_root);
+                    m_workshop_displayed_mode = m_staged.m_frame->m_diagnostic_mode;
+                    m_staged = {};
+                    if (m_workshop_restoring) {
+                        return finishWorkshop_();
                     }
+                } else if (result->m_kind == EGridWorldCommand::cancel) {
+                    m_staged = {};
                 }
             }
 
-            if ((m_workshop_closing or m_workshop_game_phase == WorkshopGamePhase::draining_preview) and
-                m_workshop_stage and
-                not m_workshop_restoring and
-                not activationPending_()) {
-                m_candidate_cancel_needed = true;
-            }
-            if (m_workshop_stage and
-                not m_workshop_restoring and
-                m_workshop_staged_preview and
-                not m_documents.matches(
-                    *m_workshop, *m_workshop_staged_preview, m_workshop_staged_root,
-                    m_workshop_stage->m_diagnostic_mode) and
-                not activationPending_()) {
-                m_candidate_cancel_needed = true;
+            const bool draining = m_workshop_game_phase == WorkshopGamePhase::draining_preview;
+            if (m_staged.m_frame and not m_workshop_restoring and not activationPending_()) {
+                const bool stale = m_staged.m_preview and not m_documents.matches(
+                                                              *m_workshop, *m_staged.m_preview, m_staged.m_root,
+                                                              m_staged.m_frame->m_diagnostic_mode);
+                if (m_workshop_closing or draining or stale) {
+                    m_upload.cancel();
+                }
             }
 
+            if (m_upload.cancelling()) {
+                m_upload.cancelPending(m_world_command, m_world_command_waiting);
+                if (not m_world_command) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::cancel));
+                }
+            }
             if (m_world_command) {
                 return submitWorldCommand_();
             }
 
-            if (m_candidate_cancel_needed) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::cancel));
-                return submitWorldCommand_();
-            }
-
-            if (m_workshop_game_phase == WorkshopGamePhase::draining_preview and
-                not m_workshop_stage and
-                not m_workshop_capturing and
-                not m_workshop->busy() and
-                not m_world_job->busy()) {
-                m_loading_presented = false;
+            const bool idle = not m_staged.m_frame and not m_workshop_capturing and not m_workshop->busy();
+            if (draining and idle and not m_world_job->busy()) {
                 const auto error = requestWorld_(
                     m_workshop_ui.m_seed, authoredGamePrepare_(m_pending_authored_game_source),
                     m_pending_authored_game_source->m_snapshot.m_parameters.m_world_edge);
@@ -4393,44 +4233,34 @@ namespace demo {
                 return {};
             }
 
-            if (m_workshop_closing and not m_workshop_stage and not m_workshop_capturing and not m_workshop->busy()) {
+            if (m_workshop_closing and idle) {
                 if (m_workshop_restore and
                     m_workshop_displayed and
                     not m_close_requested.load(std::memory_order_acquire)) {
-                    m_workshop_queued = std::move(m_workshop_restore);
+                    m_queued = {std::move(m_workshop_restore)};
                     m_workshop_restoring = true;
                 } else {
                     return finishWorkshop_();
                 }
             }
-            if (not m_workshop_stage and m_workshop_queued and not m_workshop_capturing) {
-                m_workshop_stage = std::move(m_workshop_queued);
-                m_workshop_staged_preview = std::move(m_workshop_queued_preview);
-                m_workshop_staged_root = std::move(m_workshop_queued_root);
+
+            if (not m_staged.m_frame and m_queued.m_frame and not m_workshop_capturing) {
+                m_staged = std::exchange(m_queued, {});
                 m_world_view.m_id = ++m_workshop_epoch;
-                m_workshop_stage->m_diagnostic_revision = m_world_view.m_id;
+                m_staged.m_frame->m_diagnostic_revision = m_world_view.m_id;
                 m_candidate_generation = m_workshop_restoring and m_session.driver()
                                              ? m_session.driver()->worldGeneration()
                                              : m_workshop_epoch;
-                m_candidate_fingerprint = m_workshop_stage->m_content_fingerprint;
-                m_candidate_next_chunk = 0u;
-                m_candidate_begun = false;
-                m_candidate_ready = false;
-                if (not m_workshop_restoring and m_pan_controller and m_workshop_staged_preview) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, frameWorkshopPreview_(*m_workshop_staged_preview));
+                m_candidate_fingerprint = m_staged.m_frame->m_content_fingerprint;
+                m_upload = {};
+                if (not m_workshop_restoring and m_pan_controller and m_staged.m_preview) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, frameWorkshopPreview_(*m_staged.m_preview));
                 }
             }
 
-            if (m_workshop_stage) {
-                if (not m_candidate_begun) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::begin));
-                } else if (m_candidate_next_chunk < m_workshop_stage->m_uploads.size()) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, queueWorldCommand_(EGridWorldCommand::append));
-                } else {
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        Demo, queueWorldCommand_(
-                                  m_candidate_ready ? EGridWorldCommand::activate : EGridWorldCommand::advance));
-                }
+            if (m_staged.m_frame) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Demo, queueWorldCommand_(*m_upload.next(m_staged.m_frame->m_uploads.size(), true)));
                 PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
             }
             return {};
@@ -4459,10 +4289,9 @@ namespace demo {
                     break;
                 case colony::EWorkshopIntent::cancel:
                     m_workshop->cancel();
-                    m_workshop_queued.reset();
-                    m_workshop_queued_preview.reset();
-                    if (m_workshop_stage and not activationPending_()) {
-                        m_candidate_cancel_needed = true;
+                    m_queued = {};
+                    if (m_staged.m_frame and not activationPending_()) {
+                        m_upload.cancel();
                     }
                     break;
                 case colony::EWorkshopIntent::save: error = m_workshop->save(); break;
@@ -4611,7 +4440,7 @@ namespace demo {
                     .m_busy = m_workshop->busy(),
                     .m_can_undo = session and session->canUndo(),
                     .m_can_redo = session and session->canRedo(),
-                    .m_publishing = m_workshop_stage != nullptr,
+                    .m_publishing = m_staged.m_frame != nullptr,
                     .m_closing = m_workshop_closing or
                                  m_documents.pending() or
                                  m_workshop_game_phase != WorkshopGamePhase::none,
@@ -4677,8 +4506,8 @@ namespace demo {
                 const auto input = game::ui::frontendInput();
                 if (not input.m_mouse_captured and
                     input.m_primary_pressed and
-                    not m_workshop_stage and
-                    not m_workshop_queued) {
+                    not m_staged.m_frame and
+                    not m_queued.m_frame) {
                     const auto cell = map.pickCell(input.m_pointer);
                     if (cell and
                         cell->m_x >= bounds.m_left and
@@ -5412,7 +5241,6 @@ namespace demo {
 
             m_close_requested.store(false, std::memory_order_release);
             m_defer_close.store(true, std::memory_order_release);
-            m_loading_presented = false;
             // Separate existing pools keep exact generation off its chunk workers;
             // the production raster falls back to serial execution on its own pool.
             m_workshop = std::make_unique<colony::WorldgenWorkshop>(
@@ -5598,13 +5426,12 @@ namespace demo {
         /// owns the pending bit and the sequence; this side only remembers the
         /// sequence it must settle.
         [[nodiscard]] std::error_code armCaptureFrame_() {
-            if (m_capture_frame_armed) {
+            if (m_capture_frame_sequence) {
                 return {};
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Demo, requestFrameCapture());
             m_capture_frame_sequence = currentFrameCaptureSequence();
-            m_capture_frame_armed = true;
             return {};
         }
 
@@ -5613,7 +5440,7 @@ namespace demo {
         void settleCaptureFrame_(const RenderFrameResult &result) {
             if (not m_capture_frame_path or
                 m_capture_frame_complete.load(std::memory_order_acquire) or
-                not m_capture_frame_armed or
+                not m_capture_frame_sequence or
                 not result.m_surface_capture_attempted or
                 result.m_surface_capture_sequence != m_capture_frame_sequence) {
                 return;
@@ -5663,82 +5490,18 @@ namespace demo {
             }
         }
 
-        /// Accepted fresh scene frames are A/B submitted and presented with the
-        /// active world identity; retained UI-only frames and rejected frames
-        /// never contribute to profiling readiness.
-        void settleProfileCaptureFrame_(const RenderFrameResult &result) {
-            if (not result.m_presented) {
-                ++m_profile_rejected_frames;
-                return;
-            }
-            if (result.m_error or result.m_dropped) {
-                ++m_profile_rejected_frames;
-                return;
-            }
-
-            const bool scene_submitted = result.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted;
-            const bool resolve_submitted = result.m_stages[kRenderStageResolve].m_settlement ==
-                                           FrameSettlement::kSubmitted;
-            if (not scene_submitted or not resolve_submitted or result.m_presented_grid.m_world_generation == 0u) {
-                ++m_profile_ui_only_frames;
-                return;
-            }
-
-            ++m_profile_accepted_frames;
-            const double active = time::seconds(result.m_active_elapsed);
-            const bool new_world = m_profile_presented_world.m_world_generation !=
-                                   result.m_presented_grid.m_world_generation;
-            if (not m_profile_active_baseline_seeded or new_world) {
-                // The packet's active elapsed is cumulative from packet capture:
-                // seed the baseline at the first accepted frame of this world so
-                // readiness measures presentation time rather than load time.
-                m_profile_last_active_seconds = active;
-                m_profile_active_baseline_seeded = true;
-            } else if (active < m_profile_last_active_seconds) {
-                m_profile_last_active_seconds = active;
-            }
-            m_profile_active_seconds += std::max(0.0, active - m_profile_last_active_seconds);
-            m_profile_last_active_seconds = active;
-            m_profile_last_scene_frame = result.m_frame_id;
-            m_profile_last_screen_frame = result.m_frame_id;
-            m_profile_presented_world = result.m_presented_grid;
-        }
-
         void settleGameFrame_(const RenderFrameResult &result) {
             const bool surface_presented = result.m_presented and not result.m_error and not result.m_dropped;
             m_presentation.settle(result, reservationEpoch_());
 
             const auto &picture = result.m_presented_reconstruction;
             if (m_profile_capture) {
-                settleProfileCaptureFrame_(result);
+                m_profile_frames.observe(result);
             }
             if (m_display_exercise) {
                 settleExerciseCapture_(result);
-                if (result.m_reconstruction) {
-                    m_exercise_history_available = true;
-                    m_exercise_history_established = result.m_reconstruction->m_established;
-                    if (result.m_reconstruction->m_reset) {
-                        ++m_exercise_history_reset_count;
-                        m_exercise_history_last_reset = *result.m_reconstruction;
-                    }
-                }
-                if (surface_presented and picture and result.m_presented_grid.m_world_generation != 0u) {
+                if (m_exercise_frames.settle(result, m_evidence)) {
                     m_terrain_exercise.presented(result);
-                    m_exercise_presented_frame = picture->m_frame;
-                    m_exercise_presented_generation = result.m_surface_generation;
-                    m_exercise_presented_world = result.m_presented_grid;
-                    m_exercise_presented_inspection = result.m_inspection.has_value();
-                    if (result.m_inspection) {
-                        m_exercise_presented_inspection_settings = result.m_inspection->m_settings;
-                    }
-                    if (result.m_presented_lighting_matches_request) {
-                        for (const auto &[frame, revision]: m_exercise_frame_revisions) {
-                            if (frame == picture->m_frame) {
-                                m_exercise_presented_live_revision = revision;
-                                break;
-                            }
-                        }
-                    }
                 }
             }
             settleScreenshot_(result);
@@ -5761,14 +5524,6 @@ namespace demo {
                 m_world_frame_presented = true;
                 m_present_full_refresh = false;
                 m_grid_reset_pending = false;
-            }
-            if (surface_presented) {
-                // Arm the loading latch once a frame was presented with the progress
-                // modal up. A workshop -> game request keeps a live (paused) driver, so
-                // a driverless-only predicate would leave the queued job gated forever.
-                if (not m_session.driver() or m_world_modal) {
-                    m_loading_presented = true;
-                }
             }
 
             if (surface_presented and
@@ -5797,29 +5552,12 @@ namespace demo {
                 m_diagnostics.observeWorld(m_observation_clock->now());
             }
             if (not m_session.driver()) {
-                if (m_capture_access and result.m_grid_ack_seed == m_capture_generation) {
-                    m_capture_slab_revision = std::max(m_capture_slab_revision, result.m_grid_slab_revision);
-                    if (result.m_grid_stage_applied and not result.m_dropped and not result.m_error) {
-                        const auto ids = result.gridAckChunkIds();
-                        const auto revisions = result.gridAckRevisions();
-                        const auto count = std::min(ids.size(), revisions.size());
-                        for (std::size_t row = 0u; row < count; ++row) {
-                            const u32 chunk = ids[row];
-                            if (chunk < sim::kChunkCount) {
-                                m_capture_ack_revisions[chunk] = std::max(
-                                    m_capture_ack_revisions[chunk], revisions[row]);
-                            }
-                        }
-                        if (result.m_grid_full_refresh) {
-                            m_present_full_refresh = false;
-                        }
-                    } else {
-                        m_grid_reset_pending = m_grid_reset_pending or result.m_grid_reset_caches;
-                        m_present_full_refresh = m_present_full_refresh or result.m_grid_full_refresh;
-                    }
+                if (m_capture_acks) {
+                    m_capture_acks->observe(result, m_present_full_refresh, m_grid_reset_pending);
                 }
                 return;
             }
+
             const bool generations_match = result.m_grid_ack_seed == m_session.driver()->worldGeneration();
             if (generations_match and result.m_grid_slab_revision != 0u) {
                 m_session.driver()->ackSlabRevision(result.m_grid_slab_revision);
@@ -6016,11 +5754,7 @@ namespace demo {
             if (m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));
                 m_terrain_exercise.uiFrame().m_items.clear();
-                m_exercise_frame_revisions.push_back({getFrameIndex(), m_exercise_live_revision});
-                if (m_exercise_frame_revisions.size() > 512u) {
-                    m_exercise_frame_revisions.erase(
-                        m_exercise_frame_revisions.begin(), m_exercise_frame_revisions.begin() + 256);
-                }
+                m_exercise_frames.record(getFrameIndex(), m_evidence.m_live_revision);
             }
 
             PPR_DEFER {

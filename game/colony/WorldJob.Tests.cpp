@@ -558,7 +558,7 @@ namespace pP::game::tests::detail::world_job {
         PPR_TEST_ASSERT(calls == 0u and job.view().m_state == EWorldJobState::queued);
 
         do {
-            PPR_TEST_ASSERT(not job.update(false, true, true));
+            PPR_TEST_ASSERT(not job.update(true));
             std::this_thread::yield();
         } while (job.view().m_state != EWorldJobState::prepared);
 
@@ -566,7 +566,7 @@ namespace pP::game::tests::detail::world_job {
 
         job.cancel();
         while (job.busy()) {
-            PPR_TEST_ASSERT(not job.update(false, true, true));
+            PPR_TEST_ASSERT(not job.update(true));
             std::this_thread::yield();
         }
 
@@ -589,7 +589,7 @@ namespace pP::game::tests::detail::world_job {
         };
 
         PPR_TEST_ASSERT(not job.request({.m_world_generation = 1u}));
-        PPR_TEST_ASSERT(not job.update(false, true, true));
+        PPR_TEST_ASSERT(not job.update(true));
         settle(job);
 
         auto *const candidate = job.preparedDriver();
@@ -602,7 +602,7 @@ namespace pP::game::tests::detail::world_job {
         const auto cause = std::make_error_code(std::errc::io_error);
         PPR_TEST_ASSERT(job.presentationFailed(cause) == cause);
         job.cancel();
-        PPR_TEST_ASSERT(not job.update(false, false, true));
+        PPR_TEST_ASSERT(not job.update(true, false));
 
         PPR_TEST_ASSERT(published.get() == candidate and job.preparedDriver() == nullptr);
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::prepared and job.view().m_error == cause);

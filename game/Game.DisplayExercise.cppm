@@ -178,6 +178,18 @@ export namespace pP::game {
         u64 m_executable_bytes{};
     };
 
+    // ------------------------------------------------------------------
+    // presentation evidence
+    // ------------------------------------------------------------------
+
+    class ExerciseFrames final {
+        Array<std::pair<u64, u64>> m_revisions{};
+
+    public:
+        void record(u64 frame, u64 revision);
+        [[nodiscard]] bool settle(const RenderFrameResult &result, DisplayExerciseObservation &evidence) const;
+    };
+
     /// One reported coverage case. The driver owns the strings; callers
     /// borrow them only for the duration of the report/iteration call.
     struct DisplayExerciseCase final {

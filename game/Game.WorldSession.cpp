@@ -9,6 +9,107 @@ namespace pP::game {
     PPR_DEFINE_LOG_CATEGORY(WorldSessionLog, info, none)
 
     // ------------------------------------------------------------------
+    // incremental renderer publication
+    // ------------------------------------------------------------------
+
+    std::optional<EGridWorldCommand> WorldUpload::next(
+        const std::size_t chunks, const bool can_activate) const noexcept {
+        if (cancelling()) {
+            return EGridWorldCommand::cancel;
+        }
+        if (idle()) {
+            return EGridWorldCommand::begin;
+        }
+        if (m_cursor < chunks) {
+            return EGridWorldCommand::append;
+        }
+        if (not ready()) {
+            return EGridWorldCommand::advance;
+        }
+        if (can_activate) {
+            return EGridWorldCommand::activate;
+        }
+        return std::nullopt;
+    }
+
+    void WorldUpload::append(GridStagedFrame &source, GridWorldCommand &command) {
+        const auto end = std::min(source.m_uploads.size(), m_cursor + 8u);
+        auto &batch = command.m_stage.m_uploads;
+        batch.reserve(end - m_cursor);
+        while (m_cursor < end) {
+            batch.push_back(std::move(source.m_uploads[m_cursor++]));
+        }
+        command.m_final_batch = end == source.m_uploads.size();
+    }
+
+    void WorldUpload::cancelPending(std::shared_ptr<const GridWorldCommand> &command, const bool admitted) noexcept {
+        // A busy transport retains the exact batch but has not committed
+        // activation. Only an admitted activation must run to completion.
+        if (command and command->m_kind != EGridWorldCommand::cancel) {
+            if (not admitted) {
+                command.reset();
+            } else if (command->m_kind == EGridWorldCommand::activate) {
+                return;
+            }
+        }
+
+        if (not idle()) {
+            cancel();
+        }
+    }
+
+    void WorldUpload::acknowledge(const GridWorldResult &result) noexcept {
+        if (result.m_kind == EGridWorldCommand::cancel or result.m_kind == EGridWorldCommand::activate) {
+            m_phase = Phase::initial;
+        } else if (not cancelling()) {
+            m_phase = result.m_kind != EGridWorldCommand::begin and result.m_ready ? Phase::ready : Phase::staging;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // presentation acknowledgments while a worker owns the driver
+    // ------------------------------------------------------------------
+
+    void CapturedWorldAcks::observe(const RenderFrameResult &result, bool &full_refresh, bool &reset_pending) noexcept {
+        if (result.m_grid_ack_seed != m_generation) {
+            return;
+        }
+
+        m_slab = std::max(m_slab, result.m_grid_slab_revision);
+        if (not result.m_grid_stage_applied or result.m_dropped or result.m_error) {
+            reset_pending = reset_pending or result.m_grid_reset_caches;
+            full_refresh = full_refresh or result.m_grid_full_refresh;
+            return;
+        }
+
+        const auto ids = result.gridAckChunkIds();
+        const auto revisions = result.gridAckRevisions();
+        const auto count = std::min(ids.size(), revisions.size());
+        for (std::size_t row = 0u; row < count; ++row) {
+            const u32 chunk = ids[row];
+            if (chunk < m_revisions.size()) {
+                m_revisions[chunk] = std::max(m_revisions[chunk], revisions[row]);
+            }
+        }
+
+        if (result.m_grid_full_refresh) {
+            full_refresh = false;
+        }
+    }
+
+    void CapturedWorldAcks::apply(colony::ColonyDriver &driver) const {
+        Array<colony::ColonyDriver::DirtyChunk> ack{};
+        for (u32 chunk = 0u; chunk < m_revisions.size(); ++chunk) {
+            if (m_revisions[chunk] != 0u) {
+                ack.push_back({{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge}, m_revisions[chunk]});
+            }
+        }
+
+        driver.ackPresentChunks(ack);
+        driver.ackSlabRevision(m_slab);
+    }
+
+    // ------------------------------------------------------------------
     // activated-world presentation acknowledgment
     // ------------------------------------------------------------------
 

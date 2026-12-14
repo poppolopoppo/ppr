@@ -17,6 +17,59 @@ import std;
 namespace pP::game {
     PPR_DEFINE_LOG_CATEGORY(DisplayExercise, info, none)
 
+    // ------------------------------------------------------------------
+    // presentation evidence
+    // ------------------------------------------------------------------
+
+    void ExerciseFrames::record(const u64 frame, const u64 revision) {
+        m_revisions.emplace_back(frame, revision);
+        if (m_revisions.size() > 512u) {
+            m_revisions.erase(m_revisions.begin(), m_revisions.begin() + 256);
+        }
+    }
+
+    bool ExerciseFrames::settle(const RenderFrameResult &result, DisplayExerciseObservation &evidence) const {
+        if (result.m_reconstruction) {
+            evidence.m_history_available = true;
+            evidence.m_history_established = result.m_reconstruction->m_established;
+            if (result.m_reconstruction->m_reset) {
+                ++evidence.m_history_reset_count;
+                evidence.m_history_last_reset = *result.m_reconstruction;
+            }
+        }
+
+        const auto &picture = result.m_presented_reconstruction;
+        if (not result.m_presented or
+            result.m_error or
+            result.m_dropped or
+            not picture or
+            result.m_presented_grid.m_world_generation == 0u) {
+            return false;
+        }
+
+        evidence.m_presented_frame = picture->m_frame;
+        evidence.m_presented_generation = result.m_surface_generation;
+        evidence.m_presented_world = result.m_presented_grid;
+        evidence.m_presented_inspection = result.m_inspection.has_value();
+        if (result.m_inspection) {
+            evidence.m_presented_inspection_settings = result.m_inspection->m_settings;
+        }
+
+        if (result.m_presented_lighting_matches_request) {
+            for (const auto &[frame, revision]: m_revisions) {
+                if (frame == picture->m_frame) {
+                    evidence.m_presented_live_revision = revision;
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // exercise configuration
+    // ------------------------------------------------------------------
+
     namespace {
         constexpr std::string_view kReportFileName{"display-exercise.json"};
         constexpr std::string_view kLogFileName{"display-exercise.log"};

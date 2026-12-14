@@ -10,6 +10,19 @@ import std;
 
 export namespace pP::game {
     // ------------------------------------------------------------------
+    // profile capture readiness
+    // ------------------------------------------------------------------
+
+    struct ProfileFrames {
+        GridWorldIdentity m_world{};
+        u64 m_frame{};
+        double m_last_seconds{}, m_active_seconds{};
+        u32 m_accepted{}, m_ui_only{}, m_rejected{};
+
+        void observe(const RenderFrameResult &result) noexcept;
+    };
+
+    // ------------------------------------------------------------------
     // World loading and live frame observations
     // ------------------------------------------------------------------
 

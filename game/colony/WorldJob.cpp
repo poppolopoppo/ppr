@@ -163,7 +163,7 @@ namespace pP::colony {
         return *detached;
     }
 
-    std::error_code WorldJob::updateCapture_(const bool loading_presented) {
+    std::error_code WorldJob::updateCapture_(const bool admit_work) {
         if (m_view.m_state == EWorldJobState::queued) {
             const auto ready = advanceCaptureBoundary_();
             if (not ready and m_job->m_checkpoint_capture and ready.error() == std::errc::device_or_resource_busy) {
@@ -183,7 +183,7 @@ namespace pP::colony {
                 return {};
             }
 
-            if (not loading_presented) {
+            if (not admit_work) {
                 return {};
             }
 
@@ -372,8 +372,7 @@ namespace pP::colony {
     // update
     // ------------------------------------------------------------------
 
-    std::error_code WorldJob::update(
-        const bool loading_presented, const bool allow_cleanup, const bool independent_work_admission) {
+    std::error_code WorldJob::update(const bool admit_work, const bool allow_cleanup) {
         if (not m_job) {
             return {};
         }
@@ -381,7 +380,7 @@ namespace pP::colony {
             return allow_cleanup ? admitCleanup_() : std::error_code{};
         }
         if (m_job->m_is_capture and m_view.m_state != EWorldJobState::retiring) {
-            return updateCapture_(loading_presented or independent_work_admission);
+            return updateCapture_(admit_work);
         }
 
         if (m_view.m_state == EWorldJobState::queued) {
@@ -397,7 +396,7 @@ namespace pP::colony {
                 m_job.reset(); // No candidate or work was admitted.
                 return {};
             }
-            if (not loading_presented and not independent_work_admission) {
+            if (not admit_work) {
                 return {};
             }
             const auto state = m_job;

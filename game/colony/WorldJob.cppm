@@ -57,12 +57,11 @@ export namespace pP::colony {
         /// The caller restores pause state and neutral input before resuming.
         [[nodiscard]] std::unique_ptr<ColonyDriver> takeCaptured(bool retain_presentation = false);
         void cancel() noexcept;
-        /// Non-waiting admission and readiness polling. Initial admission is
-        /// withheld until a successful loading-screen presentation is observed.
+        /// Poll readiness without waiting. The caller may defer initial work
+        /// while continuing to settle cancellation and completed tasks.
         /// Hold cleanup while an external header command still shares catalog
         /// image storage. Release the command before allowing worker retirement.
-        [[nodiscard]] std::error_code update(
-            bool loading_presented, bool allow_cleanup = true, bool independent_work_admission = false);
+        [[nodiscard]] std::error_code update(bool admit_work, bool allow_cleanup = true);
 
         [[nodiscard]] WorldJobView view() const noexcept;
         [[nodiscard]] std::string_view diagnosticText() const noexcept;
@@ -125,7 +124,7 @@ export namespace pP::colony {
             std::unique_ptr<ColonyDriver> &frozen, Capture capture, bool checkpoint);
         [[nodiscard]] Expected<bool> advanceCaptureBoundary_();
         [[nodiscard]] std::error_code admitCleanup_();
-        [[nodiscard]] std::error_code updateCapture_(bool loading_presented);
+        [[nodiscard]] std::error_code updateCapture_(bool admit_work);
     };
 
 }

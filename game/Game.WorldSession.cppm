@@ -4,11 +4,69 @@ export module game.application:world_session;
 
 import engine.core;
 import engine.app;
+import engine.sim;
 import game.colony.driver;
 import game.colony.matter;
 import std;
 
 export namespace pP::game {
+    // ------------------------------------------------------------------
+    // incremental renderer publication
+    // ------------------------------------------------------------------
+
+    /// One upload at a time. The caller retains the command across admission
+    /// retries and acknowledges only successful renderer results.
+    class WorldUpload final {
+        enum class Phase : u8 {
+            initial,
+            staging,
+            ready,
+            cancelling
+        };
+
+        std::size_t m_cursor{};
+        Phase m_phase{};
+
+    public:
+        [[nodiscard]] std::optional<EGridWorldCommand> next(std::size_t chunks, bool can_activate) const noexcept;
+        void append(GridStagedFrame &source, GridWorldCommand &command);
+        void acknowledge(const GridWorldResult &result) noexcept;
+        void cancelPending(std::shared_ptr<const GridWorldCommand> &command, bool admitted) noexcept;
+        void cancel() noexcept {
+            m_phase = Phase::cancelling;
+        }
+
+        [[nodiscard]] bool idle() const noexcept {
+            return m_phase == Phase::initial;
+        }
+        [[nodiscard]] bool ready() const noexcept {
+            return m_phase == Phase::ready;
+        }
+        [[nodiscard]] bool cancelling() const noexcept {
+            return m_phase == Phase::cancelling;
+        }
+        [[nodiscard]] std::size_t cursor() const noexcept {
+            return m_cursor;
+        }
+    };
+
+    // ------------------------------------------------------------------
+    // presentation acknowledgments while a worker owns the driver
+    // ------------------------------------------------------------------
+
+    class CapturedWorldAcks final {
+        std::array<u64, sim::kChunkCount> m_revisions{};
+        u64 m_generation{};
+        u64 m_slab{};
+
+    public:
+        explicit CapturedWorldAcks(const u64 generation) noexcept : m_generation{generation} {
+        }
+
+        void observe(const RenderFrameResult &result, bool &full_refresh, bool &reset_pending) noexcept;
+        void apply(colony::ColonyDriver &driver) const;
+    };
+
     // ------------------------------------------------------------------
     // activated-world presentation acknowledgment
     // ------------------------------------------------------------------

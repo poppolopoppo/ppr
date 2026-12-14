@@ -7,6 +7,35 @@ import std;
 
 namespace pP::game {
     // ------------------------------------------------------------------
+    // profile capture readiness
+    // ------------------------------------------------------------------
+
+    void ProfileFrames::observe(const RenderFrameResult &result) noexcept {
+        if (not result.m_presented or result.m_error or result.m_dropped) {
+            ++m_rejected;
+            return;
+        }
+
+        if (result.m_stages[kRenderStageScene].m_settlement != FrameSettlement::kSubmitted or
+            result.m_stages[kRenderStageResolve].m_settlement != FrameSettlement::kSubmitted or
+            result.m_presented_grid.m_world_generation == 0u) {
+            ++m_ui_only;
+            return;
+        }
+
+        // The first accepted frame in each world establishes its baseline.
+        const double active = time::seconds(result.m_active_elapsed);
+        if (m_world.m_world_generation == result.m_presented_grid.m_world_generation) {
+            m_active_seconds += std::max(0.0, active - m_last_seconds);
+        }
+
+        ++m_accepted;
+        m_last_seconds = active;
+        m_frame = result.m_frame_id;
+        m_world = result.m_presented_grid;
+    }
+
+    // ------------------------------------------------------------------
     // Update gap and phase reporting
     // ------------------------------------------------------------------
 

@@ -63,7 +63,11 @@ selection. `--repro-ticks` stops at the requested joint release.
 
 `GameSession` in `Game.SessionService.*` owns the active and retiring
 drivers and transfers exclusive ownership to `WorldJob` for preview,
-checkpoint and retirement. `Game.WorldSession.*` owns transition policy.
+checkpoint and retirement. `Game.WorldSession.*` owns transition policy,
+the shared game/workshop upload sequence (`WorldUpload`), and the
+generation-scoped acknowledgments collected while the worker holds the
+driver (`CapturedWorldAcks`). `WorldJob::update` takes admission and
+cleanup permissions independently. A retained begin header blocks cleanup.
 `Game.Diagnostics.*` aggregates loading and live-frame observations and
 correlates GPU stage retirements and lighting submissions in `GameTelemetry`.
 Performance → Details separates return cadence from world latency. The latter
@@ -72,6 +76,8 @@ return. Enqueue, queue, preparation and presentation are host intervals;
 acquisition is part of presentation. Surface fence bounds cover all timed
 surface submissions, including repeats. Join `fence/drained` trace records
 to `presentC/return` by frame and fence, not by delivery timestamp.
+`ProfileFrames` measures active presentation between accepted scene frames
+of one world. `ExerciseFrames` correlates delayed pictures with live edits.
 `Game.DisplaySession.*` owns monitor observations, startup settings,
 the overlay path and display transaction policy. The panel retains its
 editable draft and confirmation state. `Game.WorkshopDocuments.*` owns
