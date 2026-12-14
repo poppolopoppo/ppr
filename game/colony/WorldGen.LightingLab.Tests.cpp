@@ -864,7 +864,7 @@ namespace pP::game::tests::detail::lighting_lab {
                         PPR_TEST_ASSERT(std::abs(particle.m_temperature_k - temperature) < 1.0e-9);
                         PPR_TEST_ASSERT(std::abs(particle.m_volume_m3 - sub_volume) < 1.0e-9);
                         const double expected_x = (static_cast<double>(origin_x + column) + offsets_x[sub]) * cell;
-                        const double expected_y = (static_cast<double>(34u + row) + offsets_y[sub]) * cell;
+                        const double expected_y = (static_cast<double>(96u + row) + offsets_y[sub]) * cell;
                         PPR_TEST_ASSERT(std::abs(particle.m_x_m - expected_x) < 1.0e-12);
                         PPR_TEST_ASSERT(std::abs(particle.m_y_m - expected_y) < 1.0e-12);
                         PPR_TEST_ASSERT(particle.m_phase == phase);
@@ -872,9 +872,9 @@ namespace pP::game::tests::detail::lighting_lab {
                 }
             }
         };
-        expect_basin(40u, 48u, sand, 300.0, sim::EGenerationMatter::solid);
-        expect_basin(160u, 48u, water, 300.0, sim::EGenerationMatter::liquid);
-        expect_basin(280u, 48u, magma, 1800.0, sim::EGenerationMatter::liquid);
+        expect_basin(56u, 48u, sand, 300.0, sim::EGenerationMatter::solid);
+        expect_basin(176u, 48u, water, 300.0, sim::EGenerationMatter::liquid);
+        expect_basin(296u, 48u, magma, 1800.0, sim::EGenerationMatter::liquid);
 
         const double gas_volume = cell * cell * recipe.m_reference_thickness_m;
         const auto expect_gas = [&](const double origin_x, const u16 material, const double temperature) {
@@ -892,8 +892,8 @@ namespace pP::game::tests::detail::lighting_lab {
             }
         };
         expect_gas(776.0, oxygen, 300.0);
-        expect_basin(400u, 24u, clay, 300.0, sim::EGenerationMatter::solid);
-        expect_basin(520u, 24u, snow, 260.0, sim::EGenerationMatter::solid);
+        expect_basin(428u, 24u, clay, 300.0, sim::EGenerationMatter::solid);
+        expect_basin(548u, 24u, snow, 260.0, sim::EGenerationMatter::solid);
         expect_gas(896.0, steam, 450.0);
         PPR_TEST_ASSERT(cursor == particles.size());
 

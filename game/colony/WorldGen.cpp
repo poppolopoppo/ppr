@@ -148,7 +148,7 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, plan);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, validateRuntimeWorldParameters(plan->recipe()));
 
-        auto world = isLightingLabWorld(*catalog, profile) ? buildLightingLabWorld(std::move(*plan), *catalog)
+        auto world = isLightingLabWorld(*catalog, profile) ? buildLightingLabWorld(std::move(*plan), *catalog, true)
                                                            : sim::generateWorld(std::move(*plan), clock, execution);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, world);
 

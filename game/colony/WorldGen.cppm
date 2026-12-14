@@ -119,6 +119,9 @@ export namespace pP::colony {
     /// True for the local name of the authored lab profile (qualified or not).
     [[nodiscard]] bool isLightingLabProfile(std::string_view profile) noexcept;
 
+    /// True for the diagnostic high-drop + splitter variant of the lab.
+    [[nodiscard]] bool isLightingLabReproProfile(std::string_view profile) noexcept;
+
     /// True only when the selected catalog also carries the complete lab
     /// semantic material set, so another pack's same-named world still takes
     /// ordinary generation.
@@ -128,13 +131,14 @@ export namespace pP::colony {
     /// Fills the ordinary grid, initial matter and start of the fixed Lighting
     /// Lab recipe. Catalog semantic keys supply every numeric material ID and
     /// physical property; the recipe authors no GPU rows and no palette.
-    [[nodiscard]] std::error_code populateLightingLab(sim::GeneratedWorld &world, const ContentCatalog &catalog);
+    [[nodiscard]] std::error_code populateLightingLab(
+        sim::GeneratedWorld &world, const ContentCatalog &catalog, bool repro = false);
 
     /// Builds the fixed lab candidate from a compiled plan without procedural
     /// rasterization or matter that the recipe would discard. The layout still
     /// carries the ordinary start site and the recipe owns every cell/seed.
     [[nodiscard]] Expected<sim::GeneratedWorld> buildLightingLabWorld(
-        sim::GenerationPlan plan, const ContentCatalog &catalog);
+        sim::GenerationPlan plan, const ContentCatalog &catalog, bool repro = false);
 
     // ------------------------------------------------------------------
     // shared bounded lighting scene recipe

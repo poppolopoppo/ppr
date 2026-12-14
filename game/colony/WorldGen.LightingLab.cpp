@@ -253,7 +253,7 @@ namespace pP::colony {
         std::error_code addBasinMatter(
             sim::InitialMatter &matter, const sim::ChunkGrid &grid, const sim::GenerationRecipe &recipe,
             const CellRect &basin, const u32 width, const MaterialDefinition &material, const float temperature,
-            const u64 identity) {
+            const u64 identity, const u32 y_offset) {
             sim::InitialMatterRegion region{
                 .m_identity = identity,
                 .m_material = material.m_numeric_id,
@@ -261,8 +261,8 @@ namespace pP::colony {
                 .m_bulk_density_kg_m3 = material.m_reference_density_kg_m3,
                 .m_spans = {},
                 .m_subdivision = kBasinSubdivision};
-            const u32 origin_x = basin.m_x + 8u;
-            const u32 origin_y = basin.m_y + 2u;
+            const u32 origin_x = basin.m_x + (basin.m_width - width) / 2u;
+            const u32 origin_y = basin.m_y + y_offset;
 
             sim::GenerationAreaSampler sampler{grid};
             for (u32 row = 0u; row < kBasinHeightCells; ++row) {
@@ -354,7 +354,13 @@ namespace pP::colony {
     bool isLightingLabProfile(const std::string_view profile) noexcept {
         const auto separator = profile.find_last_of("/:");
         const auto local = separator == std::string_view::npos ? profile : profile.substr(separator + 1u);
-        return local == "lighting_lab";
+        return local == "lighting_lab" or local == "lighting_lab_repro";
+    }
+
+    bool isLightingLabReproProfile(const std::string_view profile) noexcept {
+        const auto separator = profile.find_last_of("/:");
+        const auto local = separator == std::string_view::npos ? profile : profile.substr(separator + 1u);
+        return local == "lighting_lab_repro";
     }
 
     bool isLightingLabWorld(const ContentCatalog &catalog, const std::string_view profile) noexcept {
@@ -372,7 +378,7 @@ namespace pP::colony {
     // recipe
     // ------------------------------------------------------------------
 
-    std::error_code populateLightingLab(sim::GeneratedWorld &world, const ContentCatalog &catalog) {
+    std::error_code populateLightingLab(sim::GeneratedWorld &world, const ContentCatalog &catalog, const bool repro) {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
             world.m_grid.edge() == kLabEdge ? std::error_code{} : std::make_error_code(std::errc::not_supported));
@@ -461,6 +467,48 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation,
                 clearRect(grid, {basin.m_x + 2u, basin.m_y + basin.m_height - 2u, basin.m_width - 4u, 2u}));
+        }
+
+        // The repro profile drops the liquid basins from the top of the shell
+        // onto a small solid splitter. The splitter is inside the cleared
+        // interior, below the raised block, so the falling stream divides
+        // before it reaches the pool instead of starting calm on the floor.
+        if (repro) {
+            // Pachinko bed: every basin's block drops through four alternating
+            // splitter stories centred on the lamp above the basin. A centred
+            // bar and a staggered pair of bars alternate, so a falling column
+            // is split, rejoined and split again the way a pachinko field does.
+            // The stories sit eight cells higher than the original layout with
+            // the seeded block four cells above the top story.
+            for (const u32 index: {0u, 1u, 2u, 3u, 4u}) {
+                const auto &basin = basinShells[index];
+                const u32 centre = basin.m_x + basin.m_width / 2u;
+                const auto centred = [&](const u32 y) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        WorldPreparation,
+                        fillRect(grid, {centre - 4u, basin.m_y + y, 8u, 2u}, seal, kNormalTemperatureK));
+                    return std::error_code{};
+                };
+                const auto staggered = [&](const u32 y) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        WorldPreparation,
+                        fillRect(grid, {centre - 15u, basin.m_y + y, 6u, 2u}, seal, kNormalTemperatureK));
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        WorldPreparation,
+                        fillRect(grid, {centre + 9u, basin.m_y + y, 6u, 2u}, seal, kNormalTemperatureK));
+                    return std::error_code{};
+                };
+                PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, centred(60u));
+                PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, staggered(48u));
+                PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, centred(36u));
+                PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, staggered(24u));
+                // Keep the basin open: a wide free-standing lamp above it, no cover.
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldPreparation,
+                    fillRect(
+                        grid, {basin.m_x + basin.m_width / 2u - 16u, basin.m_y + basin.m_height + 4u, 32u, 4u},
+                        materials.m_emitter->m_numeric_id, kNormalTemperatureK));
+            }
         }
 
         // ------------------------------------------------------------------
@@ -593,7 +641,7 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, addBasinMatter(
                                       matter, grid, recipe, basinShells[index], 48u, *basin_materials[index],
-                                      basin_temperatures[index], identity + index));
+                                      basin_temperatures[index], identity + index, repro ? 64u : 2u));
         }
 
         // Keep the original sand, water, magma and oxygen stable ID ranges.
@@ -601,13 +649,13 @@ namespace pP::colony {
             WorldPreparation,
             addGasMatter(matter, grid, recipe, 776u, *materials.m_oxygen, kNormalTemperatureK, identity + 0x10u));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            addBasinMatter(
-                matter, grid, recipe, basinShells[3u], 24u, *materials.m_clay, kNormalTemperatureK, identity + 0x11u));
+            WorldPreparation, addBasinMatter(
+                                  matter, grid, recipe, basinShells[3u], 24u, *materials.m_clay, kNormalTemperatureK,
+                                  identity + 0x11u, repro ? 64u : 2u));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            addBasinMatter(
-                matter, grid, recipe, basinShells[4u], 24u, *materials.m_snow, kSnowTemperatureK, identity + 0x12u));
+            WorldPreparation, addBasinMatter(
+                                  matter, grid, recipe, basinShells[4u], 24u, *materials.m_snow, kSnowTemperatureK,
+                                  identity + 0x12u, repro ? 64u : 2u));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
             addGasMatter(matter, grid, recipe, 896u, *materials.m_steam, kSteamTemperatureK, identity + 0x13u));
@@ -630,7 +678,8 @@ namespace pP::colony {
         return {};
     }
 
-    Expected<sim::GeneratedWorld> buildLightingLabWorld(sim::GenerationPlan plan, const ContentCatalog &catalog) {
+    Expected<sim::GeneratedWorld> buildLightingLabWorld(
+        sim::GenerationPlan plan, const ContentCatalog &catalog, const bool repro) {
         const auto &recipe = plan.recipe();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             WorldPreparation,
@@ -646,7 +695,7 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, layout);
 
         sim::GeneratedWorld world{std::move(plan), std::move(*layout), {}, sim::ChunkGrid{kLabEdge}, {}, {}, {}};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, populateLightingLab(world, catalog));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, populateLightingLab(world, catalog, repro));
         return world;
     }
 }

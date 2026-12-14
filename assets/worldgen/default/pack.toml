@@ -2164,6 +2164,10 @@ descriptor = "materials/asset-material_lab_magma.toml"
 kind = "sim.world"
 descriptor = "worlds/asset-lighting_lab.toml"
 
+[assets.lighting_lab_repro]
+kind = "sim.world"
+descriptor = "worlds/asset-lighting_lab_repro.toml"
+
 [assets.lab_white]
 kind = "image.texture"
 descriptor = "textures/asset-texture_color_textures_lab_white_png.toml"
