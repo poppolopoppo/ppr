@@ -670,6 +670,7 @@ ParticleVertexOutput particleVertexCommon(
 
     float4 conic = float4(1.0, 0.0, 1.0, 1.0);
     float conic_support = 1.0;
+    float draw_radius = particle.m_radius_m * g_grid_frame.m_tuning.m_particle_radius;
     if (surface) {
         GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
         bool invisible = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u &&
@@ -680,7 +681,7 @@ ParticleVertexOutput particleVertexCommon(
         }
 
         ParticleConicMetric metric = particleConic(instance);
-        float support_radius = particle.m_radius_m * kParticleSurfaceRadiusScale;
+        float support_radius = draw_radius * kParticleSurfaceRadiusScale;
         float inverse_area = 1.0 / (support_radius * support_radius);
         conic = float4(
             metric.m_a * inverse_area, metric.m_b * inverse_area, metric.m_c * inverse_area, metric.m_sqrt_determinant);
@@ -694,14 +695,14 @@ ParticleVertexOutput particleVertexCommon(
     // texture's transparent border. A solid's rounded-square diagonal reaches
     // kParticleRoundedSquareSupport * R, so its quad needs that much more room
     // than the liquid disk; otherwise the square's corners clip at the quad edge.
-    float support_extent = particle.m_radius_m * (kParticleSurfaceRadiusScale * conic_support);
+    float support_extent = draw_radius * (kParticleSurfaceRadiusScale * conic_support);
     if (surface && output.solid != 0u)
         support_extent *= kParticleRoundedSquareSupport;
     float extent = surface ? support_extent + pad : particle.m_radius_m * (64.0 / 62.0);
     extent = max(extent, minimum_extent);
     float layer = surface ? 0.5 * g_particle_surface.m_slab_thickness : 0.0;
     float3 centre = float3(particle.m_position, layer);
-    float sphere_radius = min(particle.m_radius_m, layer);
+    float sphere_radius = min(draw_radius, layer);
     if (volume_bounds) {
         float bound = output.solid != 0u ? length(float2(support_extent, sphere_radius)) : sphere_radius;
         if (g_grid_frame.m_camera_ortho == 0u) {
@@ -1070,7 +1071,8 @@ bool projectParticleMarker(ParticleGpu row, out float2 centre, out float energy)
     float projected_area_scale = abs(dx.x * dy.y - dx.y * dy.x);
     if (!(projected_area_scale > 0.0) || !isfinite(projected_area_scale))
         return false;
-    energy = particleMarkerEnergy(particleMarkerReferenceAreaContentPx2(row.m_radius_m, rcp(projected_area_scale)));
+    float draw_radius = row.m_radius_m * g_grid_frame.m_tuning.m_particle_radius;
+    energy = particleMarkerEnergy(particleMarkerReferenceAreaContentPx2(draw_radius, rcp(projected_area_scale)));
     return all(isfinite(centre)) && energy > 0.0;
 }
 
@@ -1610,11 +1612,12 @@ bool particleSurfaceMarkerGeometry(
     if (!particleSurfaceRasterRay(raster, centre, direction, relative))
         return false;
 
-    float radius = min(row.m_radius_m, layer);
+    float draw_radius = row.m_radius_m * g_grid_frame.m_tuning.m_particle_radius;
+    float radius = min(draw_radius, layer);
     float3 shape = 0.0;
     if (solid) {
         ParticleConicMetric metric = particleConic(marker.m_row);
-        float support = row.m_radius_m * kParticleSurfaceRadiusScale;
+        float support = draw_radius * kParticleSurfaceRadiusScale;
         shape = particleConicShape(float3(metric.m_a, metric.m_b, metric.m_c) / (support * support));
     }
 
@@ -1874,7 +1877,7 @@ float2 particleSurfaceFootprint(
         }
     }
 
-    return particleContourFootprint(density, lower, upper, centre, energy);
+    return particleContourFootprint(density, lower, upper, centre, energy, g_grid_frame.m_tuning.m_particle_threshold);
 }
 
 static const float2 kParticleSurfaceSamplePositions[4] = {
@@ -1974,7 +1977,7 @@ bool particleCoverageDebugActive() {
 }
 
 float4 particleCoverageDebugRecord(float density, uint source_bits, float conic_inverse_scale) {
-    return float4(0.25 * density, kParticleDensityThreshold, float(source_bits), conic_inverse_scale);
+    return float4(0.25 * density, g_grid_frame.m_tuning.m_particle_threshold, float(source_bits), conic_inverse_scale);
 }
 
 // The reconstructed row's conic: the tap particleSurfaceReconstruct itself

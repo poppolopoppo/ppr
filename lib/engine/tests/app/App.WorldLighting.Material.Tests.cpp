@@ -3183,13 +3183,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             constexpr std::array tuning_fields{
                 "m_headlight_strength", "m_headlight_radius", "m_headlight_falloff", "m_relief_depth", "m_rim_reach",
                 "m_backdrop_occlusion", "m_refraction_strength", "m_subsurface_strength", "m_dispersion_strength",
-                "m_padding0", "m_padding1", "m_padding2"};
+                "m_particle_radius", "m_particle_threshold", "m_padding2"};
             PPR_TEST_ASSERT(tuning->getFieldCount() == tuning_fields.size());
             for (u32 index = 0u; index < tuning_fields.size(); ++index) {
                 auto *const field = tuning->getFieldByIndex(index);
                 PPR_TEST_ASSERT(std::string_view{field->getName()} == tuning_fields[index]);
                 PPR_TEST_ASSERT(field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == index * sizeof(float));
-                const auto type = index < 9u ? slang::TypeReflection::Float32 : slang::TypeReflection::UInt32;
+                const auto type = index < 11u ? slang::TypeReflection::Float32 : slang::TypeReflection::UInt32;
                 PPR_TEST_ASSERT(field->getTypeLayout()->getScalarType() == type);
             }
         };

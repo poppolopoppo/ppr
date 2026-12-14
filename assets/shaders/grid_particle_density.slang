@@ -320,9 +320,9 @@ float particleMarkerRectangle(float2 lower, float2 upper, float2 marker) {
     return 0.5 * (particleMarkerTriangle(lower, b, upper, marker) + particleMarkerTriangle(lower, upper, d, marker));
 }
 
-float2 particleContourBody(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker) {
+float2 particleContourBody(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker, float threshold) {
     // The corner samples arrive in bilinear order; the polygon walks the perimeter.
-    float4 d = density.xywz - kParticleDensityThreshold;
+    float4 d = density.xywz - threshold;
     bool4 inside = d > 0.0;
     if (!any(inside))
         return 0.0;
@@ -372,18 +372,19 @@ float4 particleContourCorners(float4 density, float2 lower, float2 upper) {
 }
 
 float2 particleContourFootprint(
-    float4 density, float2 lower, float2 upper, float2 marker, float marker_energy) {
-    if (all(density > kParticleDensityThreshold))
+    float4 density, float2 lower, float2 upper, float2 marker, float marker_energy,
+    float threshold = kParticleDensityThreshold) {
+    if (all(density > threshold))
         return float2(1.0, 0.0);
 
     float4 corners = particleContourCorners(density, lower, upper);
-    if (all(corners > kParticleDensityThreshold))
+    if (all(corners > threshold))
         return float2(1.0, 0.0);
 
     // The full marker uses the same quadrature regardless of the contour.
     // In particular, winner selection has no body and needs no subdivision.
     float marker_mean = marker_energy > 0.0 ? particleMarkerRectangle(lower, upper, marker) : 0.0;
-    if (all(corners <= kParticleDensityThreshold))
+    if (all(corners <= threshold))
         return float2(0.0, marker_energy * marker_mean);
 
     // Clip the bilinear cell to the footprint before tracing its contour.
@@ -398,7 +399,7 @@ float2 particleContourFootprint(
         for (uint x = 0u; x < subdivisions; ++x) {
             float2 lo = lower + float2(x, y) * step;
             float2 hi = lower + float2(x + 1u, y + 1u) * step;
-            integral += particleContourBody(particleContourCorners(density, lo, hi), lo, hi, marker, marker_mean > 0.0);
+            integral += particleContourBody(particleContourCorners(density, lo, hi), lo, hi, marker, marker_mean > 0.0, threshold);
         }
     }
 

@@ -12,8 +12,8 @@ struct GridRenderTuning {
     float m_refraction_strength;
     float m_subsurface_strength;
     float m_dispersion_strength;
-    uint m_padding0;
-    uint m_padding1;
+    float m_particle_radius;
+    float m_particle_threshold;
     uint m_padding2;
 };
 

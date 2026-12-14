@@ -48,7 +48,9 @@ export namespace pP {
         float m_refraction_strength{6.0f};
         float m_subsurface_strength{1.0f};
         float m_dispersion_strength{2.5f};
-        u32 m_padding0{}, m_padding1{}, m_padding2{};
+        float m_particle_radius{1.0f};
+        float m_particle_threshold{5.0f / 28.0f};
+        u32 m_padding2{};
     };
     static_assert(std::is_standard_layout_v<GridRenderTuning> and std::is_trivially_copyable_v<GridRenderTuning>);
     static_assert(sizeof(GridRenderTuning) == 48u and alignof(GridRenderTuning) == 16u);
@@ -61,8 +63,8 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_refraction_strength) == 24u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_subsurface_strength) == 28u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_dispersion_strength) == 32u);
-    static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding0) == 36u);
-    static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding1) == 40u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_particle_radius) == 36u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_particle_threshold) == 40u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding2) == 44u);
 
     [[nodiscard]] std::error_code validateGridRenderTuning(const GridRenderTuning &tuning) noexcept;

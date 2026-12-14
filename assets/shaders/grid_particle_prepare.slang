@@ -602,7 +602,9 @@ bool visible(PresentationRow particle) {
     uint phase=(particle.material_flags_temperature>>12u)&0xfu;
     bool gas=(phase&kParticleClassGas)!=0u;
     float layer=gas ? 0.0 : g_particle_prepare.centreLayer;
-    float radius=particle.radius*kParticleCullRadiusScale+g_particle_prepare.surfaceGuard;
+    // The visibility list is reused across render-tuning changes. Enclose
+    // the largest selectable surface without invalidating the list.
+    float radius=particle.radius*kParticleCullRadiusScale*(gas ? 1.0 : 2.0)+g_particle_prepare.surfaceGuard;
     for (uint plane=0u;plane<6u;++plane) {
         float4 p=gas ? g_particle_prepare.planes[plane] : g_particle_prepare.surfacePlanes[plane];
         if (dot(float4(particle.position,layer,1),p)+radius*length(p.xyz)<0) return false;

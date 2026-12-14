@@ -2822,6 +2822,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(after_rejection.m_reset == stamp.m_reset);
 
         releaseCredits(renderer, filler);
+        // The subsequent frames require available credits. Validation may
+        // keep both previous submissions in flight until an explicit drain.
+        const auto retire = [&] {
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+        };
+
+        retire();
         retainEditorTerrain(test_app);
         const RenderFrameResult restored = draw_frame();
         PPR_TEST_ASSERT(restored.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
@@ -2840,6 +2848,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // still draws with the reset word and only then commits usable history; the
         // second draws with that committed phase, so the grid pass carries a nonzero
         // key and the display readers take the stochastic draw.
+        retire();
         retainEditorTerrain(test_app);
         const RenderFrameResult armed = draw_frame();
         PPR_TEST_ASSERT(armed.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
@@ -2849,6 +2858,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_history_usable);
         PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_phase == 1u);
 
+        retire();
         retainEditorTerrain(test_app);
         const RenderFrameResult stratified = draw_frame();
         PPR_TEST_ASSERT(stratified.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);

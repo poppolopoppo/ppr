@@ -1913,7 +1913,8 @@ namespace pP {
             .m_grid_tuning =
                 {tuning.m_headlight_strength, tuning.m_headlight_radius, tuning.m_headlight_falloff,
                     tuning.m_relief_depth, tuning.m_rim_reach, tuning.m_backdrop_occlusion,
-                    tuning.m_refraction_strength, tuning.m_subsurface_strength, tuning.m_dispersion_strength},
+                    tuning.m_refraction_strength, tuning.m_subsurface_strength, tuning.m_dispersion_strength,
+                    tuning.m_particle_radius, tuning.m_particle_threshold},
             .m_viewport = packet.m_viewport,
             .m_grid = grid,
             .m_cut = packet.m_render_camera_cut,

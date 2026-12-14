@@ -569,8 +569,8 @@ namespace pP {
                            in_range(tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength) and
                            in_range(tuning.m_subsurface_strength, 0.0f, GridRenderTuning::kMaxSubsurfaceStrength) and
                            in_range(tuning.m_dispersion_strength, 0.0f, GridRenderTuning::kMaxDispersionStrength) and
-                           tuning.m_padding0 == 0u and
-                           tuning.m_padding1 == 0u and
+                           in_range(tuning.m_particle_radius, 0.5f, 2.0f) and
+                           in_range(tuning.m_particle_threshold, 0.05f, 0.5f) and
                            tuning.m_padding2 == 0u;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
