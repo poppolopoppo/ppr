@@ -161,7 +161,6 @@ export namespace pP {
             u64 m_presentation_serial{}, m_coverage_revision{}, m_camera_revision{};
             int2 m_extent{zero_v};
             std::optional<ReleasedSceneStamp> m_released_scene{};
-            bool m_motion_pending{};
         };
 
         [[nodiscard]] u32 outputSlotForTrace() const noexcept {

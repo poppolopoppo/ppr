@@ -1001,7 +1001,12 @@ namespace pP::colony {
         }
 
         if (terrain == ETerrainPresentation::tiles) {
-            stage.m_live_upload_count = 0u;
+            // Provisioning can revisit a published stage before the client
+            // takes it. Only resetForReuse may discard captured uploads.
+            if (not stage.m_live_upload_count) {
+                stage.m_live_upload_count = 0u;
+            }
+
             for (auto &upload: std::span{stage.m_uploads}.first(capacity.m_uploads)) {
                 upload.m_cell_materials.reserve(sim::kCellsPerChunk);
                 upload.m_cell_words.reserve(sim::kCellsPerChunk);

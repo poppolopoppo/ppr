@@ -1254,7 +1254,7 @@ namespace pP::colony {
         return {};
     }
 
-    std::error_code MatterRuntime::sealWorldBoundary(const WorldUpdateTicket &ticket) {
+    std::error_code MatterRuntime::sealWorldBoundary(const WorldUpdateTicket &ticket, const bool resident_tick) {
         PPR_RETURN_ERROR_ON_FAIL(
             GameMatter, not m_world_writer and
                                 m_world_boundary == ticket.m_source and
@@ -1263,7 +1263,7 @@ namespace pP::colony {
                             : std::make_error_code(std::errc::invalid_argument));
 
         if (m_lane) {
-            PPR_RETURN_ERROR_ON_FAIL(GameMatter, m_lane->sealWorldBoundary(ticket));
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, m_lane->sealWorldBoundary(ticket, resident_tick));
         }
 
         m_world_writer = ticket;
@@ -1491,7 +1491,7 @@ namespace pP::colony {
         const auto result = std::make_shared<std::optional<MatterReadback>>();
         const auto stall = std::make_shared<std::optional<matter::GpuFailure>>();
         return enqueue(
-            [state, source, ticket, bodies = std::move(bodies), body_count, force, result, stall,
+            [state, source, ticket, bodies = std::move(bodies), body_count, force, result, stall, lane = m_lane,
                 submitted = false]() mutable -> Expected<bool> {
                 if (not submitted) {
                     const hal::ProfileScope scope{"Matter.Continuation.Tick.Submit"};
@@ -1558,6 +1558,10 @@ namespace pP::colony {
                 // The fence and verdict are final. Install under the same
                 // writer ticket without waiting for another lane wakeup.
                 state->m_active->publishTick();
+                if (lane) {
+                    lane->noteTickPublication(ticket);
+                }
+
                 ++state->m_identity.m_publication;
                 state->m_submitted = false;
                 return true;

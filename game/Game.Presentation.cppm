@@ -28,40 +28,28 @@ export namespace pP::game {
             u64 m_tick{}, m_terrain{};
         };
 
-        struct Capture {
-            WorldBoundary m_boundary{};
-            TimePoint m_deadline{};
-            std::optional<u64> m_frame{};
-        };
-
         Sample m_previous{}, m_current{};
-        std::optional<Capture> m_capture{};
-        std::optional<TimePoint> m_last_frame{};
-        TimePoint m_next_capture{};
-        TimePoint m_budget_review{}, m_next_redraw{};
-        WorldScope m_scope{};
-        u32 m_target_hz{}, m_redraw_hz{};
+        TrianglePass::TriangleStagedFrame m_actors{};
+        std::optional<WorldBoundary> m_pending{};
         float m_alpha{1.0f};
 
     public:
-        void reserve(WorldBoundary boundary, TimePoint now, TimeSpan target) noexcept;
-        void submitted(WorldBoundary boundary, u64 frame) noexcept;
+        // Grid data uses the editor's existing staging slot. Actors survive
+        // the editor's per-view reset until that same snapshot is consumed.
+        [[nodiscard]] TrianglePass::TriangleStagedFrame &beginActors() noexcept {
+            m_pending.reset();
+            m_actors.m_instances.clear();
+            return m_actors;
+        }
+        void publish(WorldBoundary boundary) noexcept {
+            m_pending = boundary;
+        }
+        void discardPending() noexcept {
+            m_pending.reset();
+        }
+        [[nodiscard]] bool take(
+            WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors) noexcept;
         void settle(const RenderFrameResult &result, u64 epoch) noexcept;
-        [[nodiscard]] bool allowRedraw(TimePoint now, u32 target_hz, double achieved_hz) noexcept;
-        [[nodiscard]] bool holding(std::optional<WorldBoundary> boundary, TimePoint now) noexcept;
-
-        [[nodiscard]] bool reserved() const noexcept {
-            return m_capture.has_value();
-        }
-
-        [[nodiscard]] bool submitted() const noexcept {
-            return m_capture and m_capture->m_frame;
-        }
-
-        [[nodiscard]] std::optional<TimePoint> deadline() const noexcept;
-        void noteFrame(TimePoint now) noexcept {
-            m_last_frame = now;
-        }
 
         void sample(
             WorldBoundary boundary, u64 tick, u64 terrain, TimePoint now, TimeSpan delay,

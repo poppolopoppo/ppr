@@ -371,10 +371,6 @@ namespace demo {
         std::optional<u64> m_hovered_agent{};
         std::vector<colony::AgentNeedsRow> m_agent_needs_rows{};
         std::string m_status_scratch{};
-        float m_frame_ms_last{0.0f};
-        float m_frame_avg{0.0f};
-        float m_frame_max{0.0f};
-        u64 m_frame_count{0u};
         float m_main_ms_last{0.0f};
 
         // Slice 6 work-queue counters (game-side; no driver change): cells
@@ -598,7 +594,7 @@ namespace demo {
             // capture shows the falling split streams and the resulting pool,
             // not the whole lab overview where the basin interiors are dark.
             const auto *const prepared = m_session.driver()->preparedWorld();
-            if (prepared != nullptr and colony::isLightingLabProfile(prepared->descriptor().m_profile)) {
+            if (m_repro_ticks and prepared and colony::isLightingLabProfile(prepared->descriptor().m_profile)) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setPlaneHeight(220.0f * cell_metres));
                 m_pan_controller->focusOn(float2{260.0f * cell_metres, 72.0f * cell_metres});
                 m_pan_controller->resetInputState();
@@ -741,12 +737,16 @@ namespace demo {
                                               m_world_transition.m_phase == game::ESessionWorldPhase::attaching));
         }
 
+        [[nodiscard]] bool awaitingWorkshopPicture_() const noexcept {
+            return m_workshop_finish_pending and
+                   m_world_transition.m_returning and
+                   m_world_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
+        }
+
         void submitSessionGridStage_(GridStagedFrame stage) {
             const auto boundary = m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt;
             const bool particle_held = stage.m_particle_presentation == EParticlePresentation::held;
-            const bool returning = m_workshop_finish_pending and
-                                   m_world_transition.m_returning and
-                                   m_world_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
+            const bool returning = awaitingWorkshopPicture_();
             if (m_workshop_open and m_workshop_game_phase != WorkshopGamePhase::generating and not returning) {
                 if (activationPending_() or m_workshop_finish_pending) {
                     stage.m_offer = NoWorldScreen{ENoWorldReason::ui_screen};
@@ -782,21 +782,18 @@ namespace demo {
             if (m_session.driver() and not boundary) {
                 FrameOffer offer{NoWorldScreen{ENoWorldReason::loading}};
                 if (const auto writer = m_matter_runtime.worldWriterTicket()) {
-                    auto world = m_session.driver()->matterStalled()
-                                     ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
-                                     : sealedWorldOffer(*writer);
-                    if (std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
-                        world.m_advance_motion = m_presentation.allowRedraw(
-                            m_observation_clock->now(), m_session.driver()->tickHz() * m_session.driver()->speed() / 2u,
-                            m_simulation.measuredHz());
-                    }
+                    const auto world = m_session.driver()->matterStalled()
+                                           ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
+                                           : sealedWorldOffer(*writer);
 
                     if (m_world_frame_presented or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
                         offer = world;
                     }
                 }
 
-                super_t::submitGridStage(GridStagedFrame{.m_offer = offer});
+                auto &retained = beginGridStage();
+                retained.m_offer = offer;
+                super_t::submitGridStage(std::move(retained));
                 return;
             }
 
@@ -3136,7 +3133,7 @@ namespace demo {
         /// Performance section - never GPU time, labelled as such there.
         /// A notice keeps its remaining time while the tool panel is hidden,
         /// so it is still available (and dismissible) when the panel opens.
-        void observeFrame_(const TimeSpan dt) noexcept {
+        void advanceNotice_(const TimeSpan dt) noexcept {
             const float seconds = std::chrono::duration<float>(dt).count();
             if (colony::colonyContextPanelVisible(m_ui_state) and m_ui_state.m_notice.m_seconds_left > 0.0f) {
                 m_ui_state.m_notice.m_seconds_left -= seconds;
@@ -3144,16 +3141,6 @@ namespace demo {
                     m_ui_state.m_notice.m_seconds_left = 0.0f;
                 }
             }
-
-            const float frame_ms = seconds * 1000.0f;
-            ++m_frame_count;
-            m_frame_ms_last = frame_ms;
-            m_frame_avg += (frame_ms - m_frame_avg) / static_cast<float>(m_frame_count);
-            if (frame_ms > m_frame_max) {
-                m_frame_max = frame_ms;
-            }
-
-            m_telemetry.widget().observeFrameInterval(getFrameIndex(), frame_ms);
         }
 
         void publishPanelWorld_() {
@@ -3247,9 +3234,21 @@ namespace demo {
             const u64 tick_count = world.m_tick;
             const double sim_ms = world.m_sim_ms;
             const u32 requested_hz = m_session.driver()->tickHz() * m_session.driver()->speed() / 2u;
+            const auto now = m_observation_clock->now();
             const auto measured = m_simulation.measuredHz();
-            const bool rate_unmet = measured > 0.0 and measured + 1.0 < requested_hz;
+            const bool rate_unmet = m_simulation.measured() and measured + 1.0 < requested_hz;
 
+            const auto display_snapshot = m_display_session.snapshot();
+            const auto &display = display_snapshot.m_view;
+            const auto refresh = display.m_vsync and display_snapshot.m_geometry
+                                     ? display_snapshot.m_geometry->m_refresh_hz.value_or(0u)
+                                     : 0u;
+            const float period =
+                std::chrono::duration<float, std::milli>(display.m_effective.value_or(TimeSpan{})).count();
+            const float budget = std::max(period, refresh ? 1000.0f / static_cast<float>(refresh) : 0.0f);
+            m_telemetry.widget().setFrameBudget(budget > 0.0f ? budget : ui::PerformanceWidget::kBudgetMs);
+
+            const auto &presentation = m_telemetry.presentation();
             const auto &frame_statistics = m_telemetry.widget().frameStatistics();
             const u64 dig_applied = world.m_dug;
             const u64 dig_pending_est = m_dig_issued >= dig_applied ? m_dig_issued - dig_applied : 0u;
@@ -3313,23 +3312,33 @@ namespace demo {
                 .m_hover = m_hover,
                 .m_perf =
                     colony::ColonyPerfView{
-                        .m_frame_ms = m_frame_ms_last,
-                        .m_avg_frame_ms = m_frame_avg,
-                        .m_max_frame_ms = m_frame_max,
-                        .m_frames = m_frame_count,
+                        .m_frame_ms = presentation.m_last_ms,
+                        .m_avg_frame_ms = presentation.m_average_ms,
+                        .m_max_frame_ms = presentation.m_max_ms,
+                        .m_budget_ms = budget,
+                        .m_frames = presentation.m_frames,
+                        .m_live_hz = presentation.m_live_hz,
+                        .m_redraw_hz = presentation.m_redraw_hz,
+                        .m_repeat_hz = presentation.m_repeat_hz,
+                        .m_drop_hz = presentation.m_drop_hz,
+                        .m_client_hz = presentation.m_client_hz,
+                        .m_world_hz = presentation.m_world_hz,
+                        .m_game_rate = measured / m_session.driver()->tickHz(),
                         // The latest independently delivered execution sample.
                         .m_main_ms = m_main_ms_last,
                         .m_render_ms = m_telemetry.laneExecuteMs(),
                         .m_p50_ms = frame_statistics.m_p50,
                         .m_p95_ms = frame_statistics.m_p95,
+                        .m_p99_ms = frame_statistics.m_p99,
                         .m_min_ms = frame_statistics.m_minimum,
                         .m_window_max_ms = frame_statistics.m_maximum,
                         .m_over_budget = frame_statistics.m_over_budget,
                         .m_window_samples = m_telemetry.widget().sampleCount(),
                         .m_window_def = static_cast<u32>(ui::PerformanceWidget::kWindow),
-                        .m_statistics_stale = false,
+                        .m_statistics_stale = not m_simulation.measured(),
+                        .m_stalled = m_session.driver()->matterStalled(),
                         .m_tick_hz = measured,
-                        .m_deferred_ticks = m_session.driver()->deferredTicks(),
+                        .m_deferred_ticks = m_simulation.deferredTicks(*m_session.driver(), now),
                         .m_held_slices = m_session.driver()->heldSlices(),
                         .m_requested_hz = requested_hz,
                         .m_tick_count = tick_count,
@@ -3371,7 +3380,6 @@ namespace demo {
                 .m_saved_screenshot_path = m_saved_screenshot_path,
             };
 
-            const auto display_snapshot = m_display_session.snapshot();
             const colony::ColonyUiFrame frame = colony::drawColonyUi(
                 view, display_snapshot, m_shortcut_rows, m_ui_state);
             m_terrain_chrome = frame.m_tool_chrome;
@@ -4108,6 +4116,12 @@ namespace demo {
                 m_simulation.suspend();
                 clearControlInput_();
                 if (edit_terrain and m_world_transition.m_phase == game::ESessionWorldPhase::complete) {
+                    // The next client update can already overlap a resident
+                    // tick. Arm the exercise recorder while the writer is idle.
+                    if (m_display_exercise) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->setTerrainBrushHistoryEnabled(true));
+                    }
+
                     selectTool_(m_ui_state.m_terrain_tool);
                 }
             } else {
@@ -4732,22 +4746,15 @@ namespace demo {
             // Pumped control slices observe/latch only. World/driver mutation
             // belongs to serviceSimulation, outside render admission and waits.
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::serviceControls_());
-            if (m_presentation.submitted() and renderLaneOwnsRenderer_()) {
-                // Drain during pacing too: the next display deadline can be
-                // much farther away than the owner taking this frame.
-                const auto completion = pumpRenderCompletions_();
-                if (completion and completion != std::errc::operation_canceled) {
-                    requestExit(completion);
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, completion);
-                }
-            }
 
             const auto boundary = m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt;
             if (boundary) {
                 publishPanelRows_();
             }
 
-            if (not boundary or m_initial_presentation or m_world_modal or m_workshop_open) {
+            if (not boundary or
+                m_initial_presentation or
+                ((m_world_modal or m_workshop_open) and not awaitingWorkshopPicture_())) {
                 return {};
             }
 
@@ -4776,20 +4783,6 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] TimeSpan minimumClientPeriod() const noexcept override {
-            // Pump controls and service completions during the wait. A fresh
-            // release can immediately replace the pending repeat.
-            if (m_presentation.submitted()) {
-                return TimeSpan{std::chrono::seconds{1}} / 60;
-            }
-
-            if (m_session.driver() and m_session.driver()->physicsPending()) {
-                return std::chrono::milliseconds{25};
-            }
-
-            return {};
-        }
-
         [[nodiscard]] std::optional<TimePoint> nextSimulationDeadline() const noexcept override {
             if (not m_simulation.scheduled() or m_session_service.active()) {
                 return std::nullopt;
@@ -4803,10 +4796,6 @@ namespace demo {
                 return m_matter_runtime.serviceReady() ? std::optional{TimePoint{}} : std::nullopt;
             }
 
-            if (m_presentation.reserved()) {
-                return m_presentation.deadline();
-            }
-
             const bool exclusive = m_session.driver() and m_session.driver()->matterServicePending();
             const bool retained_ready = m_delivery_cursor < m_retained_deliveries.size() and
                                         (not m_session.driver() or (not m_session.driver()->growthTailHeld() and
@@ -4815,31 +4804,91 @@ namespace demo {
                                                                                      : m_simulation.scheduled();
         }
 
+        // ------------------------------------------------------------------
+        // Stage the latest joint release before the next tick can seal it
+        // ------------------------------------------------------------------
+
+        [[nodiscard]] std::error_code publishScene_(const WorldBoundary boundary, const TimePoint now) {
+            auto &driver = *m_session.driver();
+            if (not m_world_frame_presented or
+                m_initial_presentation or
+                m_world_modal or
+                m_workshop_open or
+                driver.paused() or
+                not driver.matterAttached() or
+                not driver.particleView() or
+                m_grid_reset_pending or
+                m_inspection_capture_requested or
+                m_repro_capture_pending or
+                (m_repro_ticks and driver.tickCount() >= *m_repro_ticks) or
+                not game::canSelectSessionWorldView(m_world_transition) or
+                displayController().admissionSuspended()) {
+                return {};
+            }
+
+            auto &actors = m_presentation.beginActors();
+            auto &grid = beginGridStage();
+            colony::provisionLiveGridStage(
+                driver, m_present_full_refresh, liveTerrainMode_(), 0u, m_sim_presentation_scratch, grid);
+            const auto captured = colony::captureLiveGridStage(
+                getFrameIndex(), driver, m_present_full_refresh, liveTerrainMode_(), std::nullopt,
+                m_sim_presentation_scratch, grid);
+            if (captured == std::errc::no_buffer_space) {
+                return {}; // Keep the accepted picture and all unacknowledged edits.
+            }
+            PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
+            if (not grid.m_gpu_particles) {
+                return {};
+            }
+
+            const auto delay = TimeSpan{std::chrono::seconds{1}} / (driver.tickHz() * driver.speed());
+            m_presentation.sample(
+                boundary, driver.tickCount(), driver.lastCoverageRevision(), now, delay, driver.agentSummaries());
+            m_presentation.apply(*grid.m_gpu_particles);
+
+            actors.m_instances.reserve(
+                driver.agentSummaries().size() * (1u + colony::kMaxPathPts) +
+                2u * (driver.grid().chunksPerEdge() + 1u) +
+                8u * sim::kChunkCount);
+            const auto staged = m_actors.stageActors(
+                actors, driver, m_presentation, m_sim_presentation_scratch.m_present_chunks,
+                m_pan_controller ? m_pan_controller->getLogicalMetresPerPixel() : 0.5f, m_show_grid, m_show_highlight);
+            if (staged == std::errc::no_buffer_space) {
+                return {};
+            }
+            PPR_RETURN_ERROR_ON_FAIL(Demo, staged);
+
+            m_presentation.publish(boundary);
+            super_t::submitGridStage(std::move(grid), driver.lastCoverageRevision());
+            return {};
+        }
+
         [[nodiscard]] std::error_code updateDriver_(const TimeSpan elapsed, const TimePoint now) {
             const auto before = m_session.driver()->presentationBoundary();
+            const auto prior_tick = m_session.driver()->tickCount();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->update(elapsed));
+            if (auto *const trace = frameTrace(); trace and m_session.driver()->tickCount() != prior_tick) {
+                trace->main(
+                    {.m_event = "simulation",
+                        .m_phase = "commit",
+                        .m_reason = "joint",
+                        .m_frame = getFrameIndex(),
+                        .m_generation = m_session.driver()->worldGeneration(),
+                        .m_revision = m_session.driver()->tickCount(),
+                        .m_boundary = m_session.driver()->releasedBoundary().value_or(WorldBoundary{})});
+            }
+
             if (m_display_exercise) {
                 m_terrain_exercise.noteDriverUpdate();
             }
 
             if (const auto released = m_session.driver()->releasedBoundary(); released and released != before) {
                 publishPanelRows_();
-                publishPanelWorld_();
-
-                // Open a capture window near a drawable frame, leaving the
-                // other releases available for catch-up slices. A skipped
-                // client frame must never stop simulation indefinitely.
-                const auto viewport = getMainViewport();
-                if (m_world_frame_presented and
-                    (m_session.driver()->heldSlices() == 0u or m_session.driver()->paused()) and
-                    not m_world_modal and
-                    not m_workshop_open and
-                    not displayController().admissionSuspended() and
-                    viewport and
-                    not viewport->getWindow().m_iconified and
-                    cameraViewport_().isDrawable()) {
-                    m_presentation.reserve(*released, now, getTargetFrameTime().value_or(TimeSpan{}));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, publishScene_(*released, now));
+                if (m_world_frame_presented and not m_world_modal and not m_workshop_open) {
+                    refreshHover_();
                 }
+                publishPanelWorld_();
             }
 
             if (const auto rejected = m_session.driver()->takeEditRejection()) {
@@ -4943,13 +4992,6 @@ namespace demo {
                 m_resume_matter = false;
             }
 
-            // The owner revalidates the live permit at dequeue. Hold the
-            // exact release through CPU consumption once a frame uses it.
-            if (m_presentation.holding(
-                    m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt, now)) {
-                return {};
-            }
-
             // An owned door must reach its coordinator below: ordinary update
             // deliberately does nothing while that transaction quiesces Driver.
             if (m_session.driver() and
@@ -4970,12 +5012,9 @@ namespace demo {
                     }
                 }
 
-                // A completed tick yields to the presentation decision above.
-                // With no reservation, keep processing this service turn so
-                // deliveries and repro stops still precede the next slice.
+                // Deliveries and repro stops precede the next eligible tick.
                 if (not completing_tick or
                     m_session.driver()->physicsPending() or
-                    m_presentation.reserved() or
                     m_session.driver()->paused()) {
                     return {};
                 }
@@ -6009,31 +6048,41 @@ namespace demo {
             };
             std::optional<CpuSpan> tick_phase{};
             if (m_workshop_open) {
-                if (m_workshop_open) {
-                    clearControlInput_();
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::update(dt));
+                clearControlInput_();
+                PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::update(dt));
+                if (awaitingWorkshopPicture_()) {
+                    // The last tick before detachment may never have reached
+                    // the screen. Retained terrain cannot prove that boundary.
+                    auto &stage = beginGridStage();
+                    const auto captured = colony::captureLiveGridStage(
+                        getFrameIndex(), *m_session.driver(), m_present_full_refresh, liveTerrainMode_(), std::nullopt,
+                        m_sim_presentation_scratch, stage);
+                    if (captured == std::errc::no_buffer_space) {
+                        deferClientFrame();
+                    } else {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
+                        submitSessionGridStage_(std::move(stage));
+                    }
+                } else {
                     GridStagedFrame retained{};
                     retained.m_retain_content = true;
                     submitSessionGridStage_(std::move(retained));
-                    submitTriangleStage(TrianglePass::TriangleStagedFrame{});
-                    if (m_workshop_finish_pending) {
-                        std::ignore = drawWorldModal_();
-                    } else {
-                        drawWorkshop_();
-                    }
-
-                    if (m_workshop_game_phase == WorkshopGamePhase::generating) {
-                        std::ignore = drawWorldModal_();
-                    }
-
-                    return {};
                 }
+
+                submitTriangleStage(TrianglePass::TriangleStagedFrame{});
+                if (not m_workshop_finish_pending) {
+                    drawWorkshop_();
+                }
+                if (m_workshop_finish_pending or m_workshop_game_phase == WorkshopGamePhase::generating) {
+                    std::ignore = drawWorldModal_();
+                }
+
+                return {};
             }
-            // Phase: UI observation. Notice countdown + honest inter-frame
-            // timing first, so this frame's Performance section reports the
-            // dt this frame is about to run with.
+
+            // Notices use client time. Frame statistics use successful surface returns.
             tick_phase.emplace(m_observation_clock, tick_phases[0]);
-            observeFrame_(dt);
+            advanceNotice_(dt);
             tick_phase.reset();
 
             // Phase: selection/input. Validate the agent key and refresh an
@@ -6056,7 +6105,7 @@ namespace demo {
                     driver->agentSummaries());
             }
 
-            if (not driver or readable) {
+            if (not driver or readable or m_panel_world.m_generation == driver->worldGeneration()) {
                 refreshSelection_();
             }
 
@@ -6090,20 +6139,16 @@ namespace demo {
             }
 
             const auto boundary = m_session.driver()->presentationBoundary();
-            m_presentation.noteFrame(observation_begin);
-            if (m_presentation.submitted()) {
-                deferClientFrame();
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}, false));
-                return {};
-            }
-
             if (not boundary) {
-                GridStagedFrame frozen{};
-                frozen.m_retain_content = true;
-                frozen.m_ack_seed = m_session.driver()->worldGeneration();
-                frozen.m_particle_presentation = EParticlePresentation::held;
-                submitSessionGridStage_(std::move(frozen));
+                const auto writer = m_matter_runtime.worldWriterTicket();
+                auto &grid = gridStageForProvisioning();
+                if (not writer or
+                    not driver->physicsPending() or
+                    driver->matterStalled() or
+                    not m_presentation.take(*writer, grid, beginTriangleStage())) {
+                    submitSessionGridStage_({});
+                }
+
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
                 PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}, false));
                 return {};
@@ -6121,6 +6166,7 @@ namespace demo {
 
             // Capture the readable initial install or latest release, with its
             // world generation as the upload acknowledgement seed.
+            m_presentation.discardPending();
             auto &frame_stage = beginGridStage();
             const auto seeds = m_live_seed_boundary and
                                        m_live_seed_boundary == m_session.driver()->presentationBoundary()
@@ -6170,7 +6216,6 @@ namespace demo {
                     deferClientFrame();
                 } else {
                     PPR_RETURN_ERROR_ON_FAIL(Demo, debug_staged);
-                    m_presentation.submitted(*boundary, getFrameIndex());
                 }
             }
 

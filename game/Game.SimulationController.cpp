@@ -14,6 +14,10 @@ namespace pP::game {
 
     void SimulationController::schedule(
         const colony::ColonyDriver *const playable, const TimePoint now, const bool pending) noexcept {
+        if (playable) {
+            observe(*playable, now);
+        }
+
         if (pending) {
             // GPU readiness supersedes this retry.
             m_scheduled = now + std::chrono::milliseconds{1};
@@ -42,6 +46,7 @@ namespace pP::game {
         m_sample.reset();
         m_tick = 0u;
         m_hz = 0.0;
+        m_measured = false;
     }
 
     std::error_code SimulationController::select(
@@ -65,7 +70,7 @@ namespace pP::game {
         return TimeSpan{1 + (2 * period.count() - 1) / static_cast<TimeSpan::rep>(driver.speed())};
     }
 
-    Expected<TimeSpan> SimulationController::admit(const colony::ColonyDriver &driver, const TimePoint now) noexcept {
+    void SimulationController::observe(const colony::ColonyDriver &driver, const TimePoint now) noexcept {
         const auto tick = driver.tickCount();
         if (m_world != driver.worldGeneration() or tick < m_tick) {
             suspend();
@@ -74,9 +79,36 @@ namespace pP::game {
 
         if (driver.paused() or driver.matterStalled()) {
             suspend();
-            return TimeSpan{};
+            return;
         }
 
+        if (not m_sample) {
+            m_sample = now;
+            m_tick = tick;
+        }
+
+        const auto window = now - *m_sample;
+        if (window >= std::chrono::seconds{1}) {
+            m_hz = static_cast<double>(tick - m_tick) / time::seconds(window);
+            m_measured = true;
+            m_sample = now;
+            m_tick = tick;
+        }
+    }
+
+    double SimulationController::deferredTicks(const colony::ColonyDriver &driver, const TimePoint now) const noexcept {
+        const auto period = wallPeriod(driver);
+        const auto pending = m_anchor and
+                                     m_world == driver.worldGeneration() and
+                                     not driver.paused() and
+                                     not driver.matterStalled()
+                                 ? std::clamp(now - *m_anchor, TimeSpan{}, driver.nextTickDelay() + period)
+                                 : TimeSpan{};
+        return driver.deferredTicks() + time::seconds(pending) / time::seconds(period);
+    }
+
+    Expected<TimeSpan> SimulationController::admit(const colony::ColonyDriver &driver, const TimePoint now) noexcept {
+        observe(driver, now);
         if (not driver.admitsElapsed()) {
             return TimeSpan{};
         }
@@ -88,18 +120,6 @@ namespace pP::game {
         const auto elapsed = now - *m_anchor;
         if (elapsed < TimeSpan{}) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(SimulationLog, std::errc::invalid_argument);
-        }
-
-        if (not m_sample) {
-            m_sample = now;
-            m_tick = tick;
-        }
-
-        const auto window = now - *m_sample;
-        if (window >= std::chrono::seconds{1}) {
-            m_hz = static_cast<double>(tick - m_tick) / time::seconds(window);
-            m_sample = now;
-            m_tick = tick;
         }
 
         // Spend at most one tick per admission. The driver owns fractional

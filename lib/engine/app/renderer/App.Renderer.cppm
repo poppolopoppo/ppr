@@ -244,7 +244,7 @@ export namespace pP {
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
             bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt);
+            std::optional<GpuStageIdentity> timing = std::nullopt, TimePoint *present_return = nullptr);
 
         [[nodiscard]] std::error_code waitOnHost();
 
@@ -514,7 +514,7 @@ export namespace pP {
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
             bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt);
+            std::optional<GpuStageIdentity> timing = std::nullopt, TimePoint *present_return = nullptr);
 
         [[nodiscard]] std::error_code prepareSurfaceReadback_(rhi::ITexture &image);
         [[nodiscard]] Expected<std::shared_ptr<const SurfaceFramePixels>> completeSurfaceReadback_();

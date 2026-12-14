@@ -66,26 +66,11 @@ namespace pP::game::tests::detail {
     // live session pacing
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (presentation_tracks_identity_and_releases_only_matching_frames) {
+    PPR_UNIT_TEST (presentation_tracks_identity_and_rejects_stale_samples) {
         GamePresentation presentation;
         WorldBoundary boundary{1u, 2u, 3u, EWorldBoundaryPhase::released};
         const TimePoint start{};
         constexpr auto delay = std::chrono::milliseconds{10};
-        presentation.reserve(boundary, start, {});
-        presentation.submitted(boundary, 7u);
-        PPR_TEST_ASSERT(presentation.holding(boundary, start + std::chrono::seconds{1}));
-
-        RenderFrameResult result{};
-        result.m_frame_id = 7u;
-        result.m_reservation_epoch = 2u;
-        result.m_presented = true;
-        result.m_scene_source = EFrameSceneSource::live_ab;
-        result.m_world_boundary = boundary;
-        presentation.settle(result, 3u);
-        PPR_TEST_ASSERT(presentation.submitted());
-
-        presentation.settle(result, 2u);
-        PPR_TEST_ASSERT(not presentation.reserved());
 
         std::array<colony::AgentSummary, 1> agents{};
         agents[0].m_key = 12u;
@@ -104,10 +89,17 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(particles.m_previous_tick == 3u and particles.m_interpolation == 0.5f);
         PPR_TEST_ASSERT(presentation.pose(12u, 5.0f, 0.0f).m_x == 3.0f);
         PPR_TEST_ASSERT(presentation.pose(13u, 5.0f, 0.0f).m_x == 5.0f);
-        PPR_TEST_ASSERT(not presentation.allowRedraw(start, 60u, 50.0));
-        PPR_TEST_ASSERT(presentation.allowRedraw(start, 60u, 60.0));
-        PPR_TEST_ASSERT(not presentation.allowRedraw(start + delay, 60u, 60.0));
-        PPR_TEST_ASSERT(not presentation.allowRedraw(start + delay, 90u, 60.0));
+
+        RenderFrameResult result{};
+        result.m_reservation_epoch = 2u;
+        result.m_presented = true;
+        result.m_scene_source = EFrameSceneSource::released_ab;
+        result.m_world_boundary = boundary;
+        presentation.settle(result, 3u);
+        PPR_TEST_ASSERT(presentation.pose(12u, 5.0f, 0.0f).m_x == 3.0f);
+
+        presentation.settle(result, 2u);
+        PPR_TEST_ASSERT(presentation.pose(12u, 5.0f, 0.0f).m_x == 5.0f);
 
         presentation.sample(boundary, 4u, 1u, start + 3 * delay, delay, agents);
         presentation.apply(particles);
@@ -118,6 +110,45 @@ namespace pP::game::tests::detail {
         presentation.sample(boundary, 5u, 2u, start + 4 * delay, delay, agents);
         presentation.apply(particles);
         PPR_TEST_ASSERT(particles.m_interpolation == 1.0f);
+    };
+
+    PPR_UNIT_TEST (presentation_counts_returns_independently_of_updates_and_drops) {
+        GameTelemetry telemetry;
+        auto &widget = telemetry.widget();
+        widget.setFrameBudget(10.0f);
+        RenderFrameResult result{};
+        result.m_frame_id = 1u;
+        result.m_presented = true;
+        result.m_world_boundary = WorldBoundary{1u, 2u, 3u, EWorldBoundaryPhase::released};
+        result.m_scene_source = EFrameSceneSource::live_ab;
+        telemetry.observe(result);
+        PPR_TEST_ASSERT(widget.sampleCount() == 0u);
+
+        result.m_frame_id = 2u;
+        result.m_dropped = true;
+        result.m_present_return += std::chrono::milliseconds{5};
+        telemetry.observe(result);
+        PPR_TEST_ASSERT(widget.sampleCount() == 0u);
+
+        result.m_frame_id = 3u;
+        result.m_dropped = false;
+        result.m_scene_source = EFrameSceneSource::retained_c;
+        result.m_present_return += std::chrono::milliseconds{15};
+        telemetry.observe(result);
+        PPR_TEST_ASSERT(widget.sampleCount() == 1u and widget.framesPerSecond() == 50.0f);
+        PPR_TEST_ASSERT(widget.frameStatistics().m_over_budget == 1u);
+        widget.setFrameBudget(25.0f);
+        PPR_TEST_ASSERT(widget.frameStatistics().m_over_budget == 0u);
+
+        result.m_frame_id = 4u;
+        result.m_world_boundary = WorldBoundary{1u, 2u, 6u, EWorldBoundaryPhase::released};
+        result.m_scene_source = EFrameSceneSource::released_ab;
+        result.m_present_return += std::chrono::milliseconds{980};
+        telemetry.observe(result);
+        const auto &stats = telemetry.presentation();
+        PPR_TEST_ASSERT(stats.m_frames == 3u and stats.m_average_ms == 500.0f);
+        PPR_TEST_ASSERT(stats.m_world_hz == 1.0f);
+        PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
     PPR_UNIT_TEST (session_pacing_batches_game_time_and_excludes_paused_time) {
@@ -161,9 +192,16 @@ namespace pP::game::tests::detail {
 
         PPR_TEST_ASSERT(driver.speed() == 2u and driver.tickCount() == 26u);
         PPR_TEST_ASSERT(pacing.measuredHz() > 12.0 and pacing.measuredHz() < 13.0);
+        PPR_TEST_ASSERT(pacing.deferredTicks(driver, now) == 1.0);
         PPR_TEST_ASSERT(pacing.deadline(driver, now) <= now);
         service();
         PPR_TEST_ASSERT(pacing.deadline(driver, now) > now);
+
+        now += std::chrono::seconds{1};
+        pacing.schedule(&driver, now, true);
+        now += std::chrono::seconds{1};
+        pacing.schedule(&driver, now, true);
+        PPR_TEST_ASSERT(pacing.measured() and pacing.measuredHz() == 0.0);
 
         driver.setPaused(true);
         service();
@@ -1445,7 +1483,8 @@ namespace pP::game::tests {
     const UnitTest session_service = UnitTest::Named("session_service") / [](UnitTest::IRun &_) {
         _.recurse({
             detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
-            detail::presentation_tracks_identity_and_releases_only_matching_frames,
+            detail::presentation_tracks_identity_and_rejects_stale_samples,
+            detail::presentation_counts_returns_independently_of_updates_and_drops,
             detail::session_pacing_batches_game_time_and_excludes_paused_time,
             detail::retained_workshop_selection_follows_bundle_authority,
             detail::playable_capture_waits_for_first_present_ack_and_closed_progress,

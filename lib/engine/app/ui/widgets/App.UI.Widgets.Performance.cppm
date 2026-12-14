@@ -135,6 +135,7 @@ export namespace pP::ui {
 
         PerformanceWidget();
 
+        void setFrameBudget(float milliseconds) noexcept;
         void observeFrameInterval(u64 frame, float milliseconds) noexcept;
         void observeProfileScopes(u64 frame, const ProfileFrame &profile) noexcept;
         void noteFrameExecution(u64 frame, EFramePicture picture, EFrameReason reason = EFrameReason::none) noexcept;
@@ -180,7 +181,8 @@ export namespace pP::ui {
             TimingStatistics m_statistics{};
             u32 m_until_refresh{};
 
-            void observe(u64 frame, float milliseconds) noexcept;
+            void observe(u64 frame, float milliseconds, float budget) noexcept;
+            void refresh(float budget) noexcept;
             [[nodiscard]] std::optional<float> valueIfPresent(u64 frame) const noexcept;
             [[nodiscard]] float valueFor(u64 frame) const noexcept;
         };
@@ -250,6 +252,7 @@ export namespace pP::ui {
         std::vector<LaneEntry> m_lanes{};
         RingBuffer<FrameExecutionRecord, kWindow> m_frame_executions{};
         u32 m_next_color{};
+        float m_budget_ms{kBudgetMs};
 
         // Panel-local presentation state. Mutable because drawContents() is a
         // const view of the sampled data but owns its own interaction state.

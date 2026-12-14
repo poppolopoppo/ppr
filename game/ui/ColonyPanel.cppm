@@ -276,7 +276,10 @@ export namespace pP::colony {
         float m_frame_ms{};
         float m_avg_frame_ms{};
         float m_max_frame_ms{};
+        float m_budget_ms{};
         u64 m_frames{};
+        float m_live_hz{}, m_redraw_hz{}, m_repeat_hz{}, m_drop_hz{}, m_client_hz{}, m_world_hz{};
+        double m_game_rate{};
         /// Bounded game UI lane split (last values, ms): main-lane
         /// update-body wall on main plus render-lane last completed lane
         /// execution from RenderLane's display-only gauge. The inter-frame
@@ -285,18 +288,20 @@ export namespace pP::colony {
         float m_main_ms{};
         float m_render_ms{};
         /// Slice 6 windowed frame stats: bounded 240-sample ring of
-        /// inter-frame dt (ms, NOT GPU/present); percentiles are nearest-rank
+        /// successful surface return intervals (ms); percentiles are nearest-rank
         /// over the window, refreshed at most every 15 frames.
         /// m_window_def names the ring size.
         float m_p50_ms{};
         float m_p95_ms{};
+        float m_p99_ms{};
         float m_min_ms{};
         float m_window_max_ms{};
-        u64 m_over_budget{}; // samples above the 16.67ms reference, in-window
+        u64 m_over_budget{};
         u64 m_window_samples{}; // min(total pushes, m_window_def)
         u32 m_window_def{};
-        /// Failed observation refresh retains explicitly stale display values.
+        /// No complete simulation measurement window yet.
         bool m_statistics_stale{true};
+        bool m_stalled{};
         /// Completed ticks per wall second; m_sim_ms is tick * fixed period.
         double m_tick_hz{};
         double m_deferred_ticks{};

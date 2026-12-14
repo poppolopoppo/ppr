@@ -819,7 +819,9 @@ namespace pP::colony {
     std::error_code ColonyDriver::sealUpdate() {
         PPR_ASSERT(m_update and m_update->m_phase == EUpdatePhase::preflight);
         if (m_matter_runtime) {
-            PPR_RETURN_ERROR_ON_FAIL(ColonyMatter, m_matter_runtime->sealWorldBoundary(m_update->m_ticket));
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyMatter,
+                m_matter_runtime->sealWorldBoundary(m_update->m_ticket, m_update->m_mode == EUpdateMode::tick));
         }
 
         m_update->m_phase = EUpdatePhase::writer;

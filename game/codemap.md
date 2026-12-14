@@ -76,19 +76,22 @@ preview matching. The host applies authorized exits and world changes.
 the projected agent rings, brush, pin and footprint preview scratch.
 `GameActors` owns quad/material handles and stages bodies, paths and grid outlines.
 
-`Game.Presentation.*` reserves a drawable release on a 30 ms wall cadence
-or the slower display period. Unclaimed reservations expire; submitted
-frames wait for their own settlement. The application pacer pumps controls
-and rechecks simulation readiness while delaying redundant client work.
+Display settings pace the client. A joint release stages one replaceable
+grid/actor snapshot before the next tick. `Game.Presentation.*` hands it
+off at most once while that tick works on separate particle buffers. The
+lane checks the exact writer and source at enqueue and claim. The solver
+publishes on that same lane, retiring old world offers until main releases
+the joint boundary. Scene selection checks the particle epoch before GPU
+use. An expired view never grants access to reused buffers.
+Terrain dirt remains pending until matching consumption. The simulation
+does not wait for a frame acknowledgement to advance.
+
 Two game-owned pose samples drive marker, path, follow and pick coordinates.
-The renderer receives the previous tick and a bounded interpolation fraction
-with the current view. GridPass owns the matching GPU position history.
-Both use sampled releases, which may skip ticks. While the solver owns the
-next tick, an authorized released redraw can finish the sample without
-accessing the solver. Optional stationary redraws start at five per second
-and ramp up only while measured throughput stays within one tick/s of the
-request. Camera-driven redraws remain independent of this budget. Retained C
-repeats the last resolved picture.
+GridPass owns the matching GPU position history. Camera changes can redraw
+the renderer-owned released scene; retained C repeats the resolved picture.
+The performance panel samples successful surface returns, including repeats.
+`PPR_FRAME_TRACE=1` records `simulation/commit` with the joint tick in
+`revision`, separately from `presentC/return` and the visible boundary.
 
 When the session has a controlled actor, WASD supplies held fixed-tick commands
 ahead of camera input. Opposing directions cancel. Focus loss, UI keyboard capture,

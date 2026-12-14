@@ -1352,16 +1352,17 @@ namespace pP {
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented,
         std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
-        std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing) {
+        std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
+        TimePoint *const present_return) {
         return renderAndPresentImpl_(
-            window, passes, identity, presented, readback, image_acquired, readback_error, timing);
+            window, passes, identity, presented, readback, image_acquired, readback_error, timing, present_return);
     }
 
     std::error_code Renderer::renderAndPresentImpl_(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
-        bool *const image_acquired, std::error_code *const readback_error,
-        const std::optional<GpuStageIdentity> timing) {
+        bool *const image_acquired, std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
+        TimePoint *const present_return) {
         if (presented != nullptr) {
             *presented = false;
         }
@@ -1822,8 +1823,12 @@ namespace pP {
 
             PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, present_error);
         }
+        const bool success = not first_err and settlement == FrameSettlement::kSubmitted;
+        if (success and present_return) {
+            *present_return = m_clock->now();
+        }
         if (presented != nullptr) {
-            *presented = not first_err and settlement == FrameSettlement::kSubmitted;
+            *presented = success;
         }
 
         // Present is settled FIRST. Every failed wait/map/copy/unmap returns

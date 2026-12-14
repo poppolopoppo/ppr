@@ -10,31 +10,25 @@ import std;
 
 namespace pP::game {
     // ------------------------------------------------------------------
-    // Bounded live capture and repeat presentation
+    // Single-use committed scene handoff
     // ------------------------------------------------------------------
 
-    void GamePresentation::reserve(const WorldBoundary boundary, const TimePoint now, const TimeSpan target) noexcept {
-        if (m_scope != boundary.scope()) {
-            m_scope = boundary.scope();
-            m_next_capture = now;
-            m_target_hz = 0u;
+    bool GamePresentation::take(
+        const WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors) noexcept {
+        const auto pending = std::exchange(m_pending, std::nullopt);
+        const auto *const live = liveInput(grid.m_offer);
+        if (pending != writer.m_source or
+            not live or
+            live->m_boundary != writer.m_source or
+            not grid.m_gpu_particles or
+            not grid.m_gpu_particles->current()) {
+            return false;
         }
 
-        constexpr auto slice = TimeSpan{std::chrono::seconds{1}} / 60;
-        if (m_capture or now < m_next_capture or m_last_frame.value_or(now) + target > now + slice) {
-            return;
-        }
-
-        // Keep phase across late releases without replaying missed frames.
-        const auto cadence = std::max(TimeSpan{std::chrono::milliseconds{30}}, target);
-        m_capture = Capture{boundary, now + 2 * slice};
-        m_next_capture = now + cadence - (now - m_next_capture) % cadence;
-    }
-
-    void GamePresentation::submitted(const WorldBoundary boundary, const u64 frame) noexcept {
-        if (m_capture and m_capture->m_boundary == boundary and not submitted()) {
-            m_capture->m_frame = frame;
-        }
+        auto &world = std::get<WorldOffer>(grid.m_offer);
+        std::get<LiveInputPermit>(world.m_access).m_snapshot_writer_sequence = writer.m_sequence;
+        std::swap(actors, m_actors);
+        return true;
     }
 
     void GamePresentation::settle(const RenderFrameResult &result, const u64 epoch) noexcept {
@@ -46,55 +40,6 @@ namespace pP::game {
             result.m_world_boundary == m_current.m_boundary) {
             m_alpha = 1.0f;
         }
-
-        if (not submitted() or m_capture->m_frame != result.m_frame_id or result.m_reservation_epoch != epoch) {
-            return;
-        }
-
-        if (result.m_presented and
-            not result.m_error and
-            not result.m_dropped and
-            result.m_scene_source == EFrameSceneSource::live_ab and
-            result.m_world_boundary == m_capture->m_boundary) {
-            m_capture.reset();
-        } else {
-            m_capture->m_frame.reset();
-        }
-    }
-
-    bool GamePresentation::allowRedraw(const TimePoint now, const u32 target_hz, const double achieved_hz) noexcept {
-        // Probe spare capacity gradually. A missed simulation budget withdraws
-        // optional redraws immediately; camera changes still redraw normally.
-        if (target_hz != m_target_hz or achieved_hz + 1.0 < target_hz) {
-            m_target_hz = target_hz;
-            m_redraw_hz = 0u;
-            m_budget_review = now;
-            m_next_redraw = now;
-        }
-
-        if (target_hz == 0u or achieved_hz + 1.0 < target_hz or now < m_next_redraw or m_alpha >= 1.0f) {
-            return false;
-        }
-
-        if (now >= m_budget_review) {
-            m_redraw_hz = std::min(60u, m_redraw_hz + 5u);
-            m_budget_review = now + std::chrono::seconds{1};
-        }
-
-        m_next_redraw = now + TimeSpan{std::chrono::seconds{1}} / m_redraw_hz;
-        return true;
-    }
-
-    bool GamePresentation::holding(const std::optional<WorldBoundary> boundary, const TimePoint now) noexcept {
-        if (m_capture and (boundary != m_capture->m_boundary or (not submitted() and now >= m_capture->m_deadline))) {
-            m_capture.reset();
-        }
-
-        return reserved();
-    }
-
-    std::optional<TimePoint> GamePresentation::deadline() const noexcept {
-        return m_capture and not submitted() ? std::optional{m_capture->m_deadline} : std::nullopt;
     }
 
     // ------------------------------------------------------------------

@@ -77,9 +77,21 @@ export namespace pP::game {
     // Frame telemetry and asynchronous GPU stage correlation
     // ------------------------------------------------------------------
 
+    struct PresentationStatistics {
+        u64 m_frames{};
+        float m_last_ms{}, m_average_ms{}, m_max_ms{};
+        float m_live_hz{}, m_redraw_hz{}, m_repeat_hz{}, m_drop_hz{}, m_client_hz{}, m_world_hz{};
+    };
+
     class GameTelemetry {
         struct ProfileScopeBatch;
         std::optional<RenderExecutionSample> m_last_execution{};
+        std::optional<TimePoint> m_last_present{};
+        std::optional<WorldBoundary> m_last_boundary{};
+        TimePoint m_window_start{};
+        PresentationStatistics m_presentation{};
+        u32 m_live{}, m_redraw{}, m_repeat{}, m_dropped{}, m_updates{}, m_world_changes{};
+        void observePresentation_(const RenderFrameResult &result) noexcept;
 
         // Newest accepted scene submissions, used to attach the asynchronous
         // HRC lighting solve to the frame that produced it.
@@ -136,6 +148,10 @@ export namespace pP::game {
         void publishRenderScopes_(const RenderFrameResult &result) noexcept;
 
     public:
+        [[nodiscard]] const PresentationStatistics &presentation() const noexcept {
+            return m_presentation;
+        }
+
         [[nodiscard]] float laneExecuteMs() const noexcept {
             return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
                                     : 0.0f;

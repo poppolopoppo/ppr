@@ -89,6 +89,9 @@ export namespace pP {
     struct LiveInputPermit {
         WorldBoundary m_boundary{};
         StagingSlotLease m_slot{};
+        // A detached packet captured BEFORE this resident tick started.
+        // Only the owner lane may resolve its still-current committed buffers.
+        u64 m_snapshot_writer_sequence{};
 
         [[nodiscard]] bool operator==(const LiveInputPermit &) const noexcept = default;
     };
@@ -108,8 +111,6 @@ export namespace pP {
     struct WorldOffer {
         WorldScope m_scope{};
         std::variant<LiveInputPermit, ReleasedRedrawPermit, PictureReadOnly> m_access{};
-        // Client budget for an optional redraw with an unchanged camera.
-        bool m_advance_motion{};
 
         [[nodiscard]] static WorldOffer live(const WorldBoundary &boundary, const StagingSlotLease slot = {}) noexcept {
             return {boundary.scope(), LiveInputPermit{boundary, slot}};

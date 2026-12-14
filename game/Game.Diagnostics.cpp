@@ -246,7 +246,66 @@ namespace pP::game {
         }
     };
 
+    void GameTelemetry::observePresentation_(const RenderFrameResult &result) noexcept {
+        if (result.m_dropped or result.m_error) {
+            ++m_dropped;
+            return;
+        }
+        if (not result.m_presented) {
+            return;
+        }
+
+        const auto now = result.m_present_return;
+        auto &stats = m_presentation;
+        if (not m_last_present) {
+            m_last_present = now;
+            m_last_boundary = result.m_world_boundary;
+            m_window_start = now;
+            stats.m_frames = 1u;
+            m_updates = m_dropped = 0u;
+            return;
+        }
+        if (now <= *m_last_present) {
+            return;
+        }
+
+        const auto interval = now - *m_last_present;
+        m_last_present = now;
+        stats.m_last_ms = std::chrono::duration<float, std::milli>(interval).count();
+        stats.m_max_ms = std::max(stats.m_max_ms, stats.m_last_ms);
+        stats.m_average_ms += (stats.m_last_ms - stats.m_average_ms) / static_cast<float>(stats.m_frames);
+        ++stats.m_frames;
+        m_performance_widget.observeFrameInterval(result.m_frame_id, stats.m_last_ms);
+
+        if (result.m_world_boundary and result.m_world_boundary != m_last_boundary) {
+            ++m_world_changes;
+        }
+        m_last_boundary = result.m_world_boundary;
+
+        if (result.m_scene_source == EFrameSceneSource::live_ab) {
+            ++m_live;
+        } else if (result.m_scene_source == EFrameSceneSource::released_ab) {
+            ++m_redraw;
+        } else if (result.m_scene_source == EFrameSceneSource::retained_c) {
+            ++m_repeat;
+        }
+
+        const auto window = now - m_window_start;
+        if (window >= std::chrono::seconds{1}) {
+            const auto rate = [seconds = std::chrono::duration<float>(window).count()](
+                                  u32 &count) { return static_cast<float>(std::exchange(count, 0u)) / seconds; };
+            stats.m_live_hz = rate(m_live);
+            stats.m_redraw_hz = rate(m_redraw);
+            stats.m_repeat_hz = rate(m_repeat);
+            stats.m_drop_hz = rate(m_dropped);
+            stats.m_client_hz = rate(m_updates);
+            stats.m_world_hz = rate(m_world_changes);
+            m_window_start = now;
+        }
+    }
+
     void GameTelemetry::observe(const RenderFrameResult &result) {
+        observePresentation_(result);
         observeGpuTimings_(result);
         if (result.m_hrc_timing) {
             publishLightingScopes_(*result.m_hrc_timing);
@@ -539,6 +598,8 @@ namespace pP::game {
     }
 
     void GameTelemetry::publishMain(const u64 frame, const float total, const std::span<const float> phases) noexcept {
+        ++m_updates;
+
         static constexpr std::array<std::string_view, kMainTickPhaseCount> kPhaseIds{
             "main.phase.ui", "main.phase.input", "main.phase.sim", "main.phase.panel"};
 

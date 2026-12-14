@@ -1515,8 +1515,7 @@ namespace pP::colony {
             char help[256]{};
 
             std::snprintf(
-                help, sizeof(help),
-                "Inter-frame delta, never GPU or present time. %u-sample ring with nearest-rank percentiles; %s.",
+                help, sizeof(help), "Time between successful surface returns, including repeats. %u-sample ring; %s.",
                 perf.m_window_def,
                 perf.m_gpu_validation ? "GPU validation on (expect slower frames than Release)"
                                       : "GPU validation off (pass --gpu-validation to enable)");
@@ -1529,22 +1528,26 @@ namespace pP::colony {
                 std::snprintf(value, sizeof(value), "%.2f ms", static_cast<double>(perf.m_max_frame_ms));
                 textRow("Max (since launch)", value);
                 std::snprintf(
-                    value, sizeof(value), "total %.2f ms · main %.2f ms · render (lane) %.2f ms",
-                    static_cast<double>(perf.m_frame_ms), static_cast<double>(perf.m_main_ms),
+                    value, sizeof(value), "main %.2f ms · render (lane) %.2f ms", static_cast<double>(perf.m_main_ms),
                     static_cast<double>(perf.m_render_ms));
-                textRow("Split", value);
+                textRow("Latest CPU", value);
                 std::snprintf(
                     value, sizeof(value), "%llu since launch", static_cast<unsigned long long>(perf.m_frames));
                 textRow("Frames", value);
                 std::snprintf(
-                    value, sizeof(value), "min %.2f · p50 %.2f · p95 %.2f · max %.2f ms",
+                    value, sizeof(value), "min %.2f · p50 %.2f · p95 %.2f · p99 %.2f · max %.2f ms",
                     static_cast<double>(perf.m_min_ms), static_cast<double>(perf.m_p50_ms),
-                    static_cast<double>(perf.m_p95_ms), static_cast<double>(perf.m_window_max_ms));
+                    static_cast<double>(perf.m_p95_ms), static_cast<double>(perf.m_p99_ms),
+                    static_cast<double>(perf.m_window_max_ms));
                 textRow("Window", value);
-                std::snprintf(
-                    value, sizeof(value), "%llu in window above 16.67 ms",
-                    static_cast<unsigned long long>(perf.m_over_budget));
-                textRow("Over", value);
+                if (perf.m_budget_ms > 0.0f) {
+                    std::snprintf(
+                        value, sizeof(value), "%llu in window above %.2f ms",
+                        static_cast<unsigned long long>(perf.m_over_budget), static_cast<double>(perf.m_budget_ms));
+                    textRow("Over", value);
+                } else {
+                    textRow("Budget", "No known deadline · charts use 60 Hz reference");
+                }
                 std::snprintf(
                     value, sizeof(value), "%llu/%u in window", static_cast<unsigned long long>(perf.m_window_samples),
                     perf.m_window_def);
@@ -1557,7 +1560,9 @@ namespace pP::colony {
                 std::snprintf(value, sizeof(value), "%u ticks/s", perf.m_requested_hz);
                 textRow("Requested", value);
                 std::snprintf(value, sizeof(value), "%.1f ticks/s (wall clock)", perf.m_tick_hz);
-                textRow("Completed", value);
+                textRow("Completed", perf.m_statistics_stale ? "—" : value);
+                std::snprintf(value, sizeof(value), "%.2f game s/s", perf.m_game_rate);
+                textRow("Game clock", perf.m_statistics_stale ? "—" : value);
 
                 std::snprintf(
                     value, sizeof(value), "%u held + %.2f deferred", perf.m_held_slices, perf.m_deferred_ticks);
@@ -1567,8 +1572,12 @@ namespace pP::colony {
                 textRow("Ticks", value);
                 std::snprintf(value, sizeof(value), "%.1f ms", static_cast<double>(perf.m_sim_ms));
                 textRow("Simulated", value);
-                if (perf.m_paused or not perf.m_rate_limited) {
-                    textRow("State", perf.m_paused ? "Paused" : "Running");
+                if (perf.m_stalled) {
+                    textRow("State", "Stalled");
+                } else if (perf.m_paused or perf.m_statistics_stale) {
+                    textRow("State", perf.m_paused ? "Paused" : "Measuring");
+                } else if (not perf.m_rate_limited) {
+                    textRow("State", "Running");
                 } else {
                     // Name the unmet rate: a stalled mode must never read as success.
                     std::snprintf(
@@ -1581,8 +1590,20 @@ namespace pP::colony {
             }
 
             sectionHeader(
-                "Presentation", "Instantaneous, not totals. Submitted is this frame's; the rest are live values.");
+                "Presentation",
+                "Rates over the last completed second. Live scenes can show the same tick more than once.");
             if (beginLabelTable("##perf_presentation", label_width)) {
+                std::snprintf(
+                    value, sizeof(value), "%.1f updates/s · %.1f drops/s", static_cast<double>(perf.m_client_hz),
+                    static_cast<double>(perf.m_drop_hz));
+                textRow("Client", value);
+                std::snprintf(
+                    value, sizeof(value), "%.1f live · %.1f redraw · %.1f repeat", static_cast<double>(perf.m_live_hz),
+                    static_cast<double>(perf.m_redraw_hz), static_cast<double>(perf.m_repeat_hz));
+                textRow("Pictures/s", value);
+                std::snprintf(value, sizeof(value), "%.1f changes/s", static_cast<double>(perf.m_world_hz));
+                textRow("Visible world", value);
+
                 std::snprintf(value, sizeof(value), "%u / %u chunks", perf.m_submitted_chunks, perf.m_total_chunks);
                 textRow("Submitted", value);
                 std::snprintf(value, sizeof(value), "%u tiles", perf.m_staged_tiles);

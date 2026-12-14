@@ -169,7 +169,8 @@ namespace pP {
                     window_snapshot, passes, packet_surface, &out_result.m_presented,
                     capture ? &out_result.m_surface_pixels : nullptr, &image_acquired,
                     capture ? &out_result.m_surface_capture_error : nullptr,
-                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent});
+                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent},
+                    &out_result.m_present_return);
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {

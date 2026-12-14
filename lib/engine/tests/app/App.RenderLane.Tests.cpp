@@ -971,9 +971,33 @@ namespace pP::tests::detail {
 
             const WorldBoundary successor{27u, 32u, 1u, EWorldBoundaryPhase::released};
             const WorldUpdateTicket second{successor, 3u};
+            const auto snapshot = [&](const WorldUpdateTicket &ticket) {
+                auto request = makeRequest(2u);
+                offerLive(request, ticket.m_source);
+                request.m_grid_stage.m_gpu_particles.emplace();
+                auto &world = std::get<WorldOffer>(request.m_grid_stage.m_offer);
+                std::get<LiveInputPermit>(world.m_access).m_snapshot_writer_sequence = ticket.m_sequence;
+                return lane.submitFrame(std::move(request));
+            };
+
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(second));
+            PPR_TEST_ASSERT(snapshot(second) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(lane.releaseWorldBoundary(first) == std::errc::invalid_argument);
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(second));
+
+            const WorldUpdateTicket tick{{27u, 32u, 3u, EWorldBoundaryPhase::released}, 4u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(tick, true));
+            PPR_TEST_ASSERT(submit_live(tick.m_source) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(snapshot({tick.m_source, 5u}) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(not snapshot(tick));
+            Array<RenderFrameResult> results{};
+            PPR_TEST_ASSERT(awaitResult(lane, 2u, results));
+            PPR_TEST_ASSERT(reads.load() == 1u);
+
+            lane.noteTickPublication(tick);
+            PPR_TEST_ASSERT(snapshot(tick) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(tick));
+            PPR_TEST_ASSERT(snapshot(tick) == std::errc::device_or_resource_busy);
         };
 
         PPR_UNIT_TEST (released_scene_offer_cannot_cross_the_writer_release) {

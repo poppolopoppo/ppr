@@ -63,7 +63,7 @@ namespace pP::ui {
         // timing summaries, palette and shared presentation helpers
         // ------------------------------------------------------------------
 
-        [[nodiscard]] TimingStatistics summarize(const std::span<const float> samples) noexcept {
+        [[nodiscard]] TimingStatistics summarize(const std::span<const float> samples, const float budget) noexcept {
             std::array<float, PerformanceWidget::kWindow> scratch{};
             const auto p50 = percentile_nearest_rank(samples, scratch, 0.50f);
             const auto p95 = percentile_nearest_rank(samples, scratch, 0.95f);
@@ -76,8 +76,8 @@ namespace pP::ui {
                 .m_p99 = *p99,
                 .m_minimum = scratch.front(),
                 .m_maximum = scratch[samples.size() - 1u],
-                .m_over_budget = static_cast<u64>(std::ranges::count_if(
-                    samples, [](const float value) { return value > PerformanceWidget::kBudgetMs; }))};
+                .m_over_budget = static_cast<u64>(
+                    std::ranges::count_if(samples, [budget](const float value) { return value > budget; }))};
         }
 
         [[nodiscard]] std::string_view trimLeadingSpaces(std::string_view text) noexcept {
@@ -162,20 +162,20 @@ namespace pP::ui {
         }
 
         [[nodiscard]] const char *classifyStatus(
-            const float frame, const float render, const float wait, const float gpu) noexcept {
+            const float frame, const float render, const float wait, const float gpu, const float budget) noexcept {
             if (frame <= 0.0f and render <= 0.0f and gpu <= 0.0f) {
                 return "no data";
             }
             if (wait > 0.30f * render and wait > 0.4f) {
                 return "wait-bound";
             }
-            if (gpu > PerformanceWidget::kBudgetMs * 0.90f) {
+            if (gpu > budget * 0.90f) {
                 return "GPU-bound";
             }
-            if (render > PerformanceWidget::kBudgetMs * 0.85f) {
+            if (render > budget * 0.85f) {
                 return "CPU-bound";
             }
-            if (frame > PerformanceWidget::kBudgetMs) {
+            if (frame > budget) {
                 return "frame-bound";
             }
             return "steady";
@@ -191,7 +191,8 @@ namespace pP::ui {
         m_lanes.reserve(8u);
     }
 
-    void PerformanceWidget::ScopeHistory::observe(const u64 frame, const float milliseconds) noexcept {
+    void PerformanceWidget::ScopeHistory::observe(
+        const u64 frame, const float milliseconds, const float budget) noexcept {
         PPR_ASSERT(std::isfinite(milliseconds) and milliseconds >= 0.0f);
         if (not std::isfinite(milliseconds) or milliseconds < 0.0f) {
             return;
@@ -211,15 +212,24 @@ namespace pP::ui {
         m_frames.pushBackAssumeNotFull(frame);
 
         if (m_until_refresh == 0u or m_samples.size() <= 16u) {
-            std::array<float, kWindow> values{};
-            for (std::size_t index = 0u; index < m_samples.size(); ++index) {
-                values[index] = m_samples[index];
-            }
-            m_statistics = summarize(std::span{values}.first(m_samples.size()));
-            m_until_refresh = 14u;
+            refresh(budget);
         } else {
             --m_until_refresh;
         }
+    }
+
+    void PerformanceWidget::ScopeHistory::refresh(const float budget) noexcept {
+        if (m_samples.size() == 0u) {
+            return;
+        }
+
+        std::array<float, kWindow> values{};
+        for (std::size_t index = 0u; index < m_samples.size(); ++index) {
+            values[index] = m_samples[index];
+        }
+
+        m_statistics = summarize(std::span{values}.first(m_samples.size()), budget);
+        m_until_refresh = 14u;
     }
 
     std::optional<float> PerformanceWidget::ScopeHistory::valueIfPresent(const u64 frame) const noexcept {
@@ -240,11 +250,18 @@ namespace pP::ui {
         return 0.0f;
     }
 
+    void PerformanceWidget::setFrameBudget(const float milliseconds) noexcept {
+        if (milliseconds > 0.0f and std::isfinite(milliseconds) and milliseconds != m_budget_ms) {
+            m_budget_ms = milliseconds;
+            m_frame.refresh(milliseconds);
+        }
+    }
+
     void PerformanceWidget::observeFrameInterval(const u64 frame, const float milliseconds) noexcept {
         if (m_paused) {
             return;
         }
-        m_frame.observe(frame, milliseconds);
+        m_frame.observe(frame, milliseconds, m_budget_ms);
     }
 
     PerformanceWidget::ScopeEntry *PerformanceWidget::findScope(const std::string_view id) noexcept {
@@ -339,7 +356,7 @@ namespace pP::ui {
         for (const ProfileScopeSample &sample: profile.m_scopes) {
             ScopeEntry *const scope = ensureScope(sample);
             scope->m_last = sample.m_milliseconds;
-            scope->m_history.observe(frame, sample.m_milliseconds);
+            scope->m_history.observe(frame, sample.m_milliseconds, m_budget_ms);
         }
     }
 
@@ -462,7 +479,7 @@ namespace pP::ui {
                 }
             }
         }
-        return count == 0u ? TimingStatistics{} : summarize(std::span{values}.first(count));
+        return count == 0u ? TimingStatistics{} : summarize(std::span{values}.first(count), m_budget_ms);
     }
 
     float PerformanceWidget::lastScopeValue(const std::string_view id) const noexcept {
@@ -728,8 +745,9 @@ namespace pP::ui {
         const float wait = scopeValueFor(kRenderWaitScopeId, frame_id);
         const float gpu = laneTotalFor(kGpuLaneId, frame_id);
         ImGui::TextColored(
-            theme::kAccent.vec4(), "%d FPS - %s (CPU %5.2fms)", static_cast<int>(std::lround(framesPerSecond())),
-            classifyStatus(frame, render, wait, gpu), static_cast<double>(render));
+            theme::kAccent.vec4(), "%d FPS · #%llu %s (render CPU %5.2fms)",
+            static_cast<int>(std::lround(framesPerSecond())), static_cast<unsigned long long>(frame_id),
+            classifyStatus(frame, render, wait, gpu, m_budget_ms), static_cast<double>(render));
         ImGui::SameLine();
         ImGui::TextDisabled("%5.2f ms", static_cast<double>(frame));
 
@@ -761,11 +779,11 @@ namespace pP::ui {
                 const TimingStatistics statistics = laneStatistics(lane.m_id);
                 ImGui::TextDisabled("%s", lane.m_label.c_str());
                 ImGui::TextColored(
-                    current > kBudgetMs ? theme::kError.vec4() : theme::kTextSecondary.vec4(), "%5.2f ms",
+                    current > m_budget_ms ? theme::kError.vec4() : theme::kTextSecondary.vec4(), "%5.2f ms",
                     static_cast<double>(current));
                 std::snprintf(
                     sub, sizeof(sub), "p95 %5.2f (%3.0f%%)", static_cast<double>(statistics.m_p95),
-                    static_cast<double>(statistics.m_p95 / kBudgetMs * 100.0f));
+                    static_cast<double>(statistics.m_p95 / m_budget_ms * 100.0f));
                 ImGui::TextDisabled("%s", sub);
             }
 
@@ -840,7 +858,7 @@ namespace pP::ui {
         }
 
         const float ceiling = std::max(
-            kBudgetMs * 1.05f, std::min(m_frame.m_statistics.m_p95 * 1.25f, kBudgetMs * 1.6f));
+            m_budget_ms * 1.05f, std::min(m_frame.m_statistics.m_p95 * 1.25f, m_budget_ms * 1.6f));
         constexpr float plot_height = 110.0f;
         constexpr float axis_gutter = 40.0f;
         ImGui::Dummy(ImVec2{width, plot_height});
@@ -975,7 +993,7 @@ namespace pP::ui {
 
     void PerformanceWidget::drawWaterfall(const float width, const bool header) const {
         const u64 frame_id = displayedFrame();
-        float axis_max = kBudgetMs;
+        float axis_max = m_budget_ms;
         for (const LaneEntry &lane: m_lanes) {
             axis_max = std::max(axis_max, laneTotalFor(lane.m_id, frame_id));
         }
@@ -1148,7 +1166,7 @@ namespace pP::ui {
             row += 1.0f;
         }
 
-        const float deadline = x_for(kBudgetMs);
+        const float deadline = x_for(m_budget_ms);
         addDashedLine(
             list, ImVec2{deadline, origin.y + 2.0f}, ImVec2{deadline, origin.y + height - 2.0f}, kBudgetColor, 5.0f,
             1.0f);
@@ -1206,7 +1224,7 @@ namespace pP::ui {
             ImGui::TextDisabled(
                 "%zuff Exec: %zu live - %zu retained - %zu rejected - %zu no world - budget %.2f ms",
                 std::min(kWindowSizes[m_window_choice], m_frame_executions.size()), live, retained, rejected, absent,
-                static_cast<double>(kBudgetMs));
+                static_cast<double>(m_budget_ms));
 
             if (m_mode == EPerformanceMode::compact) {
                 ImGui::TextDisabled("Click [Raw Tables] above to inspect all passes, baselines & subsystems.");
@@ -1320,7 +1338,7 @@ namespace pP::ui {
                 ImGui::TableNextColumn();
                 ImGui::Text("%7.3f ms", static_cast<double>(row.m_statistics.m_maximum));
                 ImGui::TableNextColumn();
-                const float share = std::clamp(row.m_current / kBudgetMs, 0.0f, 1.0f);
+                const float share = std::clamp(row.m_current / m_budget_ms, 0.0f, 1.0f);
                 ImGui::ProgressBar(share, ImVec2{70.0f, 8.0f}, "");
                 ImGui::SameLine();
                 ImGui::Text("%5.1f%%", static_cast<double>(share * 100.0f));
@@ -1345,7 +1363,7 @@ namespace pP::ui {
             const float delta = row.m_current - row.m_statistics.m_p50;
             file << '"' << row.m_label << "\"," << row.m_category << ',' << row.m_statistics.m_p50 << ','
                  << row.m_current << ',' << delta << ',' << row.m_statistics.m_p95 << ',' << row.m_statistics.m_maximum
-                 << ',' << (row.m_current / kBudgetMs) << '\n';
+                 << ',' << (row.m_current / m_budget_ms) << '\n';
         }
         return static_cast<bool>(file);
     }

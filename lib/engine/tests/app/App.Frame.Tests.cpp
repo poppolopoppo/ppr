@@ -795,11 +795,6 @@ namespace pP::tests::detail {
 
             std::optional<TimePoint> m_deadline{};
             Array<TimePoint> m_services{};
-            TimeSpan m_repeat_period{};
-
-            [[nodiscard]] TimeSpan minimumClientPeriod() const noexcept override {
-                return m_deadline ? m_repeat_period : TimeSpan{};
-            }
 
             [[nodiscard]] std::optional<TimePoint> nextSimulationDeadline() const noexcept override {
                 return m_deadline;
@@ -812,7 +807,7 @@ namespace pP::tests::detail {
             }
         };
 
-        PPR_UNIT_TEST (fresh_service_replaces_repeat_without_bypassing_display_cap) {
+        PPR_UNIT_TEST (pending_simulation_does_not_extend_display_period) {
             PaceSpyClock clock{};
             auto platform = std::make_unique<PaceSpyPlatform>();
             platform->m_clock = &clock;
@@ -823,7 +818,6 @@ namespace pP::tests::detail {
             };
 
             client.setTargetFrameRate(20);
-            client.m_repeat_period = std::chrono::milliseconds{100};
             client.m_deadline = TimePoint{} + std::chrono::milliseconds{30};
 
             TimeSpan dt{};
@@ -834,8 +828,12 @@ namespace pP::tests::detail {
 
             client.m_deadline = clock.m_now + std::chrono::milliseconds{70};
             PPR_TEST_ASSERT(not client.advanceClock_(&dt));
+            PPR_TEST_ASSERT(client.m_services.size() == 1u);
+            PPR_TEST_ASSERT(dt == std::chrono::milliseconds{50});
+
+            PPR_TEST_ASSERT(not client.advanceClock_(&dt));
             PPR_TEST_ASSERT(client.m_services.size() == 2u);
-            PPR_TEST_ASSERT(dt == std::chrono::milliseconds{70});
+            PPR_TEST_ASSERT(dt == std::chrono::milliseconds{50});
         };
 
         PPR_UNIT_TEST (simulation_deadline_preserves_cap_and_services_final_sleep) {
@@ -1018,7 +1016,7 @@ namespace pP::tests {
             detail::FrameStages::display_settings_before_initialization_retain_presentation_request,
             detail::FrameStages::editor_blur_enable_refocus_activates_throttle,
             detail::FrameStages::preset_exit_stops_clock_admission,
-            detail::FrameStages::fresh_service_replaces_repeat_without_bypassing_display_cap,
+            detail::FrameStages::pending_simulation_does_not_extend_display_period,
             detail::FrameStages::simulation_deadline_preserves_cap_and_services_final_sleep,
             detail::FrameStages::uncapped_simulation_service_needs_no_target_or_native_wait,
             detail::FrameStages::run_returns_shutdown_error_on_graceful_exit,

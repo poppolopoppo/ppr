@@ -35,15 +35,7 @@ namespace pP {
             const auto &accepted = *available.m_accepted;
             const auto &source = accepted.m_source;
             const auto &boundary = source.m_content.m_boundary;
-            // Only a validated writer permit can advance the accepted sample.
-            // With no backing, C remains a safe fallback even during motion.
-            const bool advance = world.m_advance_motion and
-                                 source.m_motion_pending and
-                                 redraw and
-                                 available.m_released == redraw->m_scene and
-                                 redraw->m_scene.m_content.scope() == world.m_scope;
-            if (not advance and
-                boundary and
+            if (boundary and
                 boundary->isBound() and
                 boundary->scope() == world.m_scope and
                 (not live or boundary->m_released_sequence <= live->m_boundary.m_released_sequence) and

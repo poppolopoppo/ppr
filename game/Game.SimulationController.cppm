@@ -19,8 +19,10 @@ export namespace pP::game {
         std::optional<TimePoint> m_sample{};
         u64 m_world{}, m_tick{};
         double m_hz{};
+        bool m_measured{};
 
         [[nodiscard]] static TimeSpan wallPeriod(const colony::ColonyDriver &driver) noexcept;
+        void observe(const colony::ColonyDriver &driver, TimePoint now) noexcept;
 
     public:
         void start() noexcept {
@@ -45,6 +47,11 @@ export namespace pP::game {
             colony::ColonyDriver &driver, u32 speed, std::optional<TimePoint> now) noexcept;
         [[nodiscard]] Expected<TimeSpan> admit(const colony::ColonyDriver &driver, TimePoint now) noexcept;
         [[nodiscard]] TimePoint deadline(const colony::ColonyDriver &driver, TimePoint now) const noexcept;
+
+        [[nodiscard]] double deferredTicks(const colony::ColonyDriver &driver, TimePoint now) const noexcept;
+        [[nodiscard]] bool measured() const noexcept {
+            return m_measured;
+        }
 
         [[nodiscard]] double measuredHz() const noexcept {
             return m_hz;

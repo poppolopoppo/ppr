@@ -508,7 +508,7 @@ namespace pP::game {
     /// failures return through update without consuming unfinished watches.
     std::error_code DisplaySession::poll(const float dt_seconds) noexcept {
         try {
-            if (m_ui_state.m_display_open) {
+            if (m_ui_state.m_display_open or m_ui_state.m_performance_open) {
                 m_display_monitor_age += dt_seconds;
                 if (m_display_monitor_age >= game::kDisplayMonitorRefreshSeconds) {
                     if (const std::error_code error = refreshMonitors()) {

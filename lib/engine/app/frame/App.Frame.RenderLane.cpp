@@ -511,8 +511,24 @@ namespace pP {
         }
 
         const auto boundary = m_world_boundary.value_or(m_editor_boundary);
+        if (m_world_writer and m_tick_phase == ETickPhase::published) {
+            return ERenderFrameDrop::stale_boundary;
+        }
+
         if (const auto *const live = std::get_if<LiveInputPermit>(&world->m_access)) {
-            if (m_world_writer) {
+            if (live->m_snapshot_writer_sequence != 0u) {
+                // The solver only writes its working rows during a tick.
+                // Publication and scene encoding are serialized on this lane;
+                // liveSceneReady_ checks the epoch again before any GPU read.
+                if (m_tick_phase != ETickPhase::pending or
+                    not m_world_writer or
+                    m_world_writer->m_source != live->m_boundary or
+                    m_world_writer->m_sequence != live->m_snapshot_writer_sequence or
+                    not request.m_grid_stage.m_gpu_particles or
+                    m_released_scene_revoked) {
+                    return ERenderFrameDrop::stale_boundary;
+                }
+            } else if (m_world_writer) {
                 return ERenderFrameDrop::writer_sealed;
             }
 
@@ -692,7 +708,7 @@ namespace pP {
         return {};
     }
 
-    std::error_code RenderLane::sealWorldBoundary(const WorldUpdateTicket &ticket) {
+    std::error_code RenderLane::sealWorldBoundary(const WorldUpdateTicket &ticket, const bool resident_tick) {
         const std::lock_guard guard{m_sync_mutex};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldControls, not m_world_writer and
@@ -702,7 +718,15 @@ namespace pP {
                                : std::make_error_code(std::errc::invalid_argument));
 
         m_world_writer = ticket;
+        m_tick_phase = resident_tick ? ETickPhase::pending : ETickPhase::none;
         return {};
+    }
+
+    void RenderLane::noteTickPublication(const WorldUpdateTicket &ticket) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        if (m_world_writer == ticket and m_tick_phase == ETickPhase::pending) {
+            m_tick_phase = ETickPhase::published;
+        }
     }
 
     std::error_code RenderLane::releaseWorldBoundary(const WorldUpdateTicket &ticket) {
@@ -1514,8 +1538,20 @@ namespace pP {
         bool writer_sealed{};
         {
             const std::lock_guard guard{m_sync_mutex};
-            // Only a live scene reader claims the boundary; a retained
-            // picture can execute without joining the writer transaction.
+            // A preceding detached frame can replace the redraw backing while
+            // this camera request waits. Refresh only within the same writer;
+            // never carry a permit across a release, edit or rebind.
+            if (m_tick_phase == ETickPhase::pending) {
+                auto *const world = std::get_if<WorldOffer>(&handle.request().m_grid_stage.m_offer);
+                auto *const redraw = world ? std::get_if<ReleasedRedrawPermit>(&world->m_access) : nullptr;
+                if (redraw) {
+                    if (const auto latest = releasedRedrawPermitLocked_(redraw->m_writer);
+                        latest and latest->m_scene.m_content == redraw->m_writer.m_source) {
+                        *redraw = *latest;
+                    }
+                }
+            }
+
             rejected = frameAdmission_(*holder);
             if (m_frame_trace) {
                 writer_sealed = m_world_writer.has_value();

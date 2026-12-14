@@ -294,7 +294,7 @@ export namespace pP::colony {
         [[nodiscard]] u64 deviceOwnerId() const noexcept;
         [[nodiscard]] bool quarantined() const noexcept;
         [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
-        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket, bool resident_tick);
         [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
         [[nodiscard]] std::optional<WorldUpdateTicket> worldWriterTicket() const noexcept {
             return m_world_writer;

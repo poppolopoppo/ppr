@@ -464,6 +464,8 @@ export namespace pP {
         // Active-presentation elapsed value this attempt consumed (echo of the
         // packet capture value, never a lane clock read).
         TimeSpan m_active_elapsed{};
+        // Surface return on the owner clock, independent of later result delivery.
+        TimePoint m_present_return{};
         // Exact frame-fence retirement wait accumulated while executing this
         // frame (subset of the execution sample, zero when nothing blocked).
         TimeSpan m_gpu_wait{};
@@ -723,7 +725,10 @@ export namespace pP {
             std::unique_ptr<RenderLaneContinuation> &operation);
 
         [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
-        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket, bool resident_tick = false);
+        // The committed solver rows have changed, but main has not yet
+        // released the joint boundary. Retire offers for the old ticket.
+        void noteTickPublication(const WorldUpdateTicket &ticket) noexcept;
         [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
         void setEditorBoundary(WorldBoundary boundary) noexcept;
         [[nodiscard]] std::optional<ReleasedRedrawPermit> releasedRedrawPermit(
@@ -940,6 +945,12 @@ export namespace pP {
         std::optional<ReleasedSceneStamp> m_released_scene_admission{};
         SurfaceIdentity m_scene_surface{};
         bool m_released_scene_revoked{};
+        enum class ETickPhase : u8 {
+            none,
+            pending,
+            published
+        };
+        ETickPhase m_tick_phase{};
         [[nodiscard]] std::optional<ReleasedRedrawPermit> releasedRedrawPermitLocked_(
             const WorldUpdateTicket &writer) const noexcept;
         [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;

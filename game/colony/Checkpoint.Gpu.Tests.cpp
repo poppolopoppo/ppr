@@ -433,11 +433,12 @@ namespace pP::game::tests::detail::checkpoint {
         }
 
         void restore(
-            const std::shared_ptr<const ContentCatalog> &catalog, const WorldCheckpoint &checkpoint, const u64 world) {
+            const std::shared_ptr<const ContentCatalog> &catalog, const WorldCheckpoint &checkpoint, const u64 world,
+            std::shared_ptr<const ContentPresentation> presentation = {}) {
             if (m_driver)
                 PPR_TEST_ASSERT(not m_driver->shutdown());
 
-            auto restored = restoreWorldCheckpoint(catalog, checkpoint, world);
+            auto restored = restoreWorldCheckpoint(catalog, checkpoint, world, {}, std::move(presentation));
             PPR_TEST_ASSERT(restored.has_value());
             m_driver = std::move(*restored);
             m_catalog = catalog;
@@ -3302,7 +3303,7 @@ namespace pP::game::tests::detail::checkpoint {
         const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
         GpuOwner owner;
         owner.initialize();
-        owner.restore(fixture.m_catalog, checkpoint, 3u);
+        owner.restore(fixture.m_catalog, checkpoint, 3u, fixture.presentation(3u));
         auto &driver = *owner.m_driver;
         driver.setPaused(false);
 
@@ -3348,6 +3349,28 @@ namespace pP::game::tests::detail::checkpoint {
 
         // Two old-rate intervals earn three ticks each, the new one earns one.
         const auto prior = driver.tickCount();
+        const auto boundary = driver.releasedBoundary();
+        PPR_TEST_ASSERT(boundary and driver.particleView());
+        GamePresentation presentation;
+        GridStagedFrame grid{};
+        colony::SimFramePacket scratch{};
+        constexpr auto tiles = colony::ETerrainPresentation::tiles;
+        colony::provisionLiveGridStage(driver, true, tiles, 0u, scratch, grid);
+        PPR_TEST_ASSERT(not colony::captureLiveGridStage(1u, driver, true, tiles, std::nullopt, scratch, grid));
+        const auto uploads = grid.uploads().size();
+        PPR_TEST_ASSERT(uploads != 0u);
+
+        TrianglePass::TriangleStagedFrame actors{};
+        const WorldUpdateTicket writer{*boundary, boundary->m_released_sequence + 1u};
+        presentation.publish(*boundary);
+        colony::provisionLiveGridStage(driver, false, tiles, 0u, scratch, grid);
+        PPR_TEST_ASSERT(presentation.take(writer, grid, actors));
+        PPR_TEST_ASSERT(grid.uploads().size() == uploads);
+        PPR_TEST_ASSERT(not presentation.take(writer, grid, actors));
+
+        // A queued sample that misses its epoch cannot read recycled solver rows.
+        grid.m_offer = WorldOffer::live(*boundary);
+        presentation.publish(*boundary);
         PPR_TEST_ASSERT(not driver.update(2 * period));
         PPR_TEST_ASSERT(not driver.setSpeed(1u, 2 * period));
         for (u32 i = 0; i < 7u; ++i) {
@@ -3358,6 +3381,9 @@ namespace pP::game::tests::detail::checkpoint {
 
             release();
             PPR_TEST_ASSERT(driver.tickCount() == prior + i + 1u);
+            if (i == 0u) {
+                PPR_TEST_ASSERT(not presentation.take(writer, grid, actors));
+            }
         }
 
         PPR_TEST_ASSERT(driver.admitsElapsed() and driver.deferredTicks() == 0.0);
