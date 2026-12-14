@@ -1,5 +1,85 @@
 # Live session pacing — 2026-12-14
 
+## Post-cleanup Release comparison
+
+`6c67dd52` versus `origin/main` at `aee26778`, Linux `clang-rel`,
+Lighting Lab overview, `--display.pacing uncapped --width 1920
+--height 1080 --no-focus-throttle --exit-after 23`, local `--game-speed 2`.
+ABBA order, `PPR_FRAME_TRACE=1`, [1,8) seconds from the first successful
+return. XWayland reported (300,120) and the requested extent in all four
+runs. `xdotool search --onlyvisible` did not find the client during these
+runs. Compare host return timings only; visibility and scanout are unknown.
+No trace loss. Baseline lacks the joint commit event.
+
+| Build | Returns/s | Interval p95 / p99 ms | Distinct boundaries/s | Boundary interval p95 ms | Commits/s |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 257.0 | 6.67 / 8.41 | 48.1 | 27.67 | — |
+| Local | 154.9 | 15.84 / 17.49 | 59.6 | 24.91 | 60.0 |
+| Local | 157.1 | 15.61 / 16.42 | 59.1 | 24.95 | 60.0 |
+| Baseline | 251.3 | 6.91 / 8.62 | 45.7 | 27.62 | — |
+
+Both local runs delivered 420 commits. First-return matches were 416
+and 413, with mean latency 7.87 and 7.51 ms respectively. The two
+baseline runs returned 2,463 retained and 1,095 fresh pictures in total,
+versus 1,138 retained and 1,046 fresh locally. Of 662 local intervals
+over 10 ms, 651 went from retained to fresh; every long interval included
+at least one `frame_credit` denial. Baseline had four intervals over
+10 ms. Denials also occur in short intervals and do not measure GPU time.
+The uncapped regression remains a push blocker.
+
+At 4K 3× in the same desktop state, Follow VSync delivered 58.6
+commits/s with 11.44 ms mean acquisition; Paced 120 with VSync
+delivered 59.7 with 10.95 ms acquisition. Both returned 58.6 frames/s.
+Neither establishes a sustained 90 ticks/s. The different behavior
+from the visible placement intervention below also means that window
+coordinates alone do not establish presentation conditions.
+
+The pre-cancellation-fix matrix passed 80 regular and 16 GPU validation
+entries. After the fix, the seven focused entries, including the busy
+activation cancellation regression, and Frontier and Hollows passed.
+The display exercise passed 96 cases with zero failures. Both minimize,
+suspension and restore sequences remained incomplete (exit 3).
+
+## Matched latency, credit pressure and display placement
+
+Linux `clang-rel`, Lighting Lab overview, `PPR_FRAME_TRACE=1`,
+`--no-focus-throttle --exit-after 33`. Measure [1,25) seconds from the
+first successful native present return, before the final capture pause.
+Match each commit to the first successful return with the same owner,
+world and boundary sequence, even if the return crosses the window end.
+Match delayed `fence/drained` events to all successful surface returns
+by frame and fence. The trace timestamp is delivery time. Fence columns
+are mean host bounds from submit start, not exact GPU timestamps.
+All 10,482 returns had ordered fence bounds; no trace records were lost.
+
+| Mode | Returns/s | Matched/commits | Enqueue ms | Acquire ms | Commit → return mean / p95 ms | Fence bounds ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 1080p 2× Follow VSync | 108.5 | 1378/1378 | 4.04 | 2.36 | 9.39 / 18.27 | 5.10–9.10 |
+| 1080p 2× Paced 120, VSync off | 103.0 | 1440/1440 | 4.51 | 0.03 | 7.18 / 11.89 | 8.95–11.59 |
+| 4K 3× Follow VSync | 106.6 | 1281/1281 | 10.56 | 0.03 | 12.99 / 16.21 | 14.24–16.21 |
+| 1080p 2× Follow VSync | 118.7 | 1431/1432 | 5.10 | 1.04 | 8.75 / 12.36 | 5.72–9.63 |
+
+At 4K, 99.7% of matched ticks saw a `frame_credit` denial between
+commit and enqueue. Of 1,277 same-boundary fresh → retained pairs,
+1,267 returned less than 1 ms apart (median 0.155 ms). Thus 106.6
+returns/s included just 53.4 fresh pictures/s. The next committed state
+usually waited for capacity; the acquisition call itself was short.
+The host bounds alone cannot attribute a duration to a specific GPU pass.
+
+Separate placement intervention: `--exit-after 48`, same binary and
+settings within each run. Record XWayland client geometry by exact
+window title (`ppr`), moving the test window at process seconds 18 and
+28. On the 119.88 Hz primary at (300,120), 1080p 2× Follow VSync
+returned 119.0/s in presentation seconds [4,7). On the 59.98 Hz
+secondary at (4640,120), [13,16) returned 60.0/s. Back on the primary,
+[22,25) returned 120.0/s. Commit → enqueue went 7.25 → 0.30 → 5.00 ms;
+acquisition 0.10 → 10.06 → 0.98 ms; commit → return 9.78 → 16.07 →
+8.13 ms. This reproduces a cadence switch without changing polling.
+Earlier runs lacked geometry, so their individual switches remain
+unattributed. At 4K 3×, moving from a straddling window (1680,392)
+to the primary (300,120) and back to (1680,120) retained the long
+enqueue delay (10.43 → 10.44 → 10.60 ms in the same windows).
+
 ## Retirement polling experiment — latency versus cadence
 
 Compared `ca1f59cc` with a 500 µs rather than 2 ms idle lane wait
