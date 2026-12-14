@@ -40,6 +40,13 @@ export namespace pP::shader {
 
     [[nodiscard]] std::error_code make_error_code(errc error_code) noexcept;
 
+    /// Application-only policy. When enabled, a module compile failure logs
+    /// its full diagnostic chain and terminates instead of returning an error
+    /// that a loader can keep retrying. Tests leave it disabled so the
+    /// error-return contract stays observable.
+    void setFatalOnCompileError(bool fatal) noexcept;
+    [[nodiscard]] bool fatalOnCompileError() noexcept;
+
     [[nodiscard]] std::error_code result(const Slang::Result result) noexcept {
         return make_error_code(result);
     }

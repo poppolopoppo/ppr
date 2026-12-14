@@ -18,6 +18,18 @@ namespace pP {
 
     PPR_DEFINE_LOG_CATEGORY(Shader, info, none)
 
+    namespace {
+        std::atomic<bool> g_fatal_on_compile_error{false};
+    }
+
+    void shader::setFatalOnCompileError(const bool fatal) noexcept {
+        g_fatal_on_compile_error.store(fatal, std::memory_order_relaxed);
+    }
+
+    bool shader::fatalOnCompileError() noexcept {
+        return g_fatal_on_compile_error.load(std::memory_order_relaxed);
+    }
+
     namespace shader {
         class SlangErrorCategory final : public std::error_category {
         public:
@@ -285,6 +297,11 @@ namespace pP {
                     PPR_LOG(
                         Shader, error, "failed to compile shader module from file",
                         {{"name", module_name}, {"path", path_string}});
+                    if (fatalOnCompileError()) {
+                        PPR_LOG(Shader, error, "shader compilation failure is fatal; terminating");
+                        std::fflush(nullptr);
+                        hal::fatalExit("shader-compile-error");
+                    }
                     return make_error_code(errc::invalid_arg);
                 }
 
@@ -304,6 +321,11 @@ namespace pP {
                     PPR_LOG(
                         Shader, error, "failed to compile shader module from source",
                         {{"name", module_name}, {"path", path}});
+                    if (fatalOnCompileError()) {
+                        PPR_LOG(Shader, error, "shader compilation failure is fatal; terminating");
+                        std::fflush(nullptr);
+                        hal::fatalExit("shader-compile-error");
+                    }
                     return make_error_code(errc::invalid_arg);
                 }
 
