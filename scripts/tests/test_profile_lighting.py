@@ -446,7 +446,7 @@ class SystemsAnalysisTests(unittest.TestCase):
     def test_unknown_schema_fails_with_the_observed_version(self) -> None:
         capture_dir = copy_systems_fixture(self.root / "capture")
         write_capture_identity(capture_dir, "systems")
-        with sqlite3.connect(capture_dir / "systems.sqlite") as connection:
+        with contextlib.closing(sqlite3.connect(capture_dir / "systems.sqlite")) as connection, connection:
             connection.execute(
                 "UPDATE META_DATA_EXPORT SET value='9.9.9' WHERE name='EXPORT_SCHEMA_VERSION'"
             )
