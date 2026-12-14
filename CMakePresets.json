@@ -556,7 +556,7 @@
       "name": "clang-dev-long",
       "inherits": "unix-like-test",
       "displayName": "Clang Long-Horizon Gates",
-      "description": "Long-horizon matter pressure, onset, convergence and recovery gates; run at phase end.",
+      "description": "Long-horizon matter pressure (full run includes the tick-320 onset check), convergence and recovery gates; run at phase end.",
       "configurePreset": "clang-dev",
       "output": {
         "outputOnFailure": true
@@ -567,6 +567,27 @@
       "filter": {
         "include": {
           "label": "matter_long"
+        },
+        "exclude": {
+          "name": "matter_pressure_onset_gpu"
+        }
+      }
+    },
+    {
+      "name": "clang-dev-particles",
+      "inherits": "unix-like-test",
+      "displayName": "Clang Particle Diagnostics",
+      "description": "Run the particle basin generator and the coverage harness in one invocation so the frozen-row snapshot fixture is generated once.",
+      "configurePreset": "clang-dev",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "name": "particle_(basin_void_diagnostic|coverage_harness)"
         }
       }
     }

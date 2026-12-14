@@ -160,6 +160,9 @@ ppr_add_test_entry(TARGET engine.tests.app
     RESOURCE_LOCK gpu
     TIMEOUT 300
     LABELS unit engine app gpu_validation
+)
+
+set_tests_properties(engine.tests.app.matter_occupancy_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
@@ -209,6 +212,14 @@ set(ppr_matter_grid_filter "app/matter_gpu/sparse_capacity_layout_and_independen
 # product) plus the transfer stencil identity; they stay together so one device
 # setup proves the whole per-particle rejection policy.
 set(ppr_matter_constitutive_filter "app/matter_gpu/constitutive_invalid_operands_do_not_enter_unsafe_operations,app/matter_gpu/constitutive_derived_operand_overflow_rejects_state,app/matter_gpu/constitutive_rejection_preserves_committed_epoch_and_rows,app/matter_gpu/quadratic_transfer_reproduces_affine_fields_and_moments")
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME particle_pachinko_gpu
+    FILTER "app/matter_gpu/liquid_pachinko_impact"
+    RESOURCE_LOCK gpu
+    TIMEOUT 180
+    LABELS unit engine app gpu_device matter_fast
+)
 
 ppr_add_test_entry(TARGET engine.tests.app
     NAME particle_basin_void_diagnostic
@@ -539,7 +550,17 @@ ppr_add_test_entry(TARGET engine.tests.app
 # loop-1; higher budget. No device or window state, so no lock.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME functional_cpu
-    FILTER "app/devices,app/player/,app/dispatch,app/snapshot,app/player_graph,app/viewport,app/render_view,app/camera,app/display,app/sim_packet,app/quaternion,app/input_listener,app/filtered_analog,app/imgui_dpi,app/performance_widget,app/zerov_probe,app/surface_pixels_round_trip_through_png"
+    FILTER "app/viewport,app/camera,app/display,app/quaternion,app/input_listener,app/filtered_analog,app/imgui_dpi,app/performance_widget,app/zerov_probe,app/surface_pixels_round_trip_through_png"
+    LOOPS
+    TIMEOUT 600
+    LABELS unit engine app
+)
+
+# Packet ownership/regeneration is the expensive half of the former combined
+# functional entry; keep it separate so camera/input iteration stays cheap.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME functional_packets_cpu
+    FILTER "app/devices,app/player/,app/dispatch,app/snapshot,app/player_graph,app/render_view,app/sim_packet"
     LOOPS
     TIMEOUT 600
     LABELS unit engine app
@@ -801,6 +822,19 @@ set_tests_properties(engine.tests.app.world_lighting_scalar_model_gpu_validation
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material
     FILTER "app/world_lighting_material/,app/world_lighting_material_cohort/"
+    EXCLUDE "app/world_lighting_material/particle_,app/world_lighting_material/particle_coverage_frozen_row_harness,app/world_lighting_material_cohort/"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 420
+    LABELS unit engine app gpu_device
+)
+
+# Particle surface/density contracts are the iteration path for particle work;
+# excluding the cohort and particle-prefixed leaves from the material entry
+# keeps BRDF/optical/terrain iteration from paying for them and vice versa.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_material_particles
+    FILTER "app/world_lighting_material/particle_,app/world_lighting_material_cohort/"
     EXCLUDE "app/world_lighting_material/particle_coverage_frozen_row_harness"
     LOOPS
     RESOURCE_LOCK gpu
