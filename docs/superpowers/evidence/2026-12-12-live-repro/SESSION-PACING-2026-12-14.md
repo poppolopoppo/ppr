@@ -1,6 +1,169 @@
 # Live session pacing — 2026-12-14
 
-## Released-scene redraw pilot
+## Vulkan acquisition experiment — rejected
+
+Follow VSync, Lighting Lab, 12,288 particles, same camera and [1,8) s
+trace protocol as below. Relinked the same Release objects with either
+infinite Vulkan waits (control) or a 4 ms timeout on each VSync fence and
+image wait. Reversed the order for the second 1080p pair. No lost trace
+records. The candidate could skip a busy present during a world update.
+
+| Resolution / speed | Control commits/s | Trial commits/s | Control return p95 ms | Trial return p95 ms |
+|---|---:|---:|---:|---:|
+| 1080p 2× | 60.0 | 60.0 / 60.1 | 8.69 | 15.10 / 14.10 |
+| 1080p 3× | 60.0 / 60.9 | 67.0 / 70.0 | 8.77 / 8.74 | 16.45 / 15.15 |
+| 4K 3× | 55.1 | 56.7 | 20.26 | 20.21 |
+
+Excluded the first 2× control: first present at 31.775 s, auto-exit
+capture pause due at 13.944 + 19 s, last commit at 32.964 s. Its
+1.7 commits/s window covered mostly paused gameplay. The valid 2×
+control and both 2× trials returned 119.7–119.9 presents/s.
+At 4K neither member of the pair timed out. The 1080p 3× throughput
+gain came with materially worse frame tails, including at normal speed.
+Removed the timeout and its renderer API rather than ship that tradeoff.
+
+The desktop returned to approximately 120 Hz during this experiment.
+Do not compare the absolute rates below to the 59 Hz sweep as an A/B test.
+At 1080p 2×, a 1 ms wait produced 703 successful returns and 725 rejected
+attempts in seven seconds. With 4 ms per VSync wait the pilot recorded
+839 successful returns and 199 busy attempts. At 3× it recorded 834 and
+163 respectively. All busy attempts in these 4 ms trials used retained
+pictures. The timeout occurs before acquiring an image; a busy attempt
+is neither a native present nor an out-of-date swapchain.
+
+At 4K 3× the same pilot recorded 57.3 commits/s and only one busy
+attempt. Between commit and the next live enqueue, 400 of 401 samples
+included a `pre_update` rejection for `frame_credit` (median commit to
+enqueue 9.89 ms). For 1080p 3× this was 346 of 488 (6.03 ms).
+These are observations of the reservation gate, not measurements of
+individual GPU passes. CPU settlement alone cannot retire a GPU reservation.
+
+## Matched overview, retiring superseded repeats
+
+The resident continuation marks its ticket published after installing
+the new solver epoch. Old offers can no longer begin another surface wait
+between that point and main releasing the joint boundary. CPU gameplay
+and Box2D still commit with the solver before the next tick.
+
+Linux/Vulkan RTX 2080, `clang-rel`, same overview and trace protocol as
+below. Twelve runs, zero lost trace records. The baseline rows in the next
+section use the same camera. Counts are API returns, not scanout.
+
+| Resolution | Mode | Speed | Returns/s | Return p95 ms | Boundaries/s | Commits/s |
+|---|---|---:|---:|---:|---:|---:|
+| 1080p | Follow VSync | 1× | 58.7 | 17.32 | 29.9 | 30.0 |
+| 1080p | Follow VSync | 2× | 58.6 | 17.32 | 58.6 | 58.6 |
+| 1080p | Follow VSync | 3× | 58.6 | 34.31 | 43.9 | 43.9 |
+| 1080p | Paced 60 | 2× | 57.6 | 18.37 | 57.4 | 60.0 |
+| 1080p | Uncapped | 2× | 160.4 / 157.9 | 15.46 / 15.52 | 58.4 / 60.0 | 59.9 / 60.1 |
+| 1080p | Uncapped | 3× | 175.9 | 12.47 | 88.0 | 88.1 |
+| 4K | Follow VSync | 1× | 58.6 | 17.30 | 30.0 | 30.0 |
+| 4K | Follow VSync | 2× | 58.6 | 17.31 | 58.6 | 58.6 |
+| 4K | Follow VSync | 3× | 58.6 | 17.32 | 58.6 | 58.6 |
+| 4K | Uncapped | 3× | 145.1 | 14.66 | 72.6 | 72.6 |
+
+At 1080p 2× Follow VSync the pilot changed 29.3 → 58.6 boundaries/s
+at the same return rate. It rejected 777 stale claims for 410 accepted
+claims. The second uncapped baseline produced 258.6 returns/s and 48.1
+boundaries/s with a 6.68 ms return p95. Uncapped throughput and tail
+latency remain worse even though the world changes more frequently.
+The 3× selector does not guarantee 90 commits/s; the 1080p VSync sample
+even delivered less game time than 2×. These results do not meet the
+performance release gate.
+
+## Matched overview, before retiring superseded repeats
+
+Same Linux Release protocol and [1,8) second window as below. All 11
+traces recorded the same initial camera `(170.67,170.67,-205.87)`, cut 2,
+scale 1 and zero lost records. The desktop delivered about 59 returns/s
+under VSync during this sweep, not the earlier 120.
+
+| 1080p | Build | Returns/s | Return p95 ms | Boundaries/s | Boundary p95 ms | Commits/s |
+|---|---|---:|---:|---:|---:|---:|
+| Follow VSync | baseline | 58.6 | 34.28 | 14.7 | 83.16 | — |
+| Follow VSync | pilot | 58.6 | 17.32 | 29.3 | 34.53 | 29.3 |
+| Paced 60 | baseline | 58.9 | 17.72 | 26.7 | 51.68 | — |
+| Paced 60 | pilot | 58.9 | 17.32 | 33.4 | 34.51 | 38.9 |
+| Uncapped | baseline | 260.6 | 7.62 | 47.9 | 27.43 | — |
+| Uncapped | pilot | 162.1 | 15.36 | 59.7 | 24.67 | 60.1 |
+
+With Follow VSync, 1×/2×/3× achieved 29.1/29.3/29.3 commits/s at
+1080p and 29.3/29.3/29.4 at 4K. In the 1080p 2× trace, frame 5055
+selected retained boundary 52 at +2003.510 ms, main committed 53 at
++2003.529 ms, and the repeat returned at +2020.388 ms. The next live
+claim occurred at +2023.700 ms.
+
+The real-window exercise passed workshop return, brush surface, continuous
+replay and quit after restoring the overview, recapturing the resumed
+boundary and arming history before the next tick. Both baseline and pilot
+missed six minimize/suspension/restore checks with zero iconify events.
+
+## Preliminary display-owned pacing runs (different cameras)
+
+**These runs cannot establish a performance regression or recovery.**
+The first presented frame exposed a camera mismatch: the baseline used
+the overview at `(170.67,170.67,-205.87)` and the pilot used the basin
+close-up at `(86.67,36.67,-78.63)`. The close-up also placed the terrain
+exercise's protected-cell pick next to the resizable tool window. Only
+explicit `--repro-ticks` runs now request the close-up.
+
+Linux/Vulkan, RTX 2080, `clang-rel`, Lighting Lab, 1920×1080. The table
+compares `origin/main` (`aee26778`) with the one-slot pilot on `2aba0c0c`
+before the final telemetry and provisioning corrections. Serial run order:
+Follow VSync baseline then pilot, paced pilot then baseline, uncapped pilot
+then baseline. Use `PPR_FRAME_TRACE=1`, `--width 1920 --height 1080
+--worldgen-profile lighting_lab --display.pacing MODE --no-focus-throttle
+--exit-after 19` and `--game-speed 2` on the pilot only.
+
+Count `presentC/return/presented`, changes in presented boundary sequence,
+and `simulation/commit/joint` separately in [1,8) seconds from the first
+presented world picture. All six traces reported zero lost records. The
+baseline lacks the joint commit event. API returns do not measure scanout.
+
+| Mode | Build | Returns/s | Return p95 ms | Boundaries/s | Boundary p95 ms | Commits/s |
+|---|---|---:|---:|---:|---:|---:|
+| Follow VSync | baseline | 119.9 | 8.67 | 30.6 | 33.68 | — |
+| Follow VSync | pilot | 115.9 | 20.30 | 57.7 | 23.03 | 57.7 |
+| Paced 60 | baseline | 59.3 | 21.44 | 29.6 | 37.72 | — |
+| Paced 60 | pilot | 59.3 | 20.45 | 39.7 | 34.67 | 51.1 |
+| Uncapped | baseline | 195.0 | 9.66 | 42.9 | 29.78 | — |
+| Uncapped | pilot | 116.0 | 20.36 | 58.0 | 23.08 | 58.0 |
+
+The pilot removes simulation-dependent client delays and redraw budgets.
+The earlier 25 ms fresh-to-retained delay is gone, but the reverse
+transition remains uneven. Uncapped, 406 fresh-to-retained intervals had
+a 0.18 ms median and 405 retained-to-fresh intervals had a 16.53 ms
+median. No pilot claim was rejected as stale. Faster world updates did
+not restore even display cadence; this comparison does not establish a
+GPU cause or sustained 60 ticks/s.
+
+After the provisioning and telemetry corrections, a serial Follow VSync
+sweep used the same active window. Each entry is one run. No trace lost
+records. The last 4K run changed to a 17.18 ms median return interval
+from 8.13 ms at 2×; this is not a controlled comparison of solver cost.
+
+| Resolution | Speed | Requested ticks/s | Commits/s | Returns/s | Return p95 ms |
+|---|---:|---:|---:|---:|---:|
+| 1920×1080 | 1× | 30 | 30.0 | 108.6 | 17.01 |
+| 1920×1080 | 2× | 60 | 53.1 | 106.4 | 24.78 |
+| 1920×1080 | 3× | 90 | 56.0 | 112.1 | 22.40 |
+| 3840×2160 | 1× | 30 | 30.0 | 110.6 | 16.88 |
+| 3840×2160 | 2× | 60 | 50.7 | 101.6 | 24.72 |
+| 3840×2160 | 3× | 90 | 29.3 | 58.6 | 17.30 |
+
+At 1080p 2×, paced returned 58.9 frames/s with 39.1 commits/s and
+uncapped returned 141.1 frames/s with 60.0 commits/s. The latter is
+one achieved window, not sustained throughput across display modes.
+
+In a separate Nsight Systems Vulkan/NVTX capture of 1080p Follow VSync,
+`frame_summary` reported a 17.22 ms median API return interval across
+the capture. `graphics_api_summary` for frame 316 measured 16.771 ms
+inside `vkAcquireNextImageKHR` in a 17.553 ms interval. This identifies
+where that frame waited. Scheduling and concurrency facts were unavailable
+(`SCHED_EVENTS` absent); the capture does not establish a GPU bottleneck
+or explain the different cadences across runs.
+
+## Earlier released-scene redraw pilot
 
 The renderer can finish a partial live sample once using accepted actor
 offsets and GPU position pairs while the writer owns the next tick.
