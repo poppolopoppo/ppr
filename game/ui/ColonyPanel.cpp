@@ -126,6 +126,9 @@ namespace pP::colony {
             "Window",
             "Over",
             "Samples",
+            "Commit to return",
+            "Present CPU",
+            "Fence observed",
             // Performance - simulation:
             "Tick rate",
             "Ticks",
@@ -1519,7 +1522,7 @@ namespace pP::colony {
                 perf.m_window_def,
                 perf.m_gpu_validation ? "GPU validation on (expect slower frames than Release)"
                                       : "GPU validation off (pass --gpu-validation to enable)");
-            sectionHeader("Frame", help);
+            sectionHeader("Frame cadence", help);
             if (beginLabelTable("##perf_frame", label_width)) {
                 std::snprintf(value, sizeof(value), "%.2f ms", static_cast<double>(perf.m_frame_ms));
                 textRow("Last", value);
@@ -1552,6 +1555,60 @@ namespace pP::colony {
                     value, sizeof(value), "%llu/%u in window", static_cast<unsigned long long>(perf.m_window_samples),
                     perf.m_window_def);
                 textRow("Samples", value);
+                ImGui::EndTable();
+            }
+
+            sectionHeader(
+                "World latency",
+                "First successful present return per matched tick in the last reporting window. "
+                "Stage means exclude repeats, input before commit and display scanout. Acquire is part of present.");
+            if (beginLabelTable("##perf_latency", label_width)) {
+                if (perf.m_matches == 0u) {
+                    textRow("Commit to return", "No matched ticks");
+                } else {
+                    std::snprintf(
+                        value, sizeof(value), "avg %.2f · p95 %.2f ms · %u ticks",
+                        static_cast<double>(perf.m_latency_ms), static_cast<double>(perf.m_latency_p95_ms),
+                        perf.m_matches);
+                    textRow("Commit to return", value);
+
+                    std::snprintf(
+                        value, sizeof(value), "enqueue %.2f · queue %.2f · prepare %.2f ms",
+                        static_cast<double>(perf.m_admit_ms), static_cast<double>(perf.m_queue_ms),
+                        static_cast<double>(perf.m_prepare_ms));
+                    textRow("Before present", value);
+
+                    std::snprintf(
+                        value, sizeof(value), "%.2f ms · includes %.2f ms acquire",
+                        static_cast<double>(perf.m_present_ms), static_cast<double>(perf.m_acquire_ms));
+                    textRow("Present CPU", value);
+                }
+                ImGui::EndTable();
+            }
+
+            sectionHeader(
+                "Surface fences",
+                "All timed surface submits, including repeats. Mean time from submit start to the first "
+                "retirement sweep seeing completion. The detection delay is bounded, not directly measured.");
+            if (beginLabelTable("##perf_fences", label_width)) {
+                if (perf.m_fences == 0u) {
+                    textRow("Fence observed", "No retired samples");
+                } else {
+                    std::snprintf(
+                        value, sizeof(value), "%.2f ms · %u submits", static_cast<double>(perf.m_fence.m_observed_ms),
+                        perf.m_fences);
+                    textRow("Fence observed", value);
+
+                    std::snprintf(
+                        value, sizeof(value), "%.2f–%.2f ms", static_cast<double>(perf.m_fence.m_lower_ms),
+                        static_cast<double>(perf.m_fence.m_observed_ms));
+                    textRow("Signal bounds", value);
+
+                    std::snprintf(
+                        value, sizeof(value), "at most %.2f ms",
+                        static_cast<double>(perf.m_fence.m_observed_ms - perf.m_fence.m_lower_ms));
+                    textRow("Detection lag", value);
+                }
                 ImGui::EndTable();
             }
 

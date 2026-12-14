@@ -65,7 +65,13 @@ selection. `--repro-ticks` stops at the requested joint release.
 drivers and transfers exclusive ownership to `WorldJob` for preview,
 checkpoint and retirement. `Game.WorldSession.*` owns transition policy.
 `Game.Diagnostics.*` aggregates loading and live-frame observations and
-correlates GPU stage retirements and lighting submissions in `GameTelemetry`;
+correlates GPU stage retirements and lighting submissions in `GameTelemetry`.
+Performance → Details separates return cadence from world latency. The latter
+matches a committed owner/world/sequence to its first successful present
+return. Enqueue, queue, preparation and presentation are host intervals;
+acquisition is part of presentation. Surface fence bounds cover all timed
+surface submissions, including repeats. Join `fence/drained` trace records
+to `presentC/return` by frame and fence, not by delivery timestamp.
 `Game.DisplaySession.*` owns monitor observations, startup settings,
 the overlay path and display transaction policy. The panel retains its
 editable draft and confirmation state. `Game.WorkshopDocuments.*` owns

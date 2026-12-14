@@ -3324,6 +3324,16 @@ namespace demo {
                         .m_client_hz = presentation.m_client_hz,
                         .m_world_hz = presentation.m_world_hz,
                         .m_game_rate = measured / m_session.driver()->tickHz(),
+                        .m_matches = presentation.m_matches,
+                        .m_fences = presentation.m_fences,
+                        .m_latency_ms = presentation.m_latency_ms,
+                        .m_latency_p95_ms = presentation.m_latency_p95_ms,
+                        .m_admit_ms = presentation.m_admit_ms,
+                        .m_queue_ms = presentation.m_queue_ms,
+                        .m_prepare_ms = presentation.m_prepare_ms,
+                        .m_present_ms = presentation.m_present_ms,
+                        .m_acquire_ms = presentation.m_acquire_ms,
+                        .m_fence = presentation.m_fence,
                         // The latest independently delivered execution sample.
                         .m_main_ms = m_main_ms_last,
                         .m_render_ms = m_telemetry.laneExecuteMs(),
@@ -4867,7 +4877,12 @@ namespace demo {
             const auto before = m_session.driver()->presentationBoundary();
             const auto prior_tick = m_session.driver()->tickCount();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->update(elapsed));
-            if (auto *const trace = frameTrace(); trace and m_session.driver()->tickCount() != prior_tick) {
+            const bool committed = m_session.driver()->tickCount() != prior_tick;
+            if (const auto boundary = m_session.driver()->releasedBoundary(); committed and boundary) {
+                m_telemetry.noteCommit(*boundary, m_observation_clock->now());
+            }
+
+            if (auto *const trace = frameTrace(); trace and committed) {
                 trace->main(
                     {.m_event = "simulation",
                         .m_phase = "commit",

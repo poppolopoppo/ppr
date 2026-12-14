@@ -81,6 +81,10 @@ export namespace pP::game {
         u64 m_frames{};
         float m_last_ms{}, m_average_ms{}, m_max_ms{};
         float m_live_hz{}, m_redraw_hz{}, m_repeat_hz{}, m_drop_hz{}, m_client_hz{}, m_world_hz{};
+        u32 m_matches{}, m_fences{};
+        float m_latency_ms{}, m_latency_p95_ms{}, m_admit_ms{}, m_queue_ms{}, m_prepare_ms{}, m_present_ms{},
+            m_acquire_ms{};
+        SurfaceFenceTiming m_fence{};
     };
 
     class GameTelemetry {
@@ -92,6 +96,23 @@ export namespace pP::game {
         PresentationStatistics m_presentation{};
         u32 m_live{}, m_redraw{}, m_repeat{}, m_dropped{}, m_updates{}, m_world_changes{};
         void observePresentation_(const RenderFrameResult &result) noexcept;
+
+        // A superseded commit can go unseen. Only match the exact first
+        // successful presentation, never a later world or a repeated picture.
+        struct Commit {
+            WorldBoundary m_boundary{};
+            TimePoint m_time{};
+        };
+        std::array<Commit, 8> m_commits{};
+        struct LatencyWindow {
+            std::array<float, 128> m_totals{};
+            u32 m_count{}, m_fences{};
+            float m_admit{}, m_queue{}, m_prepare{}, m_present{}, m_acquire{};
+            SurfaceFenceTiming m_fence{};
+        };
+        LatencyWindow m_latency{};
+        void matchCommit_(const RenderFrameResult &result) noexcept;
+        void finishLatencyWindow_() noexcept;
 
         // Newest accepted scene submissions, used to attach the asynchronous
         // HRC lighting solve to the frame that produced it.
@@ -148,6 +169,7 @@ export namespace pP::game {
         void publishRenderScopes_(const RenderFrameResult &result) noexcept;
 
     public:
+        void noteCommit(WorldBoundary boundary, TimePoint now) noexcept;
         [[nodiscard]] const PresentationStatistics &presentation() const noexcept {
             return m_presentation;
         }

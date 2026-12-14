@@ -151,6 +151,64 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
+    PPR_UNIT_TEST (world_latency_matches_first_return_and_independent_fence_drain) {
+        using namespace std::chrono_literals;
+        GameTelemetry telemetry;
+        RenderFrameResult result{};
+        result.m_frame_id = 1u;
+        result.m_presented = true;
+        telemetry.observe(result);
+
+        const WorldBoundary boundary{1u, 2u, 3u, EWorldBoundaryPhase::released};
+        const TimePoint commit = TimePoint{} + 100ms;
+        telemetry.noteCommit(boundary, commit);
+
+        result.m_frame_id = 2u;
+        result.m_world_boundary = WorldBoundary{1u, 9u, 3u, EWorldBoundaryPhase::released};
+        result.m_present_return = commit + 1ms;
+        telemetry.observe(result);
+
+        result.m_frame_id = 3u;
+        result.m_world_boundary = boundary;
+        result.m_dropped = true;
+        telemetry.observe(result);
+
+        result.m_frame_id = 4u;
+        result.m_dropped = false;
+        result.m_present_return = commit + 20ms;
+        result.m_cpu_observations = RenderCpuObservations{
+            .m_frame_id = 4u, .m_queued = commit + 2ms, .m_present_start = commit + 10ms, .m_acquire = 7ms};
+        result.m_execution_sample = RenderExecutionSample{4u, 3ms, 15ms};
+        telemetry.observe(result);
+
+        result.m_frame_id = 5u;
+        result.m_scene_source = EFrameSceneSource::retained_c;
+        result.m_present_return = TimePoint{} + 1s;
+        result.m_cpu_observations->m_frame_id = 5u;
+        result.m_execution_sample->m_frame_id = 5u;
+        result.m_gpu_timings.m_supported = true;
+        result.m_gpu_timings.m_count = 1u;
+        result.m_gpu_timings.m_samples[0] = GpuFrameTiming{
+            .m_submission = 42u,
+            .m_surface_frame = true,
+            .m_stage = GpuStageIdentity{4u, 1u, kRenderStagePresent},
+            .m_surface_fence = SurfaceFenceTiming{6.0f, 8.0f}};
+        telemetry.observe(result);
+
+        const auto &stats = telemetry.presentation();
+        PPR_TEST_ASSERT(stats.m_matches == 1u and stats.m_latency_ms == 20.0f and stats.m_latency_p95_ms == 20.0f);
+        PPR_TEST_ASSERT(stats.m_admit_ms == 2.0f and stats.m_queue_ms == 3.0f and stats.m_prepare_ms == 5.0f);
+        PPR_TEST_ASSERT(stats.m_present_ms == 10.0f and stats.m_acquire_ms == 7.0f);
+        PPR_TEST_ASSERT(
+            stats.m_fences == 1u and stats.m_fence.m_lower_ms == 6.0f and stats.m_fence.m_observed_ms == 8.0f);
+
+        result.m_frame_id = 6u;
+        result.m_present_return += 1s;
+        result.m_gpu_timings.m_count = 0u;
+        telemetry.observe(result);
+        PPR_TEST_ASSERT(stats.m_matches == 0u and stats.m_fences == 0u);
+    };
+
     PPR_UNIT_TEST (session_pacing_batches_game_time_and_excludes_paused_time) {
         SimulationController lifecycle;
         lifecycle.start();
@@ -1485,6 +1543,7 @@ namespace pP::game::tests {
             detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
             detail::presentation_tracks_identity_and_rejects_stale_samples,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
+            detail::world_latency_matches_first_return_and_independent_fence_drain,
             detail::session_pacing_batches_game_time_and_excludes_paused_time,
             detail::retained_workshop_selection_follows_bundle_authority,
             detail::playable_capture_waits_for_first_present_ack_and_closed_progress,

@@ -280,6 +280,10 @@ export namespace pP::colony {
         u64 m_frames{};
         float m_live_hz{}, m_redraw_hz{}, m_repeat_hz{}, m_drop_hz{}, m_client_hz{}, m_world_hz{};
         double m_game_rate{};
+        u32 m_matches{}, m_fences{};
+        float m_latency_ms{}, m_latency_p95_ms{}, m_admit_ms{}, m_queue_ms{}, m_prepare_ms{}, m_present_ms{},
+            m_acquire_ms{};
+        SurfaceFenceTiming m_fence{};
         /// Bounded game UI lane split (last values, ms): main-lane
         /// update-body wall on main plus render-lane last completed lane
         /// execution from RenderLane's display-only gauge. The inter-frame

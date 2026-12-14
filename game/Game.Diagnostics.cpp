@@ -246,6 +246,81 @@ namespace pP::game {
         }
     };
 
+    // ------------------------------------------------------------------
+    // Commit to first native present, independent of return cadence
+    // ------------------------------------------------------------------
+
+    void GameTelemetry::noteCommit(const WorldBoundary boundary, const TimePoint now) noexcept {
+        if (boundary.isBound() and boundary.m_phase == EWorldBoundaryPhase::released) {
+            m_commits[boundary.m_released_sequence % m_commits.size()] = {boundary, now};
+        }
+    }
+
+    void GameTelemetry::matchCommit_(const RenderFrameResult &result) noexcept {
+        if (not result.m_world_boundary or not result.m_world_boundary->isBound()) {
+            return;
+        }
+
+        const auto &boundary = *result.m_world_boundary;
+        auto &slot = m_commits[boundary.m_released_sequence % m_commits.size()];
+        if (slot.m_boundary != boundary) {
+            return;
+        }
+
+        const auto committed = slot.m_time;
+        slot = {};
+        const auto &cpu = result.m_cpu_observations;
+        const auto &execution = result.m_execution_sample;
+        if (not cpu or
+            not execution or
+            cpu->m_frame_id != result.m_frame_id or
+            execution->m_frame_id != result.m_frame_id or
+            m_latency.m_count == m_latency.m_totals.size()) {
+            return;
+        }
+
+        const auto started = cpu->m_queued + execution->m_queue_delay;
+        if (cpu->m_queued < committed or
+            started < cpu->m_queued or
+            cpu->m_present_start < started or
+            result.m_present_return < cpu->m_present_start) {
+            return;
+        }
+
+        const auto ms = [](const TimeSpan span) { return std::chrono::duration<float, std::milli>(span).count(); };
+        m_latency.m_totals[m_latency.m_count++] = ms(result.m_present_return - committed);
+        m_latency.m_admit += ms(cpu->m_queued - committed);
+        m_latency.m_queue += ms(execution->m_queue_delay);
+        m_latency.m_prepare += ms(cpu->m_present_start - started);
+        m_latency.m_present += ms(result.m_present_return - cpu->m_present_start);
+        m_latency.m_acquire += ms(cpu->m_acquire);
+    }
+
+    void GameTelemetry::finishLatencyWindow_() noexcept {
+        auto &stats = m_presentation;
+        stats.m_matches = m_latency.m_count;
+        if (stats.m_matches != 0u) {
+            const auto samples = std::span{m_latency.m_totals}.first(stats.m_matches);
+            decltype(m_latency.m_totals) scratch{};
+            const float count = static_cast<float>(stats.m_matches);
+            stats.m_latency_ms = std::accumulate(samples.begin(), samples.end(), 0.0f) / count;
+            stats.m_latency_p95_ms = percentile_nearest_rank(samples, scratch, 0.95f).value();
+            stats.m_admit_ms = m_latency.m_admit / count;
+            stats.m_queue_ms = m_latency.m_queue / count;
+            stats.m_prepare_ms = m_latency.m_prepare / count;
+            stats.m_present_ms = m_latency.m_present / count;
+            stats.m_acquire_ms = m_latency.m_acquire / count;
+        }
+
+        stats.m_fences = m_latency.m_fences;
+        if (stats.m_fences != 0u) {
+            const float count = static_cast<float>(stats.m_fences);
+            stats.m_fence = {m_latency.m_fence.m_lower_ms / count, m_latency.m_fence.m_observed_ms / count};
+        }
+
+        m_latency = {};
+    }
+
     void GameTelemetry::observePresentation_(const RenderFrameResult &result) noexcept {
         if (result.m_dropped or result.m_error) {
             ++m_dropped;
@@ -257,15 +332,17 @@ namespace pP::game {
 
         const auto now = result.m_present_return;
         auto &stats = m_presentation;
+        if (m_last_present and now <= *m_last_present) {
+            return;
+        }
+
+        matchCommit_(result);
         if (not m_last_present) {
             m_last_present = now;
             m_last_boundary = result.m_world_boundary;
             m_window_start = now;
             stats.m_frames = 1u;
             m_updates = m_dropped = 0u;
-            return;
-        }
-        if (now <= *m_last_present) {
             return;
         }
 
@@ -292,6 +369,8 @@ namespace pP::game {
 
         const auto window = now - m_window_start;
         if (window >= std::chrono::seconds{1}) {
+            finishLatencyWindow_();
+
             const auto rate = [seconds = std::chrono::duration<float>(window).count()](
                                   u32 &count) { return static_cast<float>(std::exchange(count, 0u)) / seconds; };
             stats.m_live_hz = rate(m_live);
@@ -305,8 +384,8 @@ namespace pP::game {
     }
 
     void GameTelemetry::observe(const RenderFrameResult &result) {
-        observePresentation_(result);
         observeGpuTimings_(result);
+        observePresentation_(result);
         if (result.m_hrc_timing) {
             publishLightingScopes_(*result.m_hrc_timing);
         }
@@ -372,6 +451,13 @@ namespace pP::game {
             if (identity.m_stage >= kRenderStageCount) {
                 continue;
             }
+
+            if (identity.m_stage == kRenderStagePresent and timing.m_surface_fence) {
+                ++m_latency.m_fences;
+                m_latency.m_fence.m_lower_ms += timing.m_surface_fence->m_lower_ms;
+                m_latency.m_fence.m_observed_ms += timing.m_surface_fence->m_observed_ms;
+            }
+
             collectPendingGpuStage_(identity.m_frame_id, identity.m_stage, timing.m_submission, timing);
         }
     }
