@@ -21,6 +21,19 @@ A real-time C++23 engine built on C++20 modules, with ten production libraries. 
 - [include/pP/Macros.h](include/pP/Macros.h): public macro header for build detection, compiler attributes, assertions, logging, error propagation and RAII helpers. `PPR_LOGGING_LEVEL` selects the compiled severity threshold; `OFF` removes all severities. Runtime visibility and backpressure live in `Core.Logger.*`. Old successful runs and compiler-failure hypotheses do not establish current validation status.
 - [vcpkg.json](vcpkg.json) and [cmake/external](cmake/external/codemap.md): dependency manifest and package/CPM fallback wiring. Per-dependency upstream pins, preserved license notices, and integration scope live in [third_party](third_party/README.md).
 - [Documentation guide](docs/README.md): current references versus design proposals, historical plans and diagrams.
+- [OpenCode setup](.opencode/CONFIGURATION.md): native commands, project skills, host integrations and model selection.
+
+## Supporting directories
+
+- `scripts/` holds repository checks, diagnostics and data utilities; `scripts/tests/`
+  contains their tests and fixtures. [PB-MPM reference tooling](scripts/pbmpm/README.md)
+  has its own Node dependencies. There is no root npm application.
+- [Texture Forge](tools/texture-forge/README.md) is the offline toolchain.
+  `art/` holds authoring sources and recipes; `assets/` is runtime content.
+- [Local services](local-services/README.md) covers optional host integrations.
+  `install.ps1` uses the separate `.opencode/` package for the SearXNG adapter.
+- `.github/` contains CI and dependency automation. `.idea/` and `.vscode/` carry
+  shared IDE settings. `.agents/skills/` and `.opencode/skills/` contain procedures.
 
 ## Architecture Overview
 
@@ -154,4 +167,4 @@ Suite interfaces export declaration-only `extern const UnitTest` roots, with pri
 Keep this document focused on finding code. Update links and summaries with
 their corresponding source changes; put durable rules in `AGENTS.md` instead.
 
-- Diagrams: rendered PlantUML galleries under `docs/diagrams/` — `app-game-engine-arch/`, `engine.app/`, `readme/`, and `build-report/` (measured build costs, critical-path table, and Ninja graph downloads).
+- [Frame execution diagrams](docs/diagrams/frame-execution/index.html) pair rendered SVGs with their PlantUML sources.

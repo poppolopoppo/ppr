@@ -15,6 +15,9 @@ are not Linux prerequisites or evidence of Linux validation.
 
 ## Current entry points
 
+- [Engineering reference: C++ contracts, formatting and handoffs](cpp-engineering.md)
+- [OpenCode workflow and optional host integrations](../.opencode/CONFIGURATION.md)
+
 - [Custom logger, public macros, and mandatory error propagation](logging-and-errors.md)
 - [C++ logical paragraphs, declaration groups, and section headers](cpp-logical-grouping.md)
 - [Runtime profiling markers, coverage, and cost](profiling.md)
@@ -36,9 +39,15 @@ are not Linux prerequisites or evidence of Linux validation.
 - [Closed PBMPM granular investigation: findings, restored baseline and evidence](pbmpm-granular-investigation.md)
 - [World-generation overhaul: implemented historical plan](worldgen-overhaul-plan.md) — recorded agent assignments and remaining-gate language are historical, not current task instructions.
 
-`plans/`, `clone/` and `physics/` contain designs and proposals, including partially implemented designs. Their imperatives, phase gates and proposed modules apply only to work that adopts that design. They do not establish current functionality or authorize expanding an unrelated task.
+`plans/` and `superpowers/{specs,plans}/` contain designs and historical work plans,
+including the [unified matter proposal](plans/unified-matter-simulation-v2.md).
+Their phase gates and proposed modules apply only to work that adopts that design.
+They do not establish current functionality.
 
-`diagrams/` contains multiple architecture snapshots and proposed topologies. Check each gallery's source/report and scope; a diagram is not evidence that a lane, API, or phase ships. `.slim/deepwork/` and handoffs are historical session records, not current operational instructions. Recorded timing, green runs, tool registries and debugging observations apply to the captured revision/environment unless revalidated.
+`diagrams/` contains the frame execution gallery. `screenshots/` holds README images
+and [font comparison sheets](screenshots/font-candidates/). The latter are design
+artifacts, not runtime fonts. Handoffs, measurements and debugging observations
+apply to the captured revision and environment unless revalidated.
 
 ## Keep documentation useful
 

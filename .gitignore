@@ -1,5 +1,6 @@
 # Prerequisites
-.slim/deepwork/
+# Host file-manager metadata
+.directory
 /recipe_dependencies_install_log.txt
 
 *.d
@@ -531,6 +532,8 @@ FodyWeavers.xsd
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
+!.vscode/c_cpp_properties.json
+!.vscode/expand-msvc-module-database.ps1
 !.vscode/*.code-snippets
 
 # Local History for Visual Studio Code
@@ -640,18 +643,13 @@ http-client.private.env.json
 .opencode/plans/
 .opencodec/
 .slim/
-.slim/deepwork/
+.superpowers/sdd/
 
 # ImGui runtime state
 imgui.ini
 
 # Persistent compiled-shader cache (engine.rhi writes it under the process CWD)
 .ppr-shader-cache/
-
-# BEGIN oh-my-opencode-slim worktrees
-.slim/worktrees/
-.slim/worktrees.json
-# END oh-my-opencode-slim worktrees
 
 # PIX MCP host-local binary artifacts stay ignored, but the version.txt pin is
 # committed source consumed by local-services/launch.ps1 and install.ps1.
