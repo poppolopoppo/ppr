@@ -612,15 +612,35 @@ namespace pP {
         return {}; // All pairs pending: omit telemetry without stalling admission.
     }
 
-    void Renderer::collectGpuTimings_(const FenceCompletionValue completed) noexcept {
+    void Renderer::collectGpuTimings_(
+        const FenceCompletionValue completed, const TimePoint poll_start, const TimePoint poll_end) noexcept {
         if (not m_gpu_timing_enabled) {
             return;
         }
         for (u32 slot = 0u; slot < m_gpu_query_fences.size(); ++slot) {
             const auto fence = m_gpu_query_fences[slot];
-            if (fence == kFenceValueNone or fence > completed) {
+            if (fence == kFenceValueNone) {
                 continue;
             }
+
+            auto &probe = m_surface_probes[slot];
+            const bool surface = m_gpu_query_surface_frames[slot];
+            if (fence > completed) {
+                if (surface) {
+                    probe.m_lower = poll_start;
+                }
+                continue;
+            }
+
+            // A query pair can resolve later than the fence. Preserve the
+            // first observed completion even when the query needs a retry.
+            if (surface and not probe.m_result) {
+                using Milliseconds = std::chrono::duration<float, std::milli>;
+                probe.m_result = SurfaceFenceTiming{
+                    Milliseconds(probe.m_lower - probe.m_submit).count(),
+                    Milliseconds(poll_end - probe.m_submit).count()};
+            }
+
             const u32 first = slot * 2u * (1u + kGpuSceneRangeCount);
             std::error_code error{};
             bool pending = false;
@@ -664,7 +684,7 @@ namespace pP {
             if (duration) {
                 const GpuFrameTiming timing{
                     fence, *duration, m_gpu_query_surface_frames[slot], m_gpu_query_labels[slot],
-                    m_gpu_query_stages[slot], children};
+                    m_gpu_query_stages[slot], children, surface ? probe.m_result : std::nullopt};
                 if (timing.m_stage) {
                     PPR_ASSERT(m_retired_gpu_timings.m_count < m_retired_gpu_timings.m_samples.size());
                     m_retired_gpu_timings.m_samples[m_retired_gpu_timings.m_count++] = timing;
@@ -703,9 +723,12 @@ namespace pP {
         if (m_test_hold_sweep) {
             return;
         }
+        const auto poll_start = m_clock->now();
         const Expected<FenceCompletionValue> completed = m_frame_fence.pollCompleted();
         const FenceCompletionValue known = completed.has_value() ? *completed : m_frame_fence.completed();
-        collectGpuTimings_(known);
+        if (completed) {
+            collectGpuTimings_(known, poll_start, m_clock->now());
+        }
         std::ignore = m_deferred.reclaim(known);
         std::size_t kept = 0u;
         // Frontier is the maximum of values whose entries actually left the
@@ -1353,16 +1376,19 @@ namespace pP {
         const SurfaceIdentity identity, bool *const presented,
         std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
         std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
-        TimePoint *const present_return) {
+        SurfaceTiming *const surface_timing) {
         return renderAndPresentImpl_(
-            window, passes, identity, presented, readback, image_acquired, readback_error, timing, present_return);
+            window, passes, identity, presented, readback, image_acquired, readback_error, timing, surface_timing);
     }
 
     std::error_code Renderer::renderAndPresentImpl_(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
         bool *const image_acquired, std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
-        TimePoint *const present_return) {
+        SurfaceTiming *const surface_timing) {
+        if (surface_timing) {
+            *surface_timing = {};
+        }
         if (presented != nullptr) {
             *presented = false;
         }
@@ -1507,7 +1533,12 @@ namespace pP {
         rhi::ComPtr<rhi::ITexture> image;
         {
             const hal::ProfileScope scope_acquire{"App.Renderer.Acquire"};
+            const auto start = m_clock->now();
             const auto acquire_error = make_error_code(record->m_surface->acquireNextImage(image.writeRef()));
+            if (surface_timing) {
+                surface_timing->m_acquire = m_clock->now() - start;
+            }
+
             if (acquire_error == make_error_code(rhi::errc::pending)) {
                 // No image was acquired. Refresh the outdated swapchain and retry next frame.
                 if (provisioned) {
@@ -1781,10 +1812,12 @@ namespace pP {
                             }
                         };
 
+                        const auto submit_start = m_clock->now();
                         const Expected<FenceCompletionValue> submitted = submitAndSignal_(command_buffer.get());
                         if (submitted) {
                             submitted_value = *submitted;
                             if (timing_slot) {
+                                m_surface_probes[*timing_slot] = {submit_start, submit_start};
                                 m_gpu_query_fences[*timing_slot] = *submitted;
                             }
                             settlement = FrameSettlement::kSubmitted;
@@ -1824,8 +1857,8 @@ namespace pP {
             PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, present_error);
         }
         const bool success = not first_err and settlement == FrameSettlement::kSubmitted;
-        if (success and present_return) {
-            *present_return = m_clock->now();
+        if (success and surface_timing) {
+            surface_timing->m_return = m_clock->now();
         }
         if (presented != nullptr) {
             *presented = success;

@@ -16,6 +16,12 @@ export namespace pP {
 
     class Renderer;
 
+    // Host times relative to the start of a surface submission. The signal
+    // falls between the last incomplete sweep and the first completed one.
+    struct SurfaceFenceTiming {
+        float m_lower_ms{}, m_observed_ms{};
+    };
+
     // ------------------------------------------------------------------
     // immutable world and committed particle input identity
     // ------------------------------------------------------------------

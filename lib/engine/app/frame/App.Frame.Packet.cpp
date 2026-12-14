@@ -173,6 +173,16 @@ namespace pP {
                 static_cast<int>(picture.m_extent.x), static_cast<int>(picture.m_extent.y),
                 static_cast<unsigned>(picture.m_slot), number(picture.m_scene_serial), number(picture.m_fence));
 
+            if (event.m_surface_fence.m_observed_ms > 0.0f) {
+                std::fprintf(
+                    output, " fence_lower_ms=%.6f fence_observed_ms=%.6f",
+                    static_cast<double>(event.m_surface_fence.m_lower_ms),
+                    static_cast<double>(event.m_surface_fence.m_observed_ms));
+            }
+            if (event.m_acquire_ms > 0.0f) {
+                std::fprintf(output, " acquire_ms=%.6f", static_cast<double>(event.m_acquire_ms));
+            }
+
             if (event.m_lighting.m_total_ms > 0.0f) {
                 const auto &lighting = event.m_lighting;
                 std::fprintf(

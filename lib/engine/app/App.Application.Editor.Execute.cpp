@@ -304,6 +304,7 @@ namespace pP {
         if (attempt.m_clock) {
             attempt.m_cpu.m_frame_id = packet.m_frame_id;
             attempt.m_cpu.m_start = attempt.m_clock->now();
+            attempt.m_cpu.m_queued = request.m_queued_at;
         }
 
         result.m_frame_id = packet.m_frame_id;
@@ -327,6 +328,21 @@ namespace pP {
 
         Renderer &renderer = getRenderer();
         result.m_gpu_timings = renderer.takeRetiredGpuTimings();
+        if (auto *const trace = frameTrace()) {
+            const auto &batch = result.m_gpu_timings;
+            for (const auto &sample: std::span{batch.m_samples}.first(batch.m_count)) {
+                if (sample.m_surface_fence and sample.m_stage) {
+                    trace->lane(
+                        {.m_event = "fence",
+                            .m_phase = "drained",
+                            .m_reason = "surface",
+                            .m_frame = sample.m_stage->m_frame_id,
+                            .m_fence = sample.m_submission,
+                            .m_surface_fence = *sample.m_surface_fence});
+                }
+            }
+        }
+
         if (m_grid_pass) {
             if (const auto hrc = m_grid_pass->lastWorldLightingHrcGpuTiming()) {
                 RenderFrameResult::HrcTimingSample sample{};

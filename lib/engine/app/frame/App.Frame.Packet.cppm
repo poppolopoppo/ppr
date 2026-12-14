@@ -103,6 +103,8 @@ export namespace pP {
         FrameTracePicture m_picture{};
         FenceCompletionValue m_fence{};
         FrameTraceLightingTiming m_lighting{};
+        SurfaceFenceTiming m_surface_fence{};
+        float m_acquire_ms{};
         int2 m_extent{zero_v};
         int2 m_target{zero_v};
         float3 m_camera_origin{zero_v};

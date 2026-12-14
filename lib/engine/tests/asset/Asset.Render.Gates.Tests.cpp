@@ -5822,6 +5822,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(timing and timing->m_submission == submitted and timing->m_submission > previous);
                 PPR_TEST_ASSERT(std::isfinite(timing->m_milliseconds) and timing->m_milliseconds >= 0.0f);
                 PPR_TEST_ASSERT(not timing->m_surface_frame);
+                PPR_TEST_ASSERT(not timing->m_surface_fence);
                 PPR_TEST_ASSERT(not renderer->lastSurfaceGpuFrameTiming());
                 previous = submitted;
                 const auto reject = [](const DrawContext &) {
@@ -6296,6 +6297,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 const auto surface_timing = renderer.lastGpuFrameTiming();
                 PPR_TEST_ASSERT(surface_timing and surface_timing->m_submission == accepted);
                 PPR_TEST_ASSERT(surface_timing->m_surface_frame);
+                const auto &probe = surface_timing->m_surface_fence;
+                PPR_TEST_ASSERT(probe and probe->m_lower_ms >= 0.0f and probe->m_lower_ms <= probe->m_observed_ms);
                 PPR_TEST_ASSERT(
                     renderer.lastSurfaceGpuFrameTiming() and
                     renderer.lastSurfaceGpuFrameTiming()->m_submission == accepted);

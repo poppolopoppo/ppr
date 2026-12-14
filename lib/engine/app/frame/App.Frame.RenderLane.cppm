@@ -294,6 +294,8 @@ export namespace pP {
     struct RenderCpuObservations {
         u64 m_frame_id{};
         TimePoint m_start{}, m_end{};
+        TimePoint m_queued{}, m_present_start{};
+        TimeSpan m_acquire{};
         TimeSpan m_staging{}, m_uploads{}, m_grid_prepare{}, m_grid_draw{}, m_triangle_draw{}, m_ui_draw{}, m_surface{};
     };
 

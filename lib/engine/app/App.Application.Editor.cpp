@@ -1759,6 +1759,7 @@ namespace pP {
 
         try {
             const auto started = observationClock().now();
+            request.m_queued_at = started;
             PPR_DEFER {
                 result.m_execution_sample.emplace(
                     RenderExecutionSample{frame_id, {}, observationClock().now() - started, result.m_gpu_wait});

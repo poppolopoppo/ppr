@@ -170,6 +170,7 @@ namespace pP {
                 traceStageSettlement_(event, *settled);
                 if (attempt.m_result.m_presented) {
                     event.m_reason = "presented";
+                    event.m_acquire_ms = std::chrono::duration<float, std::milli>(attempt.m_cpu.m_acquire).count();
                 }
             }
 

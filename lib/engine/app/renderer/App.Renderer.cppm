@@ -125,6 +125,11 @@ export namespace pP {
         }
     };
 
+    struct SurfaceTiming {
+        TimePoint m_return{};
+        TimeSpan m_acquire{};
+    };
+
     struct GpuFrameTiming {
         // Identity belongs to the completed submission, not the CPU result
         // carrying this delayed observation back to the client.
@@ -135,6 +140,7 @@ export namespace pP {
         std::string m_label{};
         std::optional<GpuStageIdentity> m_stage{};
         std::array<std::optional<float>, kGpuSceneRangeCount> m_scene_ranges{};
+        std::optional<SurfaceFenceTiming> m_surface_fence{};
     };
 
     // At most two previous submissions plus A/B/C can resolve between
@@ -244,7 +250,7 @@ export namespace pP {
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
             bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt, TimePoint *present_return = nullptr);
+            std::optional<GpuStageIdentity> timing = std::nullopt, SurfaceTiming *surface_timing = nullptr);
 
         [[nodiscard]] std::error_code waitOnHost();
 
@@ -514,7 +520,7 @@ export namespace pP {
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
             bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt, TimePoint *present_return = nullptr);
+            std::optional<GpuStageIdentity> timing = std::nullopt, SurfaceTiming *surface_timing = nullptr);
 
         [[nodiscard]] std::error_code prepareSurfaceReadback_(rhi::ITexture &image);
         [[nodiscard]] Expected<std::shared_ptr<const SurfaceFramePixels>> completeSurfaceReadback_();
@@ -552,8 +558,13 @@ export namespace pP {
         [[nodiscard]] std::optional<u32> beginGpuTiming_(
             rhi::ICommandEncoder &encoder, bool surface_frame, string_literal label,
             std::optional<GpuStageIdentity> timing) noexcept;
-        void collectGpuTimings_(FenceCompletionValue completed) noexcept;
+        void collectGpuTimings_(FenceCompletionValue completed, TimePoint poll_start, TimePoint poll_end) noexcept;
         rhi::ComPtr<rhi::IQueryPool> m_gpu_queries{};
+        struct SurfaceProbe {
+            TimePoint m_submit{}, m_lower{};
+            std::optional<SurfaceFenceTiming> m_result{};
+        };
+        std::array<SurfaceProbe, kGpuQuerySlots> m_surface_probes{};
         std::array<FenceCompletionValue, kGpuQuerySlots> m_gpu_query_fences{};
         std::array<std::optional<GpuStageIdentity>, kGpuQuerySlots> m_gpu_query_stages{};
         std::array<std::array<bool, kGpuSceneRangeCount>, kGpuQuerySlots> m_gpu_query_ranges{};
