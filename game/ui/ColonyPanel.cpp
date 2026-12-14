@@ -1600,7 +1600,7 @@ namespace pP::colony {
                     textRow("Fence observed", value);
 
                     std::snprintf(
-                        value, sizeof(value), "%.2f–%.2f ms", static_cast<double>(perf.m_fence.m_lower_ms),
+                        value, sizeof(value), "%.2f to %.2f ms", static_cast<double>(perf.m_fence.m_lower_ms),
                         static_cast<double>(perf.m_fence.m_observed_ms));
                     textRow("Signal bounds", value);
 
