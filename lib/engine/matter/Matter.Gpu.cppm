@@ -199,7 +199,7 @@ export namespace pP::matter {
         [[nodiscard]] std::error_code initialize(
             rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
             const std::filesystem::path &content_root, GpuParameters profile,
-            const ITimerClock *observation_clock = nullptr);
+            const ITimerClock *observation_clock = nullptr, bool experimental_contact = false);
 
         /// Prepare all replacement resources before external terrain settlement.
         /// This freezes step admission until publication or explicit cancellation.

@@ -22,8 +22,26 @@ struct Cold { float mass, volume, material, r, g, b; };
 struct Bucket { uint start, count, x, y; };
 ConstantBuffer<Parameters> g_parameters;
 #ifdef PBMPM_ENGINE_ADAPTERS
-struct RadialForce { float centerX, centerY, radius, acceleration; };
+struct RadialForce {
+    float centerX, centerY, radius, acceleration;
+    float gravityScale, viscosityScale, stepLimit;
+    uint padding;
+};
 ConstantBuffer<RadialForce> g_radial_force;
+
+// Velocity is stored as v*dt in cells. Keep the original value below
+// the ceiling. Round inward when normalizing; never mask a nonfinite row.
+float2 boundedMotion(float2 motion, float limit) {
+    float squared = dot(motion, motion);
+    if (squared < limit * limit || !all(isfinite(motion))) return motion;
+    if (motion.x == 0.0 || motion.y == 0.0) return clamp(motion, -limit, limit);
+    if (!isfinite(squared)) {
+        motion /= max(abs(motion.x), abs(motion.y));
+        squared = dot(motion, motion);
+    }
+
+    return motion * ((limit * 0.9999995) * rsqrt(squared));
+}
 // Immutable per-substance rows; referenceDensity describes physical inventory
 // and deliberately does not rescale the normalized liquid state.
 struct MaterialProperties {
@@ -166,6 +184,7 @@ Particle constraint(Particle p
 ) {
 #ifdef PBMPM_ENGINE_ADAPTERS
     MaterialProperties coefficients = particleProperties(row);
+    if (p.material == MaterialLiquid) coefficients.liquidViscosity *= g_radial_force.viscosityScale;
 #endif
     SourceMatrix D = p.deformationDisplacement;
     if (p.material == MaterialLiquid) {
@@ -488,7 +507,12 @@ Particle integration(Particle p, uint row) {
         p.deformationGradient = product(product(decomposition.U, diagonal(decomposition.Sigma)), decomposition.Vt);
     }
 
-    float2 position=float2(p.positionX,p.positionY)+float2(p.displacementX,p.displacementY);
+    float2 transport=float2(p.displacementX,p.displacementY);
+#if defined(PBMPM_ENGINE_ADAPTERS) && !defined(PBMPM_EXPERIMENTAL_CONTACT)
+    transport=boundedMotion(transport,g_radial_force.stepLimit);
+#endif
+#ifndef PBMPM_EXPERIMENTAL_CONTACT
+    float2 position=float2(p.positionX,p.positionY)+transport;
 #ifdef PBMPM_ENGINE_ADAPTERS
     // Reject before any terrain/stencil index conversion; no stabilization.
     if (!all(isfinite(position))) {
@@ -496,7 +520,8 @@ Particle integration(Particle p, uint row) {
         return p;
     }
 #endif
-    float2 d=float2(p.displacementX,p.displacementY);
+#endif
+    float2 d=transport;
     d.y-=float(g_parameters.gridHeight)*g_parameters.gravityStrength*g_parameters.deltaTime*g_parameters.deltaTime;
 #ifdef PBMPM_ENGINE_ADAPTERS
     // The source/no-force path retains its arithmetic. Acceleration enters only
@@ -508,11 +533,27 @@ Particle integration(Particle p, uint row) {
             float distance = sqrt(squaredDistance);
             float falloff = 1.0 - distance / g_radial_force.radius;
             float stepAcceleration = g_radial_force.acceleration * g_parameters.deltaTime * g_parameters.deltaTime;
-            d += (offset / distance) * (falloff * falloff * stepAcceleration);
+            float2 impulse = (offset / distance) * (falloff * falloff * stepAcceleration);
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+            d += impulse;
+#else
+            d += boundedMotion(impulse, 0.5 * g_radial_force.stepLimit);
+#endif
         }
     }
 #endif
 
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+    // Both PIC carry and the swept endpoint start from the same free leg.
+    // Constraint corrections must not be truncated back into geometry.
+    transport=boundedMotion(d,g_radial_force.stepLimit);
+    d=transport;
+    float2 position=float2(p.positionX,p.positionY)+transport;
+    if (!all(isfinite(position))) {
+        recordError(8u,0xffffffffu,0xffffffffu,row);
+        return p;
+    }
+#endif
     for (uint i=0;i<g_parameters.shapeCount;++i) {
         Contact contact=collide(g_shapes[i],position);
         if (contact.collides) d-=contact.penetration*contact.normal;
@@ -521,7 +562,10 @@ Particle integration(Particle p, uint row) {
 #ifdef PBMPM_ENGINE_ADAPTERS
     // Terrain transport/recovery is geometric and must not enter F/D/J or be
     // added to next-step motion. The no-adapter conformance path is unchanged.
-    engineEndpointContacts(float2(p.positionX,p.positionY),float2(p.displacementX,p.displacementY),position,d,row);
+    engineEndpointContacts(float2(p.positionX,p.positionY),transport,position,d,row);
+#ifndef PBMPM_EXPERIMENTAL_CONTACT
+    d=boundedMotion(d,g_radial_force.stepLimit);
+#endif
 #endif
     position=guardian(position,uint2(g_parameters.gridWidth,g_parameters.gridHeight),3.0);
 #ifdef PBMPM_ENGINE_ADAPTERS

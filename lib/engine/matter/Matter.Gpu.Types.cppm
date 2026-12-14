@@ -263,6 +263,9 @@ export namespace pP::matter {
     // per-tick radial acceleration
     // ------------------------------------------------------------------
 
+    /// Half the production sampling pitch (sqrt(0.25) cells).
+    inline constexpr float kMaxTransport = 0.25f;
+
     /// Immutable solver-cell brush: positive acceleration pushes outward,
     /// negative pulls inward. Zero acceleration disables it without arithmetic.
     /// Radius and centre use cells; acceleration uses cells per second squared.
@@ -271,6 +274,10 @@ export namespace pP::matter {
         float m_center_y{};
         float m_radius{};
         float m_acceleration{};
+        float m_gravity_scale{1.0f};
+        float m_viscosity_scale{1.0f};
+        float m_step_limit{kMaxTransport};
+        u32 m_padding{};
     };
 
     // ------------------------------------------------------------------
@@ -397,7 +404,10 @@ export namespace pP::matter {
     static_assert(PPR_OFFSETOF(GpuParameters, m_friction_angle) == 48u);
 
     static_assert(std::is_standard_layout_v<GpuRadialForce> and std::is_trivially_copyable_v<GpuRadialForce>);
-    static_assert(sizeof(GpuRadialForce) == 16u and alignof(GpuRadialForce) == 4u);
+    static_assert(sizeof(GpuRadialForce) == 32u and alignof(GpuRadialForce) == 4u);
+    static_assert(PPR_OFFSETOF(GpuRadialForce, m_gravity_scale) == 16u);
+    static_assert(PPR_OFFSETOF(GpuRadialForce, m_viscosity_scale) == 20u);
+    static_assert(PPR_OFFSETOF(GpuRadialForce, m_step_limit) == 24u);
     static_assert(PPR_OFFSETOF(GpuRadialForce, m_center_x) == 0u);
     static_assert(PPR_OFFSETOF(GpuRadialForce, m_center_y) == 4u);
     static_assert(PPR_OFFSETOF(GpuRadialForce, m_radius) == 8u);

@@ -259,6 +259,10 @@ bool particlePropertiesUsable(uint row) {
 }
 
 #include "environment.slang"
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+static float2 contactLow=float2(0);
+static float2 contactHigh=float2(0);
+#endif
 #include "terrain_motion.slang"
 
 // Independent terrain Coulomb coefficient, not the guardian's damping factor
@@ -551,9 +555,19 @@ void checkBootstrapGridCoverage(int2 node, uint key, int4 source, bool valid) {
 // the gather entry every later stage, so K is a runtime count. The final stage
 // is the one whose index satisfies reserved0 + 1 >= reserved1, which keeps the
 // schedule bounded without a third entry point or per-K specialization.
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+#include "contact_pairs.slang"
+#endif
 void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uint3 group) {
     uint groupIndex=sparseGroup(group);
     if (groupIndex>=g_sparseCounters[2]) return;
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+    uint part=g_sparse.reserved0;
+    if (part==1 || part==3) {
+        contactPairs(lane,groupIndex,part==3);
+        return;
+    }
+#endif
 
     for (uint i=lane;i<256;i+=64) {
         if (!FirstStage) s_src[i]=0;
@@ -572,6 +586,9 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
     if (FirstStage) bootstrap = bootstrapGridCertified();
 
     int4 source=int4(0);
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+    if (part==0)
+#endif
     if (valid && (!bootstrap || (g_environment.hasTerrain != 0u && (g_environment.reserved & 1u) == 0u))) {
         // This stage writes one ping-pong side and reads the other. The host
         // tracks which side the schedule wrote last and names that side's
@@ -582,6 +599,11 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
 
     // The certificate depends only on uniform constants/body rows. Every lane
     // therefore takes the same branch and the fallback wave remains converged.
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+    if (part==2) {
+        // Consume the published gather without projecting the grid again.
+    } else
+#endif
     if (bootstrap) {
         checkBootstrapGridCoverage(node, key, source, valid);
     } else {
@@ -615,12 +637,46 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
 
     GroupMemoryBarrierWithGroupSync();
 
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+    if (part==0 && lane>=bucket.count) return;
+#endif
     if (lane<bucket.count) {
         uint row=g_rows[bucket.start+lane];
         bool propertiesUsable=particlePropertiesUsable(row);
         Particle p=loadParticle(row);
         float2 oldPosition=float2(p.positionX,p.positionY);
         Weights weights=quadraticWeights(oldPosition);
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+        if (part==2 && propertiesUsable) {
+            uint addr=contactBase(row);
+            bool liquid=p.material==MaterialLiquid && p.volume==0.25;
+            if (liquid) {
+                float2 delta=contactKick(addr);
+                p.displacementX+=delta.x;
+                p.displacementY+=delta.y;
+            }
+
+            if (deformationOperandsUsable(p,row)) {
+                contactLow=contactHigh=float2(0);
+                // Integration limits the combined translation before terrain.
+                p=integration(p,row);
+                applySandVolumeImpulse(p,asfloat(g_contact[addr+6]));
+                float2 movement=float2(p.positionX,p.positionY)-oldPosition;
+                float travel=length(movement);
+                if (travel>g_radial_force.stepLimit) {
+                    contactCount(24u);
+                    InterlockedMax(g_contact[25],asint(travel));
+                }
+                if (liquid) {
+                    contactStore(addr+2,min(contactLow,movement));
+                    float2 high=max(contactHigh,movement);
+                    g_contact[addr+6]=asint(high.x);
+                    g_contact[addr+9]=asint(high.y);
+                }
+            }
+            if (validParticle(p,row)) saveParticle(row,p);
+        } else
+#endif
         if (!FirstStage && propertiesUsable) {
             SourceMatrix B=zeroMatrix();
             float2 d=float2(0); float volume=0;
@@ -657,7 +713,18 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
                     if (volume<1.0) p.liquidDensity=lerp(p.liquidDensity,volume,0.1);
                 }
             }
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+            uint addr=contactBase(row);
+            contactStore(addr,oldPosition);
+            contactStore(addr+2,float2(p.displacementX,p.displacementY));
+            contactStore(addr+4,d);
+            g_contact[addr+6]=asint(referenceVolume);
+            g_contact[addr+7]=0;
+            g_contact[addr+8]=0;
+            g_contact[addr+9]=0;
+#endif
             p.deformationDisplacement=scale(B,4.0); p.displacementX=d.x; p.displacementY=d.y;
+#ifndef PBMPM_EXPERIMENTAL_CONTACT
             if (g_parameters.reserved0 + 1u >= g_parameters.reserved1) {
                 // Integration carries gravity and external acceleration, so it
                 // runs exactly once per substep: on the final stage. Unusable
@@ -670,9 +737,13 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
                     applySandVolumeImpulse(p, referenceVolume);
                 }
             }
+#endif
             if (validParticle(p,row)) saveParticle(row,p);
         }
 
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+        if (part==0) return;
+#endif
         Particle updated=p;
         bool scatterable=propertiesUsable && deformationOperandsUsable(p,row);
         if (scatterable) {
@@ -728,6 +799,7 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
 // ------------------------------------------------------------------
 // two runtime-parameterised stage entries
 // ------------------------------------------------------------------
+#ifndef PBMPM_EXPERIMENTAL_CONTACT
 [shader("compute")]
 [numthreads(64,1,1)]
 void fused0(uint lane:SV_GroupIndex,uint3 group:SV_GroupID) {
@@ -751,3 +823,4 @@ void fused0Wave(uint lane:SV_GroupIndex,uint3 group:SV_GroupID) {
 void fused1Wave(uint lane:SV_GroupIndex,uint3 group:SV_GroupID) {
     fusedIteration<false, true>(lane,group);
 }
+#endif

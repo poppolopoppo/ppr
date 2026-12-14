@@ -16,6 +16,11 @@ records are unchanged. The no-adapter conformance path retains Cold24 and its
 global profile arithmetic. An engine cold index of UINT_MAX explicitly selects
 the global profile for Phase A fixtures.
 
+`engine.tests.app.particle_pachinko_gpu` compares the catalog laws in the
+48-cell Lighting Lab drop; set `PPR_PACHINKO_OUTPUT` to an empty directory for
+five-pool snapshots through tick 3480. Use a separate directory from the basin
+coverage fixture because the material filenames overlap.
+
 The global profile continues to own grid dimensions, dt, gravity, volume-feedback
 selection and fixed-point multiplier. Rows own elasticity blend, both relaxation
 coefficients, viscosity, friction degrees, plasticity and `sandYieldRatio`.

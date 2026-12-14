@@ -451,6 +451,10 @@ void terrainTransportLimited<let ContactLimit : uint>(
         // Sweep the target actually representable in the published FP32 row.
         // Sweeping the unrounded carry can miss an endpoint that rounds across
         // a diagonal at large world coordinates. Carry itself is independent.
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+        contactLow=min(contactLow,start-oldPosition);
+        contactHigh=max(contactHigh,start-oldPosition);
+#endif
         float4 leg = terrainRoundedLeg(start, transport);
         float2 target = leg.xy;
         if (!all(isfinite(target))) {
@@ -490,6 +494,11 @@ void terrainTransportLimited<let ContactLimit : uint>(
             return;
         }
 
+#ifdef PBMPM_EXPERIMENTAL_CONTACT
+        float2 atHit=(start-oldPosition)+time*motion;
+        contactLow=min(contactLow,atHit);
+        contactHigh=max(contactHigh,atHit);
+#endif
         startCone = terrainFeatureCone(feature, row);
         atContact = true;
         transport = terrainConstrain(startCone, (1.0 - time) * motion);

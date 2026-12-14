@@ -1329,8 +1329,10 @@ namespace pP::tests::detail::MatterFork {
                     PPR_TEST_ASSERT(force_layout != nullptr);
                     PPR_TEST_ASSERT(
                         force_layout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(matter::GpuRadialForce));
-                    PPR_TEST_ASSERT(force_layout->getFieldCount() == 4u);
-                    constexpr std::array names{"centerX", "centerY", "radius", "acceleration"};
+                    constexpr std::array names{
+                        "centerX", "centerY", "radius", "acceleration", "gravityScale", "viscosityScale", "stepLimit",
+                        "padding"};
+                    PPR_TEST_ASSERT(force_layout->getFieldCount() == names.size());
                     for (unsigned index = 0u; index < names.size(); ++index) {
                         auto *const field = force_layout->getFieldByIndex(index);
                         PPR_TEST_ASSERT(std::string_view{field->getName()} == names[index]);
@@ -1468,7 +1470,8 @@ namespace pP::tests::detail::MatterFork {
 
         matter::GpuParticle particle{};
         particle.m_position_x = 12.0f;
-        particle.m_position_y = 9.0f;
+        // Start within one bounded transport of the terrain surface.
+        particle.m_position_y = 8.625f;
         particle.m_displacement_y = -0.75f;
         particle.m_material = static_cast<float>(matter::ESourceMaterial::elastic);
         const std::array original{particle};

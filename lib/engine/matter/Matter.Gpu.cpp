@@ -706,6 +706,8 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
 
     struct GpuSolver::State {
         std::array<Kernel, 2u> m_kernels;
+        Kernel m_contact_kernel;
+        rhi::ComPtr<rhi::IBuffer> m_contact_rows;
         ParticleStorage m_particles;
         std::optional<ParticleStorage> m_replacement;
         std::optional<PausedOccupancyUnion> m_paused_union;
@@ -773,27 +775,43 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
             return {};
         }
 
+        [[nodiscard]] u32 dispatchStride(const u32 iterations) const noexcept {
+            return iterations + (m_contact_kernel.m_pipeline ? 3u : 0u);
+        }
+
+        [[nodiscard]] Kernel &stageKernel(const u32 stage) noexcept {
+            if (m_contact_kernel.m_pipeline and stage >= m_iterations - 1u) {
+                return m_contact_kernel;
+            }
+
+            return m_kernels[stage == 0u ? 0u : 1u];
+        }
+
         std::error_code bindAndDispatch(
             rhi::ICommandEncoder &encoder, const u32 stage, const bool destination_a, const u32 source_generation,
             const GpuRadialForce &force) {
-            Kernel &kernel = m_kernels[stage == 0u ? 0u : 1u];
-            const u32 dispatch_index = m_substep * m_iterations + stage;
+            Kernel &kernel = stageKernel(stage);
+            const bool contact = &kernel == &m_contact_kernel;
+            const u32 dispatch_index = m_substep * dispatchStride(m_iterations) + stage;
             rhi::IShaderObject *const root = m_dispatch_roots[dispatch_index].get();
             rhi::ShaderCursor cursor{root};
             rhi::ShaderCursor parameters{};
             GpuParameters constants = m_profile;
-            constants.m_reserved0 = stage;
+            constants.m_gravity_strength *= force.m_gravity_scale;
+            constants.m_reserved0 = contact ? m_iterations - 1u : stage;
             constants.m_reserved1 = m_iterations;
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_parameters"].getDereferenced(parameters));
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, parameters.setData(&constants, sizeof(constants)));
 
-            if (stage + 1u == m_iterations) {
-                // External acceleration exists only where integration does.
-                PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_radial_force"].getDereferenced(parameters));
-                PPR_RETURN_ERROR_ON_FAIL(MatterGpu, parameters.setData(&force, sizeof(force)));
+            // Every constraint stage consumes the tick's viscosity scale.
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_radial_force"].getDereferenced(parameters));
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, parameters.setData(&force, sizeof(force)));
+
+            auto sparse = m_particles.m_sparse.constants(destination_a, source_generation);
+            if (contact) {
+                sparse.m_reserved0 = stage - (m_iterations - 1u);
             }
 
-            const auto sparse = m_particles.m_sparse.constants(destination_a, source_generation);
             const auto &buffers = m_particles.m_sparse.buffers();
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_sparse"].getDereferenced(parameters));
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, parameters.setData(&sparse, sizeof(sparse)));
@@ -802,6 +820,12 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                 PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor[name].setBinding(rhi::Binding(buffer, fullRange(buffer))));
                 return {};
             };
+
+            if (contact) {
+                PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_contact", m_contact_rows));
+                PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_bucketIndex", buffers.m_bucket_index));
+                PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_activeBuckets", buffers.m_active_buckets));
+            }
 
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_hot", m_particles.m_working_hot));
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_cold", m_particles.m_working_cold));
@@ -875,7 +899,7 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
     std::error_code GpuSolver::initialize(
         rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
         const std::filesystem::path &content_root, const GpuParameters profile,
-        const ITimerClock *const observation_clock) {
+        const ITimerClock *const observation_clock, const bool experimental_contact) {
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, not m_state ? std::error_code{} : std::make_error_code(std::errc::already_connected));
 
@@ -914,11 +938,9 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
             MatterGpu, shaders.loadModuleFromFile(
                            content_root / "shaders" / "pbmpm" / "solver.slang", "pbmpm_solver", module.writeRef()));
 
-        for (u32 index = 0u; index < state->m_kernels.size(); ++index) {
+        const auto create_kernel = [&](Kernel &kernel, const char *name) -> std::error_code {
             shader::ComPtr<slang::IEntryPoint> entry;
-            PPR_RETURN_ERROR_ON_FAIL(
-                MatterGpu,
-                module->findEntryPointByName(use_wave ? kWaveEntries[index] : kEntries[index], entry.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, module->findEntryPointByName(name, entry.writeRef()));
 
             slang::IComponentType *entries[]{entry.get()};
             rhi::ShaderProgramDesc desc{};
@@ -927,13 +949,28 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
             desc.slangEntryPoints = entries;
             desc.slangEntryPointCount = 1u;
             shader::Diagnose diagnostics;
-            Kernel &kernel = state->m_kernels[index];
             PPR_RETURN_ERROR_ON_FAIL(
                 MatterGpu, device.createShaderProgram(desc, kernel.m_program.writeRef(), diagnostics.writeRef()));
 
             rhi::ComputePipelineDesc pipeline{};
             pipeline.program = kernel.m_program;
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, device.createComputePipeline(pipeline, kernel.m_pipeline.writeRef()));
+            return {};
+        };
+
+        for (u32 index = 0u; index < state->m_kernels.size(); ++index) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, create_kernel(state->m_kernels[index], use_wave ? kWaveEntries[index] : kEntries[index]));
+        }
+
+        if (experimental_contact) {
+            module = {};
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu,
+                shaders.loadModuleFromFile(
+                    content_root / "shaders" / "pbmpm" / "contact.slang", "pbmpm_contact", module.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, create_kernel(state->m_contact_kernel, use_wave ? "contactStageWave" : "contactStage"));
         }
 
         rhi::FenceDesc fence{};
@@ -1374,7 +1411,8 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         const auto &sparse = reuse_sparse ? current.m_sparse : replacement.m_sparse;
         const u64 readback_bytes = replacement.m_hot_bytes +
                                    replacement.m_cold_bytes +
-                                   sparse.buffers().m_errors->getDesc().size;
+                                   sparse.buffers().m_errors->getDesc().size +
+                                   (state.m_contact_kernel.m_pipeline ? 128u : 0u);
         if (reuse_rows and current.m_readback->getDesc().size >= readback_bytes) {
             replacement.m_readback = current.m_readback;
         } else {
@@ -1763,14 +1801,21 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         // schedule has no representation, so it is refused rather than clamped.
         const bool admitted_schedule = isSupportedIterations(iterations);
         PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, admitted_schedule and
-                               substeps != 0u and
-                               static_cast<u64>(substeps) * iterations <= std::numeric_limits<u32>::max() and
-                               state.m_next_signal != std::numeric_limits<u64>::max()
-                           ? std::error_code{}
-                           : std::make_error_code(std::errc::invalid_argument));
+            MatterGpu,
+            admitted_schedule and
+                    substeps != 0u and
+                    static_cast<u64>(substeps) * state.dispatchStride(iterations) <= std::numeric_limits<u32>::max() and
+                    state.m_next_signal != std::numeric_limits<u64>::max()
+                ? std::error_code{}
+                : std::make_error_code(std::errc::invalid_argument));
 
-        const bool finite_force = std::isfinite(force.m_center_x) and
+        const bool finite_force = force.m_step_limit > 0.0f and
+                                  force.m_step_limit <= kMaxTransport and
+                                  force.m_gravity_scale >= 0.0f and
+                                  force.m_gravity_scale <= 3.0f and
+                                  force.m_viscosity_scale >= 0.0f and
+                                  force.m_viscosity_scale <= 1.0f and
+                                  std::isfinite(force.m_center_x) and
                                   std::isfinite(force.m_center_y) and
                                   std::isfinite(force.m_radius) and
                                   std::isfinite(force.m_acceleration);
@@ -1827,24 +1872,37 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                            ? std::error_code{}
                            : std::make_error_code(std::errc::value_too_large));
 
+        // The previous tick has retired. Gather initializes ten words per
+        // row; only the 32-word diagnostic header requires a clear.
+        if (state.m_contact_kernel.m_pipeline) {
+            const u64 bytes = 128u + 40ull * state.m_profile.m_particle_count;
+            if (not state.m_contact_rows or state.m_contact_rows->getDesc().size < bytes) {
+                rhi::ComPtr<rhi::IBuffer> rows;
+                PPR_RETURN_ERROR_ON_FAIL(
+                    MatterGpu, createBuffer(*state.m_device, bytes, 4u, nullptr, "PBMPM contact rows", rows));
+                state.m_contact_rows = std::move(rows);
+            }
+        }
+
+        state.m_iterations = iterations;
+        const u32 stride = state.dispatchStride(iterations);
         Array<rhi::ComPtr<rhi::IShaderObject>> dispatch_roots;
-        dispatch_roots.resize(static_cast<std::size_t>(substeps) * iterations);
+        dispatch_roots.resize(static_cast<std::size_t>(substeps) * stride);
 
         for (std::size_t index = 0u; index < dispatch_roots.size(); ++index) {
             // Roots are substep-major and stage-minor, matching the encode order.
-            const std::size_t stage = index % iterations;
+            const u32 stage = static_cast<u32>(index % stride);
             PPR_RETURN_ERROR_ON_FAIL(
                 MatterGpu, state.m_device->createRootShaderObject(
-                               state.m_kernels[stage == 0u ? 0u : 1u].m_program, dispatch_roots[index].writeRef()));
+                               state.stageKernel(stage).m_program, dispatch_roots[index].writeRef()));
         }
 
         // Every fused dispatch owns immutable stage/selector/body-base constants.
         state.m_dispatch_roots = std::move(dispatch_roots);
-        PPR_ASSERT(state.m_dispatch_roots.size() == static_cast<std::size_t>(substeps) * iterations);
+        PPR_ASSERT(state.m_dispatch_roots.size() == static_cast<std::size_t>(substeps) * stride);
 
         state.m_boundaries.m_body_count = body_count;
         state.m_accounting.m_substeps = substeps;
-        state.m_iterations = iterations;
 
         const hal::ProfileScope scope{"Matter.Gpu.EncodeTick"};
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
@@ -1923,6 +1981,12 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                 encoder->setBufferState(state.m_boundaries.m_bodies, rhi::ResourceState::ShaderResource);
                 PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_particles.m_sparse.beginTick(*encoder, substeps));
                 state.m_sparse_encoding_open = true;
+                if (state.m_contact_rows) {
+                    encoder->setBufferState(state.m_contact_rows, rhi::ResourceState::UnorderedAccess);
+                    encoder->clearBuffer(state.m_contact_rows, rhi::BufferRange{0u, 128u});
+                    encoder->globalBarrier();
+                }
+
                 if (timing)
                     timing->mark(*encoder);
 
@@ -1976,6 +2040,22 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
 
                         PPR_RETURN_ERROR_ON_FAIL(
                             MatterGpu, state.bindAndDispatch(*encoder, stage, destination_a, source_generation, force));
+
+                        if (stage + 1u == iterations and state.m_contact_kernel.m_pipeline) {
+                            constexpr std::array labels{"Contact.Pairs", "Contact.Consume", "Contact.Verify"};
+                            for (u32 part = 0u; part < labels.size(); ++part) {
+                                encoder->pushDebugGroup(labels[part], {});
+                                PPR_DEFER {
+                                    encoder->popDebugGroup();
+                                };
+
+                                PPR_RETURN_ERROR_ON_FAIL(
+                                    MatterGpu,
+                                    state.bindAndDispatch(
+                                        *encoder, stage + part + 1u, destination_a, source_generation, force));
+                            }
+                        }
+
                         if (timing)
                             timing->mark(*encoder);
 
@@ -1998,6 +2078,13 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                     encoder->copyBuffer(
                         state.m_particles.m_readback, 0u, state.m_particles.m_sparse.buffers().m_errors, 0u,
                         state.m_particles.m_sparse.buffers().m_errors->getDesc().size);
+                    if (state.m_contact_rows) {
+                        encoder->setBufferState(state.m_contact_rows, rhi::ResourceState::CopySource);
+                        encoder->copyBuffer(
+                            state.m_particles.m_readback, state.m_particles.m_sparse.buffers().m_errors->getDesc().size,
+                            state.m_contact_rows, 0u, 128u);
+                    }
+
                     if (timing)
                         timing->mark(*encoder);
                 }
@@ -2138,13 +2225,40 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         if (state.m_injected_verdict)
             errors = *state.m_injected_verdict;
 
+        std::array<u32, 32u> contact{};
+        if (state.m_contact_rows) {
+            std::memcpy(contact.data(), static_cast<const std::byte *>(mapped) + error_bytes, sizeof(contact));
+        }
+
         if (const std::error_code error = make_error_code(state.m_device->unmapBuffer(state.m_particles.m_readback))) {
             state.m_failure.m_cause = error;
             PPR_RETURN_UNEXPECTED_ON_FAIL(MatterGpu, error);
         }
 
         state.m_readback_mapped = false;
-        state.m_accounting.m_last_readback_bytes = error_bytes;
+        state.m_accounting.m_last_readback_bytes = error_bytes + (state.m_contact_rows ? sizeof(contact) : 0u);
+        if (contact[24] != 0u) {
+            PPR_LOG(
+                MatterGpu, info, "Contact endpoint exceeded free-flight budget",
+                {{"signal", state.m_pending_signal}, {"count", contact[24]},
+                    {"max_cells", std::bit_cast<float>(contact[25])}});
+        }
+
+        if (state.m_contact_rows and errors[3] == 17u) {
+            PPR_LOG(
+                MatterGpu, error, "Contact swept crossing",
+                {{"row", errors[4]}, {"other", errors[2]}, {"closest", std::bit_cast<float>(contact[26])},
+                    {"cutoff", std::bit_cast<float>(contact[27])}, {"resolution", std::bit_cast<float>(contact[28])},
+                    {"order_dot", std::bit_cast<float>(contact[29])}});
+        }
+
+        if (state.m_contact_rows and errors[3] == 18u) {
+            PPR_LOG(
+                MatterGpu, error, "Contact relative excursion exceeded search margin",
+                {{"row", errors[4]}, {"other", errors[2]}, {"dx", std::bit_cast<float>(contact[10])},
+                    {"dy", std::bit_cast<float>(contact[11])}});
+        }
+
         state.m_failure.m_flags = errors[0];
         state.m_failure.m_claimed = errors[1];
         if (errors[1] != 0u) {
@@ -2629,6 +2743,10 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
             return {};
 
         GpuAccounting result = m_state->m_accounting;
+        if (m_state->m_contact_rows) {
+            result.m_device_bytes += m_state->m_contact_rows->getDesc().size;
+        }
+
         const ParticleStorage &particles = m_state->m_particles;
         result.m_device_bytes += 2u * (particles.m_hot_bytes + particles.m_cold_bytes);
         result.m_device_bytes += particles.m_shapes ? particles.m_shapes->getDesc().size : 0u;

@@ -45,7 +45,7 @@ namespace pP::tests::detail::MatterGpu {
         void initialize(
             const bool use_volume = true, const u32 grid_width = 32u, const u32 grid_height = 32u,
             const bool validation = true, const ITimerClock *const observation_clock = nullptr,
-            const float gravity_strength = 2.5f) {
+            const float gravity_strength = 2.5f, const bool experimental_contact = false) {
             PPR_TEST_ASSERT(not m_shaders->initialize());
             m_rhi->setCoreValidation(validation);
             m_rhi->setGpuAssistedValidation(validation);
@@ -69,7 +69,7 @@ namespace pP::tests::detail::MatterGpu {
             parameters.m_use_grid_volume_for_liquid = use_volume ? 1u : 0u;
             PPR_TEST_ASSERT(not m_solver.initialize(
                 m_rhi->getDevice(), *m_queue, *m_shaders, std::filesystem::current_path(), parameters,
-                observation_clock));
+                observation_clock, experimental_contact));
         }
 
         void shutdown() {
@@ -132,12 +132,12 @@ namespace pP::tests::detail::MatterGpu {
         /// expected device_or_resource_busy at every call; a leaf using this
         /// helper instead emits no such line, and every busy observation it would
         /// make is a sequencing defect rather than expected output.
-        Array<GpuParticle> publishCompletedTick() {
+        Array<GpuParticle> publishCompletedTick(const u32 status_words = 6u) {
             const u64 epoch = m_solver.accounting().m_epoch;
             // Complete but unpublished: the collected status proves pollTick ran,
             // and busy() proves nothing published or cancelled it in between.
             PPR_TEST_ASSERT(m_solver.busy());
-            PPR_TEST_ASSERT(m_solver.accounting().m_last_readback_bytes == 6u * sizeof(u32));
+            PPR_TEST_ASSERT(m_solver.accounting().m_last_readback_bytes == status_words * sizeof(u32));
 
             m_solver.publishTick();
             PPR_TEST_ASSERT(m_solver.accounting().m_epoch == epoch + 1u);
@@ -4594,7 +4594,8 @@ namespace pP::tests::detail::MatterGpu {
 
     [[nodiscard]] std::string writeParticleBasinSnapshot(
         const std::filesystem::path &directory, const ParticleBasinScenario &scenario, const u32 tick,
-        const std::span<const GpuParticle> rows) {
+        const std::span<const GpuParticle> rows, const float terrain_x = 0.0f,
+        const float terrain_y = kBasinTerrainOriginY) {
         std::error_code directory_error;
         std::filesystem::create_directories(directory, directory_error);
         PPR_TEST_ASSERT(not directory_error);
@@ -4612,8 +4613,8 @@ namespace pP::tests::detail::MatterGpu {
         header.m_particle_count = static_cast<u32>(rows.size());
         header.m_particle_row_size = static_cast<u32>(sizeof(GpuParticle));
         header.m_law_probe = scenario.m_law_probe ? 1u : 0u;
-        header.m_terrain_origin_x = 0.0f;
-        header.m_terrain_origin_y = kBasinTerrainOriginY;
+        header.m_terrain_origin_x = terrain_x;
+        header.m_terrain_origin_y = terrain_y;
 
         std::ofstream output{path, std::ios::binary | std::ios::trunc};
         PPR_TEST_ASSERT(output.is_open());
@@ -5076,6 +5077,275 @@ namespace pP::tests::detail::MatterGpu {
                 scenario.m_label, repeat.m_full_row_readbacks, matching_hashes, kDiagnosticSnapshotTicks.size(),
                 repeated_hashes);
         }
+    };
+
+    // ------------------------------------------------------------------
+    // Lighting Lab liquid impact regression
+    // ------------------------------------------------------------------
+
+    // Match the live capture analyzer: half-cell probes on integer multiples
+    // of the pitch, eight-connected air, and an exterior border on every side.
+    struct ImpactCoverage {
+        u32 occupied{}, detached{}, holes{}, largest{}, bridges{};
+    };
+
+    ImpactCoverage impactCoverage(
+        const std::span<const GpuParticle> rows, const u32 origin, const float phase_x, const float phase_y) {
+        constexpr i32 width = 196;
+        constexpr i32 height = 192;
+        std::vector<u8> grid(width * height);
+        for (const auto &row: rows) {
+            const float x = row.m_position_x - static_cast<float>(origin) + 1.0f;
+            const float y = row.m_position_y - 35.0f + 1.0f;
+            PPR_TEST_ASSERT(x >= 1.0f and x < 97.0f and y >= 1.0f and y < 95.0f);
+
+            const auto left = static_cast<i32>(2 * (x - phase_x));
+            const auto bottom = static_cast<i32>(2 * (y - phase_y));
+            for (i32 j = bottom; j <= bottom + 1; ++j) {
+                for (i32 i = left; i <= left + 1; ++i) {
+                    const float dx = x - static_cast<float>(i) * kBasinPitch - phase_x;
+                    const float dy = y - static_cast<float>(j) * kBasinPitch - phase_y;
+                    if (dx * dx + dy * dy <= kVoidProbeRadius * kVoidProbeRadius)
+                        grid[static_cast<std::size_t>(j * width + i)] = 1u;
+                }
+            }
+        }
+
+        ImpactCoverage result{};
+        u32 bulk = 0u;
+        std::vector<i32> queue;
+        for (i32 start = 0; start < width * height; ++start) {
+            const u8 kind = grid[static_cast<std::size_t>(start)];
+            if (kind > 1u)
+                continue;
+
+            queue.clear();
+            queue.push_back(start);
+            grid[static_cast<std::size_t>(start)] = kind + 2u;
+            for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
+                const i32 cell = queue[cursor];
+                for (i32 dy = -1; dy <= 1; ++dy) {
+                    for (i32 dx = -1; dx <= 1; ++dx) {
+                        const i32 x = cell % width + dx, y = cell / width + dy;
+                        if (x < 0 or y < 0 or x >= width or y >= height)
+                            continue;
+
+                        auto &next = grid[static_cast<std::size_t>(y * width + x)];
+                        if (next == kind) {
+                            next = kind + 2u;
+                            queue.push_back(y * width + x);
+                        }
+                    }
+                }
+            }
+
+            const auto count = static_cast<u32>(queue.size());
+            if (kind == 1u) {
+                result.occupied += count;
+                bulk = std::max(bulk, count);
+            } else if (start != 0) {
+                result.holes += count;
+                result.largest = std::max(result.largest, count);
+            }
+        }
+
+        // Include air connected to the outside under a sheet. Exclude columns
+        // crossing the three steps, where splitting is expected.
+        for (i32 x = 2; x < width; ++x) {
+            const i32 column = (x - 2) / 2;
+            if ((column >= 17 and column < 23) or (column >= 28 and column < 36) or (column >= 41 and column < 47))
+                continue;
+
+            i32 last = -1;
+            for (i32 y = 0; y < height; ++y) {
+                if (grid[static_cast<std::size_t>(y * width + x)] != 3u)
+                    continue;
+
+                if (last >= 0 and y - last > 4)
+                    result.bridges += static_cast<u32>(y - last - 1);
+
+                last = y;
+            }
+        }
+
+        result.detached = result.occupied - bulk;
+        return result;
+    }
+
+    PPR_UNIT_TEST (liquid_pachinko_impact) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        constexpr u32 edge = 1031u;
+        fixture.initialize(true, edge, edge, false, nullptr, static_cast<float>(static_cast<double>(9.8f) * 3 / edge));
+
+        const auto &profile = fixture.m_solver.profile();
+        const auto evidence = config::getenvLookup("PPR_PACHINKO_OUTPUT");
+        constexpr std::array scenarios{0u, 2u, 1u, 3u, 4u};
+        constexpr std::array origins{155u, 275u, 35u, 395u, 515u};
+        const u32 pools = evidence ? 5u : 2u;
+        std::vector<GpuMaterialProperties> properties;
+        std::array<std::size_t, 6> offsets{};
+        Array<GpuParticle> initial;
+        std::vector<u32> indices;
+        for (u32 i = 0; i < pools; ++i) {
+            const auto &scenario = kParticleBasinScenarios[scenarios[i]];
+            properties.push_back(particleBasinProperties(scenario, profile));
+            auto block = seedParticleBasin(scenario, properties[i]);
+            for (auto &row: block) {
+                row.m_position_x += static_cast<float>(origins[i]);
+                row.m_position_y += 82.0f;
+                initial.push_back(row);
+                indices.push_back(i);
+            }
+
+            offsets[i + 1u] = initial.size();
+        }
+
+        constexpr u32 width = 1025u, height = 1025u;
+        std::vector<u32> masks(width * height);
+        const auto solid = [](u32 x, u32 y) {
+            if (x < 32u or x >= 608u or y < 32u)
+                return false;
+
+            const u32 quarter = x < 392u ? 12u : 6u;
+            x = (x - 32u) % 120u;
+            y -= 32u;
+            return labBasinSolidCell(x, y) or
+                   (y >= 34u and y < 36u and x >= 4u + 2u * quarter and x < 12u + 2u * quarter) or
+                   (y >= 22u and
+                       y < 24u and
+                       ((x >= 5u + quarter and x < 11u + quarter) or
+                           (x >= 5u + 3u * quarter and x < 11u + 3u * quarter))) or
+                   (y >= 84u and y < 86u and x >= 46u and x < 50u);
+        };
+
+        for (u32 y = 0; y < height; ++y) {
+            for (u32 x = 0; x < width; ++x) {
+                masks[y * width + x] = (solid(x - 1u, y - 1u) ? 1u : 0u) |
+                                       (solid(x, y - 1u) ? 2u : 0u) |
+                                       (solid(x, y) ? 4u : 0u) |
+                                       (solid(x - 1u, y) ? 8u : 0u);
+            }
+        }
+
+        const TerrainView terrain{masks, width, height, 2.5f, 2.5f};
+        const auto advance = [&] {
+            PPR_TEST_ASSERT(not fixture.m_solver.submitResidentTick(
+                fixture.m_solver.accounting().m_epoch, kGameSubsteps, kDefaultIterations));
+            PPR_TEST_ASSERT(not fixture.m_solver.drain());
+
+            const auto ready = fixture.m_solver.pollTick();
+            PPR_TEST_ASSERT(ready and *ready);
+            fixture.m_solver.publishTick();
+        };
+
+        // Same gravity, with and without a uniform horizontal boost above the
+        // former speed cap. Neither block reaches terrain during this window.
+        Array<GpuParticle> controls;
+        std::vector<u32> control_indices;
+        for (u32 group = 0u; group < 4u; ++group) {
+            for (u32 j = 0u; j < 64u; ++j) {
+                auto row = initial[offsets[group / 2u]];
+                row.m_position_x = 16.25f +
+                                   150.0f * static_cast<float>(group) +
+                                   kBasinPitch * static_cast<float>(j % 8u);
+                row.m_position_y = 200.25f + kBasinPitch * static_cast<float>(j / 8u);
+                row.m_displacement_x = group % 2u == 0u ? 0.0f : 0.125f;
+                controls.push_back(row);
+                control_indices.push_back(group / 2u);
+            }
+        }
+
+        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement(
+            controls, {}, fixture.m_solver.accounting().m_epoch, terrain, ETerrainUpdate::replace,
+            {properties, control_indices}));
+        fixture.m_solver.publishReplacement();
+
+        for (u32 tick = 0; tick < 100u; ++tick)
+            advance();
+
+        const auto flown = fixture.snapshot();
+        PPR_TEST_ASSERT(flown.size() == controls.size());
+        constexpr double steps = 100u * kGameSubsteps;
+        constexpr double fall = 0.5 * steps * (steps - 1) * 29.4 / (480.0 * 480.0);
+        for (u32 group = 0; group < 4u; ++group) {
+            double dx = 0.0, dy = 0.0;
+            for (u32 j = group * 64u; j < (group + 1u) * 64u; ++j) {
+                dx += static_cast<double>(flown[j].m_position_x - controls[j].m_position_x);
+                dy += static_cast<double>(flown[j].m_position_y - controls[j].m_position_y);
+            }
+
+            std::println("[flight] group={} dx={} dy={} expectedFall={}", group, dx / 64, dy / 64, fall);
+            // Repeated fixed-point transfers lose momentum even in free flight.
+            PPR_TEST_ASSERT(
+                std::abs(dx / 64 - steps * static_cast<double>(controls[group * 64u].m_displacement_x)) < 3.0);
+            PPR_TEST_ASSERT(std::abs(dy / 64 + fall) < 3.0);
+        }
+
+        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement(
+            initial, {}, fixture.m_solver.accounting().m_epoch, terrain, ETerrainUpdate::replace,
+            {properties, indices}));
+        fixture.m_solver.publishReplacement();
+
+        std::array<ImpactCoverage, 2> impact{};
+        std::array<u32, 2> phase_holes{};
+        u32 peak_water_gap = 0u;
+        for (u32 tick = 0; tick <= (evidence ? 3480u : 182u); ++tick) {
+            if (tick != 0)
+                advance();
+
+            if (tick != 0u and
+                tick != 90u and
+                tick != 360u and
+                tick != 660u and
+                tick != 3480u and
+                not (tick >= 178u and tick <= 182u))
+                continue;
+
+            const auto rows = fixture.snapshot();
+            PPR_TEST_ASSERT(rows.size() == initial.size());
+            for (u32 i = 0; i < pools; ++i) {
+                const auto block = std::span<const GpuParticle>{rows}.subspan(offsets[i], offsets[i + 1u] - offsets[i]);
+                if (evidence) {
+                    const auto path = writeParticleBasinSnapshot(
+                        std::filesystem::path{*evidence}, kParticleBasinScenarios[scenarios[i]], tick, block,
+                        terrain.m_origin_x, terrain.m_origin_y);
+                    PPR_TEST_ASSERT(not path.empty());
+                }
+
+                if (i >= impact.size())
+                    continue;
+
+                const auto stats = impactCoverage(block, origins[i], 0.0f, 0.0f);
+                if (i == 0u and tick >= 178u and tick <= 182u)
+                    peak_water_gap = std::max(peak_water_gap, stats.largest);
+
+                if (tick == 180u) {
+                    impact[i] = stats;
+                    phase_holes[i] = stats.holes +
+                                     impactCoverage(block, origins[i], 0.25f, 0.0f).holes +
+                                     impactCoverage(block, origins[i], 0.0f, 0.25f).holes +
+                                     impactCoverage(block, origins[i], 0.25f, 0.25f).holes;
+                }
+
+                std::println(
+                    "[impact] tick={} material={} occupied={} detached={} void={} largest={} bridge={}", tick,
+                    kParticleBasinScenarios[scenarios[i]].m_calibration_key, stats.occupied, stats.detached,
+                    stats.holes * 0.25, stats.largest * 0.25, stats.bridges * 0.25);
+            }
+        }
+
+        // Water is the motion reference: the constrained-strain limiter was
+        // rejected because it damped impact and produced viscous strings, so
+        // these bounds record the pre-limiter baseline, not an improvement.
+        // Baseline at 180: 132/86 empty probes and 570/382 across four
+        // phases. The two magma streams are expected before floor contact.
+        PPR_TEST_ASSERT(impact[0].holes <= 132u and phase_holes[0] <= 570u);
+        PPR_TEST_ASSERT(impact[0].occupied >= 2795u and impact[0].detached <= 456u);
+        PPR_TEST_ASSERT(peak_water_gap <= 15u and impact[0].bridges <= 2776u);
+        PPR_TEST_ASSERT(impact[1].holes <= 86u and phase_holes[1] <= 382u and impact[1].occupied >= 2734u);
     };
 
     PPR_UNIT_TEST (evolved_liquid_pool_has_no_interior_render_holes) {
@@ -8157,6 +8427,57 @@ namespace pP::tests::detail::MatterGpu {
         }
 
         {
+            // An overlapping, stationary pair separates only when contact
+            // is selected. The split still integrates exactly once.
+            Fixture fixture;
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            fixture.initialize(true, 32u, 32u, true, nullptr, 0.0f, true);
+
+            auto left = restParticle();
+            left.m_volume = left.m_mass = 0.25f;
+            left.m_material = static_cast<float>(ESourceMaterial::liquid);
+            auto right = left;
+            right.m_position_x += 0.375f;
+            const std::array pair{left, right};
+            fixture.replace(pair);
+
+            const auto before = fixture.m_solver.accounting();
+            PPR_TEST_ASSERT(not fixture.m_solver.submitResidentTick(before.m_epoch, kGameSubsteps, kDefaultIterations));
+            PPR_TEST_ASSERT(not fixture.m_solver.drain());
+
+            const auto complete = fixture.m_solver.pollTick();
+            PPR_TEST_ASSERT(complete and *complete);
+            PPR_TEST_ASSERT(fixture.m_solver.accounting().m_dispatches - before.m_dispatches == 160u);
+
+            constexpr u32 contact_status_words = 6u + 32u;
+            const auto rows = fixture.publishCompletedTick(contact_status_words);
+            PPR_TEST_ASSERT(rows.size() == 2u);
+            PPR_TEST_ASSERT(rows[0].m_position_x < left.m_position_x and rows[1].m_position_x > right.m_position_x);
+
+            // Force acts on this free leg; the same limited value is carried.
+            for (const float limit: {kMaxTransport, kMaxTransport / 2.0f}) {
+                fixture.replace({&left, 1u});
+                const GpuRadialForce force{
+                    .m_center_x = 5.5f,
+                    .m_center_y = 6.5f,
+                    .m_radius = 8.0f,
+                    .m_acceleration = 1.0e6f,
+                    .m_step_limit = limit};
+                const auto epoch = fixture.m_solver.accounting().m_epoch;
+                PPR_TEST_ASSERT(not fixture.m_solver.submitResidentTick(epoch, 1u, kDefaultIterations, {}, 0u, force));
+                PPR_TEST_ASSERT(not fixture.m_solver.drain());
+
+                const auto done = fixture.m_solver.pollTick();
+                PPR_TEST_ASSERT(done and *done);
+                const auto row = fixture.publishCompletedTick(contact_status_words).front();
+                PPR_TEST_ASSERT(row.m_position_x - left.m_position_x == limit);
+                PPR_TEST_ASSERT(row.m_displacement_x == limit);
+            }
+        }
+
+        {
             // Zero-force translation: no gravity and no brush, so no stage may
             // inject acceleration or advance the plastic history.
             Fixture fixture;
@@ -8166,6 +8487,45 @@ namespace pP::tests::detail::MatterGpu {
             fixture.initialize(false, 32u, 32u, true, nullptr, 0.0f);
             PPR_TEST_ASSERT(fixture.m_solver.profile().m_gravity_strength == 0.0f);
             const GpuParticle particle = restParticle();
+
+            // Extreme brush: the first kick cannot consume more than half
+            // the selected budget, even with no competing force. Continued
+            // acceleration must saturate both carry and subsequent travel.
+            for (const float limit: {kMaxTransport, kMaxTransport / 2.0f}) {
+                fixture.replace({&particle, 1u});
+                const GpuRadialForce force{
+                    .m_center_x = 5.5f,
+                    .m_center_y = 6.5f,
+                    .m_radius = 8.0f,
+                    .m_acceleration = 1.0e6f,
+                    .m_step_limit = limit};
+                auto previous = particle;
+                for (u32 step = 0u; step < 4u; ++step) {
+                    const auto epoch = fixture.m_solver.accounting().m_epoch;
+                    PPR_TEST_ASSERT(
+                        not fixture.m_solver.submitResidentTick(epoch, 1u, kDefaultIterations, {}, 0u, force));
+                    PPR_TEST_ASSERT(not fixture.m_solver.drain());
+
+                    const auto complete = fixture.m_solver.pollTick();
+                    PPR_TEST_ASSERT(complete and *complete);
+                    const auto current = fixture.publishCompletedTick().front();
+                    const float travel = current.m_position_x - previous.m_position_x;
+                    PPR_TEST_ASSERT(travel >= 0.0f and travel <= limit);
+                    PPR_TEST_ASSERT(current.m_displacement_x <= limit and current.m_displacement_y == 0.0f);
+                    if (step == 0u) {
+                        PPR_TEST_ASSERT(travel == 0.0f and current.m_displacement_x == limit / 2.0f);
+                    }
+
+                    if (step == 3u) {
+                        // Grid encoding truncates each of nine weighted terms
+                        // at 1e-7 per stage; the carry still saturates exactly.
+                        PPR_TEST_ASSERT(current.m_displacement_x == limit);
+                        PPR_TEST_ASSERT(travel >= limit - 9.0e-7f * kDefaultIterations);
+                    }
+
+                    previous = current;
+                }
+            }
 
             for (const u32 iterations: {2u, 5u, 10u}) {
                 fixture.replace({&particle, 1u});
@@ -8753,19 +9113,25 @@ namespace pP::tests::detail::MatterGpu {
         PPR_TEST_ASSERT(5.0f * particle.m_displacement_x - 3.0f * particle.m_displacement_y <= tolerance(12.5f));
         outside(particle, corner_floor);
 
-        // The wall is only one sample wide: both endpoints of either free
-        // trajectory are outside, so endpoint-only projection misses it.
+        // Probe through-wall traversal directly, then drive the integrated
+        // row into the same wall from within one bounded transport.
         const auto thin_masks = sample_masks([](const u32 x, const u32 y) { return x == 12u and y > 0u and y < 32u; });
         const TerrainView thin_wall{thin_masks, 32u, 32u, 0.0f, 0.0f};
         for (const float direction: {-1.0f, 1.0f}) {
             initial = restParticle();
-            initial.m_position_x = direction > 0.0f ? 9.5f : 14.5f;
+            const float boundary = direction > 0.0f ? 11.5f : 12.5f;
+            const auto sweep = contactProbe(
+                fixture, thin_wall, {}, 0.0f, {}, 10'000'000, direction * 6.0f,
+                std::array<float, 2u>{direction > 0.0f ? 9.5f : 14.5f, 16.5f}, {}, {}, false, false, true);
+            PPR_TEST_ASSERT(sweep.m_errors[0u] == 0u);
+            PPR_TEST_ASSERT(std::abs(std::bit_cast<float>(sweep.m_contacts[0u]) - boundary) <= tolerance(boundary));
+
+            initial.m_position_x = boundary - direction * 0.125f;
             initial.m_position_y = 16.5f;
             initial.m_displacement_x = direction * 6.0f;
             replace(initial, thin_wall);
 
             particle = step(initial);
-            const float boundary = direction > 0.0f ? 11.5f : 12.5f;
             PPR_TEST_ASSERT(direction * (particle.m_position_x - boundary) <= tolerance(boundary));
             PPR_TEST_ASSERT(direction * particle.m_displacement_x <= tolerance(boundary));
             outside(particle, thin_wall);
@@ -8946,11 +9312,11 @@ namespace pP::tests::detail::MatterGpu {
                 std::bit_cast<std::array<u32, 24u>>(rows[0u]) == std::bit_cast<std::array<u32, 24u>>(input));
         };
 
-        // Both trajectory endpoints miss this finite solid domain. Entering
-        // an incomplete slab must still reject the unpublishable transaction.
+        // Entering an incomplete slab must reject the transaction even
+        // when the original four-cell request is limited to a quarter cell.
         const std::array<u32, 1u> full_cell{15u};
         initial = restParticle();
-        initial.m_position_x = 9.5f;
+        initial.m_position_x = 10.875f;
         initial.m_position_y = 11.5f;
         initial.m_displacement_x = 4.0f;
         rejected_input(initial, {full_cell, 1u, 1u, 11.0f, 11.0f}, 16u | 256u);
@@ -9324,7 +9690,7 @@ namespace pP::tests::detail::MatterGpu {
             PPR_TEST_ASSERT(
                 candidate.m_position_x == particle.m_position_x and candidate.m_position_y == particle.m_position_y);
             PPR_TEST_ASSERT(candidate.m_displacement_x == 0.0f);
-            PPR_TEST_ASSERT(candidate.m_displacement_y == (near_last ? gravity - 0.75f : gravity));
+            PPR_TEST_ASSERT(candidate.m_displacement_y == (near_last ? -kMaxTransport : gravity));
         }
 
         // A fixed bodyBase=0 would see away/away or near/near and reverses
@@ -10184,6 +10550,7 @@ namespace pP::tests {
                 detail::MatterGpu::mean_occupancy_gate_blind_spot_census_diagnostic,
                 detail::MatterGpu::sand_terrain_friction_is_dissipative_and_preserves_body_and_guardian_order,
                 detail::MatterGpu::particle_basin_void_diagnostic,
+                detail::MatterGpu::liquid_pachinko_impact,
                 detail::MatterGpu::evolved_liquid_pool_has_no_interior_render_holes,
                 detail::MatterGpu::all_materials_preserve_inventory_and_publish_finite_state_at_k2,
                 detail::MatterGpu::substance_rows_preserve_defaults_and_reject_invalid_replacements,
