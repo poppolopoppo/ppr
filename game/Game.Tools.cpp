@@ -376,4 +376,220 @@ namespace pP::game {
 
         return std::span<const ui::FeedbackRect>{marks};
     }
+
+    // ------------------------------------------------------------------
+    // Player and camera input ownership
+    // ------------------------------------------------------------------
+
+    void GameTools::refreshControlInput(const colony::ColonyDriver *const driver, const bool blocked) noexcept {
+        const bool enabled = driver and
+                             driver->controlledEntity().has_value() and
+                             not driver->paused() and
+                             not blocked and
+                             m_window_focused and
+                             not ui::frontendInput().m_keyboard_captured;
+        if (enabled and not m_control_enabled and m_pan_controller) {
+            // Release camera rates acquired while paused, preserving Inspector follow.
+            const auto follow = m_pan_controller->getFollowTarget();
+            m_pan_controller->resetInputState();
+            m_pan_controller->setFollowTarget(follow);
+        }
+
+        m_control_enabled = enabled;
+        if (not enabled) {
+            clearControlInput();
+        }
+
+        for (auto &action: m_control_actions) {
+            if (action) {
+                action->setConsumeInput(enabled);
+            }
+        }
+    }
+
+    void GameTools::controlKey(const std::size_t index, const bool held) noexcept {
+        if (m_control_enabled) {
+            m_control_held[index] = held;
+        }
+    }
+
+    std::error_code GameTools::applyControlInput(colony::ColonyDriver &driver, const bool modal) noexcept {
+        if (not driver.controlledEntity() or driver.paused() or modal or not m_control_enabled) {
+            driver.clearPlayerCommand();
+            return {};
+        }
+
+        return driver.setPlayerCommand(
+            {static_cast<i8>(m_control_held[1u] - m_control_held[0u]),
+                static_cast<i8>(m_control_held[2u] - m_control_held[3u])});
+    }
+
+    // ------------------------------------------------------------------
+    // Tool gestures, inspection and selection
+    // ------------------------------------------------------------------
+
+    void GameTools::setStatus(const char *const text) noexcept {
+        try {
+            m_ui_state.m_instruction = text;
+        } catch (...) {
+            m_notices.retainError(game::GameNotices::currentException());
+            m_ui_state.m_instruction.clear();
+        }
+    }
+
+    void GameTools::postNotice(const char *const text, const std::errc error) noexcept {
+        m_notices.notice(text, std::make_error_code(error));
+    }
+
+    [[nodiscard]] std::optional<colony::AgentSummary> GameTools::findAgent(
+        const std::span<const colony::AgentSummary> rows, const u64 key) const noexcept {
+        for (const colony::AgentSummary &row: rows) {
+            if (row.m_key == key) {
+                return row;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<u64> GameTools::pickAgent(
+        const std::span<const colony::AgentSummary> rows, const GamePresentation &presentation,
+        const float2 world_xy) const noexcept {
+        if (not m_pan_controller) {
+            return std::nullopt;
+        }
+
+        constexpr float kAgentPickPx = 8.0f;
+        // Include the full selection ring at the closest zoom.
+        constexpr float kAgentPickMinWorld = 0.775f;
+        const float radius = std::max(kAgentPickPx * m_pan_controller->getLogicalMetresPerPixel(), kAgentPickMinWorld);
+
+        std::optional<u64> best{};
+        float best_d2 = std::numeric_limits<float>::max();
+        for (const colony::AgentSummary &row: rows) {
+            const auto body = presentation.pose(row.m_key, row.m_x, row.m_y);
+            const float dx = world_xy.x - body.m_x;
+            const float dy = world_xy.y - body.m_y;
+            const bool inside = std::abs(dx) <= 0.4f + radius and std::abs(dy) <= 0.9f + radius;
+            if (not inside) {
+                continue;
+            }
+
+            const float d2 = dx * dx + dy * dy;
+            if (not best.has_value() or d2 < best_d2 or (d2 == best_d2 and row.m_key < *best)) {
+                best = row.m_key;
+                best_d2 = d2;
+            }
+        }
+
+        return best;
+    }
+
+    void GameTools::setAgentStatus(const char *const verb, const colony::AgentSummary &row) noexcept {
+        try {
+            m_status_scratch = std::string(verb) +
+                               " colonist #" +
+                               std::to_string(row.m_key) +
+                               " at (" +
+                               std::to_string(static_cast<int>(row.m_x)) +
+                               ", " +
+                               std::to_string(static_cast<int>(row.m_y)) +
+                               ")";
+            setStatus(m_status_scratch.c_str());
+        } catch (...) {
+            m_notices.retainError(game::GameNotices::currentException());
+            m_ui_state.m_instruction.clear();
+        }
+    }
+
+    void GameTools::selectAgent(const colony::AgentSummary &row) noexcept {
+        m_selected_agent = row.m_key;
+        m_ui_state.m_pinned.reset();
+        setAgentStatus("Inspecting", row);
+    }
+
+    void GameTools::clearAgentSelection() noexcept {
+        m_selected_agent.reset();
+        stopFollow();
+    }
+
+    void GameTools::stopFollow() noexcept {
+        if (m_pan_controller) {
+            m_pan_controller->setFollowTarget(std::nullopt);
+        }
+    }
+
+    void GameTools::focusSelectedAgent(const std::span<const colony::AgentSummary> rows) noexcept {
+        if (not m_selected_agent.has_value()) {
+            postNotice("Select a colonist first", std::errc::invalid_argument);
+            return;
+        }
+
+        const std::optional<colony::AgentSummary> row = findAgent(rows, *m_selected_agent);
+        if (not row.has_value()) {
+            m_selected_agent.reset();
+            stopFollow();
+            setStatus("Selected colonist is gone.");
+            return;
+        }
+
+        if (not m_pan_controller) {
+            return;
+        }
+
+        // Convert the inspection scale range to plane heights.
+        const float logical_height = m_pan_controller->getViewport().m_client_size.y;
+        if (logical_height > 0.0f) {
+            const float height = std::clamp(
+                m_pan_controller->getPlaneHeight(), 0.01f * logical_height, 0.05f * logical_height);
+            std::ignore = m_pan_controller->setPlaneHeight(height);
+        }
+
+        const float2 target{row->m_x, row->m_y};
+        m_pan_controller->focusOn(target);
+        m_pan_controller->setFollowTarget(target);
+        setAgentStatus("Following", *row);
+    }
+
+    void GameTools::selectNextAgent(const std::span<const colony::AgentSummary> rows) noexcept {
+        if (rows.empty()) {
+            postNotice("No colonists to select", std::errc::invalid_argument);
+            return;
+        }
+
+        u64 first = std::numeric_limits<u64>::max();
+        u64 next = std::numeric_limits<u64>::max();
+        for (const colony::AgentSummary &row: rows) {
+            first = std::min(first, row.m_key);
+            const bool after_current = not m_selected_agent.has_value() or row.m_key > *m_selected_agent;
+            if (after_current) {
+                next = std::min(next, row.m_key);
+            }
+        }
+
+        const u64 key = next != std::numeric_limits<u64>::max() ? next : first;
+        if (const std::optional<colony::AgentSummary> row = findAgent(rows, key)) {
+            selectAgent(*row);
+        }
+    }
+
+    void GameTools::refreshSelection(
+        const std::span<const colony::AgentSummary> rows, const GamePresentation &presentation) noexcept {
+        if (not m_selected_agent.has_value()) {
+            return;
+        }
+
+        const std::optional<colony::AgentSummary> row = findAgent(rows, *m_selected_agent);
+        if (not row.has_value()) {
+            m_selected_agent.reset();
+            stopFollow();
+            setStatus("Selected colonist is gone.");
+            return;
+        }
+
+        if (m_pan_controller and m_pan_controller->getFollowTarget().has_value()) {
+            const auto body = presentation.pose(row->m_key, row->m_x, row->m_y);
+            m_pan_controller->setFollowTarget(float2{body.m_x, body.m_y});
+        }
+    }
 }

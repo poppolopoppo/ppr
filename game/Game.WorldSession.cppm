@@ -6,7 +6,17 @@ import engine.core;
 import engine.app;
 import engine.sim;
 import game.colony.driver;
+import game.colony.sim_packet;
 import game.colony.matter;
+import :world_job;
+import :worldgen_workshop;
+import :workshop_documents;
+import engine.math;
+import game.colony.checkpoint;
+import game.colony.worldgen_panel;
+import game.colony.worldgen_preview;
+import game.colony.content.authoring;
+import game.config;
 import std;
 
 export namespace pP::game {
@@ -153,4 +163,127 @@ export namespace pP::game {
     [[nodiscard]] Expected<ESessionWorldStep> advanceSessionWorldTransition(
         SessionWorldTransition &transition, colony::ColonyDriver *current, colony::ColonyDriver *candidate,
         colony::MatterRuntime &runtime, const SessionWorldTransitionInput &input);
+
+    // ------------------------------------------------------------------
+    // Replacement jobs and workshop restoration
+    // ------------------------------------------------------------------
+
+    struct WorldSession final {
+        WorldSession() = default;
+        WorldSession(const WorldSession &) = delete;
+        WorldSession &operator=(const WorldSession &) = delete;
+
+        enum class WorkshopGamePhase : u8 {
+            none,
+            draining_preview,
+            generating
+        };
+
+        struct PreviewPublication {
+            std::unique_ptr<GridStagedFrame> m_frame{};
+            std::shared_ptr<const colony::WorldgenPreviewResult> m_preview{};
+            std::filesystem::path m_root{};
+        };
+
+        game::SessionWorldTransition m_transition{};
+        game::SessionWorldFacts m_workshop_game_facts{};
+        std::optional<GridParticleGpuView> m_workshop_game_particles{};
+        std::unique_ptr<colony::WorldJob> m_job{};
+        std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
+        u64 m_checkpoint_job_id{};
+        std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
+        colony::InitialPresentation m_initial_graphics{};
+        colony::WorldJobView m_view{};
+        u64 m_consumed_terminal_job{};
+        u64 m_requested_seed{42u};
+        Array<std::filesystem::path> m_worldgen_roots{};
+        std::string m_worldgen_profile{"frontier"};
+        u64 m_candidate_generation{};
+        u64 m_candidate_fingerprint{};
+        game::WorldUpload m_upload{};
+        std::optional<game::CapturedWorldAcks> m_capture_acks{};
+        std::optional<EGridDiagnosticMode> m_preview_pending{};
+        u32 m_map_size{1024u};
+        EGridDiagnosticMode m_committed_preview_mode{EGridDiagnosticMode::textured};
+        float m_committed_temperature_min_k{200.0f};
+        float m_committed_temperature_max_k{400.0f};
+
+        std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
+        colony::WorldgenPanelState m_workshop_ui{};
+        game::WorkshopDocuments m_documents{m_workshop_ui};
+        std::filesystem::path m_workshop_root{};
+        std::unique_ptr<GridStagedFrame> m_workshop_restore{};
+        PreviewPublication m_staged{}, m_queued{};
+        std::shared_ptr<const colony::WorldgenPreviewResult> m_workshop_displayed_preview{};
+        std::filesystem::path m_workshop_displayed_root{};
+        std::optional<float2> m_workshop_game_follow{};
+        float2 m_workshop_game_centre{zero_v};
+        u64 m_workshop_epoch{1ull << 63u};
+        std::string m_workshop_error{};
+        config::Diagnostics m_workshop_edit_diagnostics{32u};
+        u64 m_workshop_edit_diagnostics_revision{};
+        std::filesystem::path m_workshop_edit_diagnostics_root{};
+        float m_workshop_game_plane_height{};
+        EGridDiagnosticMode m_workshop_displayed_mode{EGridDiagnosticMode::textured};
+        WorkshopGamePhase m_workshop_game_phase{};
+
+        bool m_modal{true};
+        bool m_published{};
+        bool m_frame_presented{};
+        bool m_initial_presentation{};
+        bool m_pause_before_job{};
+        bool m_candidate_activated{};
+        bool m_cancel_requested{};
+        bool m_preview_job{};
+        bool m_workshop_finish_pending{};
+        bool m_workshop_edit_terrain{};
+        bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
+            m_workshop_closing{}, m_workshop_restoring{};
+        bool m_workshop_pause{}, m_workshop_focused{}, m_workshop_displayed{};
+
+        [[nodiscard]] bool replacementCommitted() const noexcept;
+        [[nodiscard]] bool activationPending() const noexcept;
+        [[nodiscard]] bool awaitingWorkshopPicture() const noexcept;
+        [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
+        void restoreFacts(const SessionWorldFacts &facts) noexcept;
+        void beginPreview(u64 generation);
+        void beginReplacement(u64 seed, u64 generation, u64 reservation_epoch, const SessionWorldFacts &previous);
+
+        [[nodiscard]] std::error_code queueCommand(EGridWorldCommand kind);
+        [[nodiscard]] const std::shared_ptr<const GridWorldCommand> &command() const noexcept {
+            return m_world_command;
+        }
+        void cancelPending() {
+            m_upload.cancelPending(m_world_command, m_world_command_waiting);
+        }
+        void clearCommands() noexcept {
+            m_world_command.reset();
+            m_world_result.reset();
+            m_world_command_waiting = false;
+        }
+
+        // Inline submission can acknowledge synchronously.
+        void beginSubmission() noexcept {
+            m_world_command_waiting = true;
+        }
+        void retrySubmission() noexcept {
+            m_world_command_waiting = false;
+        }
+        [[nodiscard]] bool awaitingResult() const noexcept {
+            return m_world_command_waiting;
+        }
+        [[nodiscard]] bool acceptResult(const GridWorldResult &result) noexcept;
+        [[nodiscard]] bool hasResult() const noexcept {
+            return m_world_result.has_value();
+        }
+        [[nodiscard]] std::error_code takeResult(std::optional<GridWorldResult> &settled);
+
+    private:
+        void beginCandidate(u64 generation);
+
+        std::shared_ptr<const GridWorldCommand> m_world_command{};
+        std::optional<GridWorldResult> m_world_result{};
+        u64 m_world_sequence{};
+        bool m_world_command_waiting{};
+    };
 }

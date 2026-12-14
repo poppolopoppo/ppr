@@ -729,5 +729,37 @@ namespace pP::game {
         m_performance_widget.observeProfileScopes(frame, scopes.frame());
     }
 
+    // ------------------------------------------------------------------
+    // Profile operation completion
+    // ------------------------------------------------------------------
 
+    [[nodiscard]] std::error_code GameDiagnostics::pollProfileSdkOperation(RenderLane *const lane) {
+        if (not m_profile_sdk_ticket or not m_profile_sdk_inflight) {
+            return {};
+        }
+
+        auto completion = lane->takeOperation(*m_profile_sdk_ticket);
+        if (not completion) {
+            m_profile_sdk_ticket.reset();
+            m_profile_sdk_inflight.reset();
+            return completion.error();
+        }
+
+        if (not *completion) {
+            return {};
+        }
+
+        m_profile_sdk_result = (**completion).m_operation_error;
+        if (not (**completion).m_ran and not m_profile_sdk_result) {
+            m_profile_sdk_result = std::make_error_code(std::errc::operation_canceled);
+        }
+        if ((**completion).m_transport_error and not m_profile_sdk_result) {
+            m_profile_sdk_result = (**completion).m_transport_error;
+        }
+
+        m_profile_sdk_completed_operation = m_profile_sdk_inflight;
+        m_profile_sdk_ticket.reset();
+        m_profile_sdk_inflight.reset();
+        return {};
+    }
 }

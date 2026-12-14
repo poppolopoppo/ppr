@@ -151,6 +151,37 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
+    PPR_UNIT_TEST (empty_delivery_turn_allows_ready_runtime_collection) {
+        GameSession session;
+        Array<SessionDelivery> deliveries;
+        deliveries.emplace_back(SessionWorldAction{11u, ui::EWorldAction::cancel});
+        session.retain(std::move(deliveries));
+
+        auto &runtime = session.m_matter_runtime;
+        std::optional<colony::MatterRequest> request;
+        const auto apply = [&](const SessionDelivery &) -> std::error_code {
+            auto drain = runtime.beginDrain();
+            if (not drain) {
+                return drain.error();
+            }
+
+            request = std::move(*drain);
+            return {};
+        };
+
+        const auto started = session.dispatch(apply);
+        PPR_TEST_ASSERT(started and *started == GameSession::Dispatch::yield);
+        PPR_TEST_ASSERT(request and runtime.requestPending() and runtime.serviceReady());
+
+        session.retain({});
+        const auto empty = session.dispatch(apply);
+        PPR_TEST_ASSERT(empty and *empty == GameSession::Dispatch::proceed);
+
+        const auto completed = runtime.advance(*request);
+        PPR_TEST_ASSERT(completed and *completed and (**completed).m_execution.m_ran);
+        PPR_TEST_ASSERT(not (**completed).m_execution.m_operation_error and not runtime.requestPending());
+    };
+
     PPR_UNIT_TEST (world_upload_waits_for_activation_and_preserves_cancellation_during_append) {
         WorldUpload upload;
         GridStagedFrame source{};
@@ -1577,6 +1608,7 @@ namespace pP::game::tests {
             detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
             detail::presentation_tracks_identity_and_rejects_stale_samples,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
+            detail::empty_delivery_turn_allows_ready_runtime_collection,
             detail::world_upload_waits_for_activation_and_preserves_cancellation_during_append,
             detail::world_latency_matches_first_return_and_independent_fence_drain,
             detail::session_pacing_batches_game_time_and_excludes_paused_time,

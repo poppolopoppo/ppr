@@ -25,6 +25,8 @@ export namespace pP::game {
         void observe(const colony::ColonyDriver &driver, TimePoint now) noexcept;
 
     public:
+        u32 m_initial_speed{2u};
+
         void start() noexcept {
             suspend();
             m_scheduled = TimePoint{};

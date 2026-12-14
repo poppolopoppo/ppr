@@ -331,4 +331,37 @@ namespace pP::game {
         }
         return Action::none;
     }
+
+    // ------------------------------------------------------------------
+    // Acceptance, replay and display exercise evidence
+    // ------------------------------------------------------------------
+
+    bool GameAutomation::settleExerciseCapture(const RenderFrameResult &result) {
+        if (not m_exercise_capture_sequence or
+            not result.m_surface_capture_attempted or
+            result.m_surface_capture_sequence != m_exercise_capture_sequence) {
+            return false;
+        }
+
+        m_exercise_capture_sequence.reset();
+
+        std::error_code error = result.m_surface_capture_error;
+        if (not error and
+            (not result.m_presented or result.m_dropped or result.m_error or not result.m_surface_pixels)) {
+            error = std::make_error_code(std::errc::state_not_recoverable);
+        }
+
+        if (not error) {
+            error = writeSurfacePng(*result.m_surface_pixels, m_exercise_capture_target);
+        }
+
+        m_evidence.m_capture_error = error;
+        m_evidence.m_capture_complete = true;
+
+        if (not error) {
+            m_evidence.m_capture_path = m_exercise_capture_target.string();
+        }
+
+        return not error;
+    }
 }

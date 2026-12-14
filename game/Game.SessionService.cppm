@@ -19,36 +19,7 @@ import std;
 
 export namespace pP::game {
     // ------------------------------------------------------------------
-    // Exclusive driver ownership through publication and worker capture
-    // ------------------------------------------------------------------
-
-    class GameSession {
-        std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
-
-    public:
-        [[nodiscard]] colony::ColonyDriver *driver() const noexcept {
-            return m_active.get();
-        }
-
-        [[nodiscard]] colony::ColonyDriver *retiring() const noexcept {
-            return m_retiring.get();
-        }
-
-        void publish(colony::WorldJob &job);
-        void retire(colony::WorldJob &job);
-        void dispose(colony::WorldJob &job);
-        void restore(colony::WorldJob &job, bool retain_presentation);
-        [[nodiscard]] std::error_code preview(
-            colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);
-        [[nodiscard]] std::error_code checkpoint(
-            colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot);
-
-        [[nodiscard]] std::error_code shutdownRetiring();
-        [[nodiscard]] std::error_code shutdownActive();
-    };
-
-    // ------------------------------------------------------------------
-    // exclusive main-owner session delivery
+    // Exclusive main-owner session delivery
     // ------------------------------------------------------------------
 
     struct SessionColonyIntent {
@@ -189,5 +160,111 @@ export namespace pP::game {
         /// Orders the budget dropped since the last call. The host owns the
         /// response: one diagnostic and one bounded notice per entry.
         [[nodiscard]] Array<SessionToolOrder> takeExpiredTools();
+    };
+
+    // ------------------------------------------------------------------
+    // Exclusive driver ownership through publication and worker capture
+    // ------------------------------------------------------------------
+
+    class GameSession {
+        std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
+        Array<SessionDelivery> m_retained_deliveries{};
+        std::size_t m_delivery_cursor{};
+
+    public:
+        colony::MatterRuntime m_matter_runtime{};
+        std::optional<colony::MatterRequest> m_runtime_request{};
+        Array<game::SessionDelivery> m_frame_acknowledgments{};
+        game::SessionService m_service{};
+        bool m_driver_ready{false};
+        bool m_resume_matter{};
+
+        void collectAcknowledgments();
+        void retain(Array<SessionDelivery> deliveries);
+        void clearDeliveries() noexcept {
+            m_retained_deliveries.clear();
+            m_delivery_cursor = 0u;
+        }
+
+        /// Yield only after a delivery leaves runtime work pending. An empty
+        /// batch must let the world coordinator collect its own ready request.
+        enum class Dispatch {
+            proceed,
+            yield
+        };
+
+        template<class Apply>
+        [[nodiscard]] Expected<Dispatch> dispatch(Apply &&apply) {
+            const auto writes_world = [](const game::SessionDelivery &delivery) {
+                return std::holds_alternative<game::SessionBuildOrder>(delivery) or
+                       std::holds_alternative<game::SessionDigOrder>(delivery) or
+                       std::holds_alternative<game::SessionParticleOrder>(delivery);
+            };
+
+            while (m_delivery_cursor < m_retained_deliveries.size()) {
+                const auto &delivery = m_retained_deliveries[m_delivery_cursor];
+                if (writes_world(delivery) and
+                    driver() and
+                    (driver()->growthTailHeld() or not driver()->captureReady())) {
+                    break;
+                }
+
+                if (const auto error = apply(delivery)) {
+                    return std::unexpected{error};
+                }
+
+                ++m_delivery_cursor;
+                if (m_matter_runtime.requestPending()) {
+                    return Dispatch::yield;
+                }
+            }
+
+            if (m_delivery_cursor == m_retained_deliveries.size()) {
+                clearDeliveries();
+            } else {
+                // A write behind the held head stays queued; Pause and Step
+                // still reach the driver and can release a paused slice.
+                auto delivery = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor + 1u);
+                while (delivery != m_retained_deliveries.end()) {
+                    if (writes_world(*delivery)) {
+                        ++delivery;
+                        continue;
+                    }
+
+                    if (const auto error = apply(*delivery)) {
+                        return std::unexpected{error};
+                    }
+
+                    delivery = m_retained_deliveries.erase(delivery);
+                    if (m_matter_runtime.requestPending()) {
+                        return Dispatch::yield;
+                    }
+                }
+            }
+
+            return Dispatch::proceed;
+        }
+
+        [[nodiscard]] std::optional<TimePoint> serviceDeadline(const std::optional<TimePoint> scheduled) const noexcept;
+
+        [[nodiscard]] colony::ColonyDriver *driver() const noexcept {
+            return m_active.get();
+        }
+
+        [[nodiscard]] colony::ColonyDriver *retiring() const noexcept {
+            return m_retiring.get();
+        }
+
+        void publish(colony::WorldJob &job);
+        void retire(colony::WorldJob &job);
+        void dispose(colony::WorldJob &job);
+        void restore(colony::WorldJob &job, bool retain_presentation);
+        [[nodiscard]] std::error_code preview(
+            colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);
+        [[nodiscard]] std::error_code checkpoint(
+            colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot);
+
+        [[nodiscard]] std::error_code shutdownRetiring();
+        [[nodiscard]] std::error_code shutdownActive();
     };
 }

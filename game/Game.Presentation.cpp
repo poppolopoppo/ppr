@@ -345,5 +345,45 @@ namespace pP::game {
         return {};
     }
 
+    // ------------------------------------------------------------------
+    // Stage a replaceable scene at joint release
+    // ------------------------------------------------------------------
 
+    PPR_DEFINE_LOG_CATEGORY(SceneStage, info, none)
+
+    Expected<bool> GamePresentation::stageScene(
+        colony::ColonyDriver &driver, GridStagedFrame &grid, const u64 frame, const WorldBoundary boundary,
+        const TimePoint now, const colony::ETerrainPresentation terrain, const float scale, const bool show_grid,
+        const bool show_highlight) {
+        auto &actors = beginActors();
+        colony::provisionLiveGridStage(driver, m_present_full_refresh, terrain, 0u, m_packet, grid);
+        const auto captured = colony::captureLiveGridStage(
+            frame, driver, m_present_full_refresh, terrain, std::nullopt, m_packet, grid);
+        if (captured == std::errc::no_buffer_space) {
+            return false; // Keep the accepted picture and all unacknowledged edits.
+        }
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SceneStage, captured);
+
+        if (not grid.m_gpu_particles) {
+            return false;
+        }
+
+        const auto delay = TimeSpan{std::chrono::seconds{1}} / (driver.tickHz() * driver.speed());
+        sample(boundary, driver.tickCount(), driver.lastCoverageRevision(), now, delay, driver.agentSummaries());
+        apply(*grid.m_gpu_particles);
+
+        actors.m_instances.reserve(
+            driver.agentSummaries().size() * (1u + colony::kMaxPathPts) +
+            2u * (driver.grid().chunksPerEdge() + 1u) +
+            8u * sim::kChunkCount);
+        const auto staged = m_actor_stage.stageActors(
+            actors, driver, *this, m_packet.m_present_chunks, scale, show_grid, show_highlight);
+        if (staged == std::errc::no_buffer_space) {
+            return false;
+        }
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SceneStage, staged);
+
+        publish(boundary);
+        return true;
+    }
 }

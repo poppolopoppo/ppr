@@ -344,4 +344,55 @@ namespace pP::game {
         expired.swap(m_expired);
         return expired;
     }
+
+    // ------------------------------------------------------------------
+    // Session service readiness
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] std::optional<TimePoint> GameSession::serviceDeadline(
+        const std::optional<TimePoint> scheduled) const noexcept {
+        if (not scheduled or m_service.active()) {
+            return std::nullopt;
+        }
+
+        if (m_service.acknowledgmentsPending()) {
+            return TimePoint{};
+        }
+
+        if (m_matter_runtime.requestPending()) {
+            return m_matter_runtime.serviceReady() ? std::optional{TimePoint{}} : std::nullopt;
+        }
+
+        const bool exclusive = driver() and driver()->matterServicePending();
+        const bool retained_ready = m_delivery_cursor < m_retained_deliveries.size() and
+                                    (not driver() or (not driver()->growthTailHeld() and driver()->captureReady()));
+        return not exclusive and (m_service.pending() or retained_ready) ? std::optional{TimePoint{}} : scheduled;
+    }
+
+    void GameSession::collectAcknowledgments() {
+        auto &acknowledgments = m_frame_acknowledgments;
+        m_service.takeAcknowledgments(acknowledgments);
+
+        auto current = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor);
+        while (current != m_retained_deliveries.end()) {
+            if (std::holds_alternative<RenderFrameResult>(*current) or
+                std::holds_alternative<GridWorldResult>(*current)) {
+                acknowledgments.push_back(std::move(*current));
+                current = m_retained_deliveries.erase(current);
+            } else {
+                ++current;
+            }
+        }
+    }
+
+    void GameSession::retain(Array<SessionDelivery> deliveries) {
+        if (m_delivery_cursor == m_retained_deliveries.size()) {
+            m_retained_deliveries = std::move(deliveries);
+            m_delivery_cursor = 0u;
+        } else {
+            for (auto &delivery: deliveries) {
+                m_retained_deliveries.push_back(std::move(delivery));
+            }
+        }
+    }
 }

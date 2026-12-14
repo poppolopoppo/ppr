@@ -5,7 +5,7 @@
 Read the [game design constraints](../docs/game-design-constraints.md) before
 proposing changes to rendering, simulation, or shared world state.
 
-`app.game` is the reference client for PPR: an interactive generated colony plus headless smoke checks. `demo::GameApplication : ApplicationEditor` composes the active session, simulation controller, presentation, display settings and automation. It handles input mapping, tool gestures, selection and camera follow. The editor base owns window, player, camera, viewport, UI service and both render passes.
+`app.game` is the reference client for PPR: an interactive generated colony plus headless smoke checks. `demo::GameApplication : ApplicationEditor` wires the session owners to framework callbacks and coordinates startup, frame submission and shutdown. The editor base owns window, player, camera, viewport, UI service and both render passes.
 
 ## Entry and configuration
 
@@ -62,13 +62,16 @@ at the previous rate; overload reports the actual rate without changing the
 selection. `--repro-ticks` stops at the requested joint release.
 
 `GameSession` in `Game.SessionService.*` owns the active and retiring
-drivers and transfers exclusive ownership to `WorldJob` for preview,
-checkpoint and retirement. `Game.WorldSession.*` owns transition policy,
+drivers, matter runtime and delivery queues. It transfers exclusive driver
+ownership to `WorldJob` for preview, checkpoint and retirement.
+`WorldSession` in `Game.WorldSession.*` owns jobs, workshop restoration,
+transition policy, command admission and acknowledgment identity,
 the shared game/workshop upload sequence (`WorldUpload`), and the
 generation-scoped acknowledgments collected while the worker holds the
 driver (`CapturedWorldAcks`). `WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
-`Game.Diagnostics.*` aggregates loading and live-frame observations and
+`GameDiagnostics` in `Game.Diagnostics.*` owns screenshots, profile capture
+and loading and live-frame observations. It
 correlates GPU stage retirements and lighting submissions in `GameTelemetry`.
 Performance → Details separates return cadence from world latency. The latter
 matches a committed owner/world/sequence to its first successful present
@@ -83,10 +86,15 @@ the overlay path and display transaction policy. The panel retains its
 editable draft and confirmation state. `Game.WorkshopDocuments.*` owns
 revision-bound Open/Exit requests, source-load tracking, draft edits and
 preview matching. The host applies authorized exits and world changes.
+`GameAutomation` in `Game.WorldAcceptance.*` owns the acceptance run,
+reproduction targets, display and terrain exercises and their evidence.
 `Game.Automation.cpp` runs offline validation and writes matter snapshots.
-`Game.Tools.*` maps picks through the camera snapshot. `ToolFeedback` owns
+`GameTools` in `Game.Tools.*` owns input actions, gestures, panel data,
+agent selection and camera follow. `ScreenMap` maps picks through the camera snapshot. `ToolFeedback` owns
 the projected agent rings, brush, pin and footprint preview scratch.
-`GameActors` owns quad/material handles and stages bodies, paths and grid outlines.
+`GamePresentation` owns the frame packet, particle cache and `GameActors`,
+which stages bodies, paths and grid outlines. Resetting sample history
+preserves actor resources and pending uploads across world replacement.
 
 Display settings pace the client. A joint release stages one replaceable
 grid/actor snapshot before the next tick. `Game.Presentation.*` hands it

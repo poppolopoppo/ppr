@@ -6,6 +6,7 @@ import :world_job;
 import engine.core;
 import engine.app;
 import engine.sim;
+import game.profile_capture;
 import std;
 
 export namespace pP::game {
@@ -20,70 +21,6 @@ export namespace pP::game {
         u32 m_accepted{}, m_ui_only{}, m_rejected{};
 
         void observe(const RenderFrameResult &result) noexcept;
-    };
-
-    // ------------------------------------------------------------------
-    // World loading and live frame observations
-    // ------------------------------------------------------------------
-
-    struct GameDiagnostics {
-    private:
-        struct WorldgenPhaseObservation {
-            u64 m_updates{}, m_presentations{};
-            TimeSpan m_max_update_gap{}, m_max_update_work{}, m_max_presentation_gap{};
-            TimeSpan m_gap_previous_update_work{};
-            std::optional<RenderExecutionSample> m_gap_last_execution{};
-            TimeSpan m_max_lane_execution{}, m_max_queue_delay{};
-            u64 m_executions{};
-            FrameAdmissionInterval m_gap_admission{};
-            std::optional<RenderCpuObservations> m_max_cpu_frame{};
-            TimePoint m_gap_start{}, m_gap_end{};
-            u32 m_gap_previous_phase{};
-        };
-
-    public:
-        static constexpr u32 kLiveWorldObservation = static_cast<u32>(colony::EWorldJobStage::staging) + 1u;
-
-    private:
-        std::array<WorldgenPhaseObservation, kLiveWorldObservation + 1u> m_worldgen_observations{};
-        std::optional<TimePoint> m_last_update_observed{}, m_last_presentation_observed{};
-        TimeSpan m_last_update_work{};
-        std::optional<TimePoint> m_first_loading_observed{}, m_first_world_observed{};
-        TimeSpan m_max_control_work{};
-        TimeSpan m_max_control_gap{};
-        TimeSpan m_max_render_work{};
-        std::optional<TimePoint> m_last_control_observed{};
-        u64 m_control_polls{}, m_world_commands_observed{}, m_peak_background_outstanding{};
-        TimePoint m_observation_start{};
-        u32 m_last_update_phase{};
-
-    public:
-        void start(TimePoint now) noexcept {
-            m_observation_start = now;
-        }
-
-        [[nodiscard]] TimePoint startedAt() const noexcept {
-            return m_observation_start;
-        }
-
-        void noteCommand() noexcept {
-            ++m_world_commands_observed;
-        }
-
-        void beginControls(TimePoint now) noexcept;
-        void endControls(TimeSpan elapsed) noexcept;
-        void endRender(TimeSpan elapsed) noexcept;
-        void endUpdate(u32 phase, TimeSpan elapsed) noexcept;
-        void observeFrame(u32 phase, const RenderFrameResult &result, bool loading, TimePoint now) noexcept;
-        void observeWorld(TimePoint now) noexcept;
-
-
-        void beginUpdate(
-            TimePoint now, u32 phase, const FrameAdmissionInterval &admission,
-            const std::optional<RenderExecutionSample> &last) noexcept;
-        void report(
-            std::string_view profile, u64 seed, const FrameAdmissionObservations &admission,
-            const ApplicationEditor::RenderDiagnostics &diagnostics) const;
     };
 
     // ------------------------------------------------------------------
@@ -202,5 +139,104 @@ export namespace pP::game {
         static constexpr std::size_t kMainTickPhaseCount = 4u;
         void observe(const RenderFrameResult &result);
         void publishMain(const u64 frame, const float total, const std::span<const float> phases) noexcept;
+    };
+
+    // ------------------------------------------------------------------
+    // Runtime observations and capture ownership
+    // ------------------------------------------------------------------
+
+    struct GameDiagnostics {
+        struct PendingScreenshot {
+            std::filesystem::path m_destination{};
+            std::string m_reproduction{};
+            std::optional<u64> m_frame{};
+            std::chrono::sys_seconds m_utc{};
+            u64 m_sequence{};
+        };
+
+        game::GameTelemetry m_telemetry{};
+        std::optional<std::filesystem::path> m_capture_frame_path{};
+        std::optional<u64> m_capture_frame_sequence{};
+        std::optional<PendingScreenshot> m_screenshot{};
+        std::string m_saved_screenshot_path{};
+        std::unique_ptr<game::ProfileCapture> m_profile_capture{};
+        std::unique_ptr<game::IProfileCaptureSdk> m_profile_sdk{};
+        std::filesystem::path m_profile_output{};
+        std::optional<RenderLaneOperationTicket> m_profile_sdk_ticket{};
+        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_requested{};
+        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_inflight{};
+        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_completed_operation{};
+        game::ProfileCaptureSdkStatus m_profile_sdk_status{};
+        std::error_code m_profile_sdk_result{};
+        game::ProfileFrames m_profile_frames{};
+        u64 m_profile_last_tick{};
+        float m_main_ms_last{0.0f};
+        bool m_worldgen_report{};
+        bool m_profile_backend_noted{};
+        bool m_screenshot_failed{};
+        bool m_capture_exit_pending{};
+        std::atomic<bool> m_capture_frame_complete{};
+        mutable std::atomic<bool> m_capture_deferred{};
+        bool m_inspection_capture_requested{};
+
+        [[nodiscard]] std::error_code pollProfileSdkOperation(RenderLane *const lane);
+
+    private:
+        struct WorldgenPhaseObservation {
+            u64 m_updates{}, m_presentations{};
+            TimeSpan m_max_update_gap{}, m_max_update_work{}, m_max_presentation_gap{};
+            TimeSpan m_gap_previous_update_work{};
+            std::optional<RenderExecutionSample> m_gap_last_execution{};
+            TimeSpan m_max_lane_execution{}, m_max_queue_delay{};
+            u64 m_executions{};
+            FrameAdmissionInterval m_gap_admission{};
+            std::optional<RenderCpuObservations> m_max_cpu_frame{};
+            TimePoint m_gap_start{}, m_gap_end{};
+            u32 m_gap_previous_phase{};
+        };
+
+    public:
+        static constexpr u32 kLiveWorldObservation = static_cast<u32>(colony::EWorldJobStage::staging) + 1u;
+
+    private:
+        std::array<WorldgenPhaseObservation, kLiveWorldObservation + 1u> m_worldgen_observations{};
+        std::optional<TimePoint> m_last_update_observed{}, m_last_presentation_observed{};
+        TimeSpan m_last_update_work{};
+        std::optional<TimePoint> m_first_loading_observed{}, m_first_world_observed{};
+        TimeSpan m_max_control_work{};
+        TimeSpan m_max_control_gap{};
+        TimeSpan m_max_render_work{};
+        std::optional<TimePoint> m_last_control_observed{};
+        u64 m_control_polls{}, m_world_commands_observed{}, m_peak_background_outstanding{};
+        TimePoint m_observation_start{};
+        u32 m_last_update_phase{};
+
+    public:
+        void start(TimePoint now) noexcept {
+            m_observation_start = now;
+        }
+
+        [[nodiscard]] TimePoint startedAt() const noexcept {
+            return m_observation_start;
+        }
+
+        void noteCommand() noexcept {
+            ++m_world_commands_observed;
+        }
+
+        void beginControls(TimePoint now) noexcept;
+        void endControls(TimeSpan elapsed) noexcept;
+        void endRender(TimeSpan elapsed) noexcept;
+        void endUpdate(u32 phase, TimeSpan elapsed) noexcept;
+        void observeFrame(u32 phase, const RenderFrameResult &result, bool loading, TimePoint now) noexcept;
+        void observeWorld(TimePoint now) noexcept;
+
+
+        void beginUpdate(
+            TimePoint now, u32 phase, const FrameAdmissionInterval &admission,
+            const std::optional<RenderExecutionSample> &last) noexcept;
+        void report(
+            std::string_view profile, u64 seed, const FrameAdmissionObservations &admission,
+            const ApplicationEditor::RenderDiagnostics &diagnostics) const;
     };
 }

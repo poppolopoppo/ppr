@@ -370,4 +370,142 @@ namespace pP::game {
 
         return Step::wait;
     }
+
+    // ------------------------------------------------------------------
+    // Replacement jobs and workshop restoration
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] bool WorldSession::replacementCommitted() const noexcept {
+        using Phase = game::ESessionWorldPhase;
+        return m_transition.m_phase == Phase::activating or
+               m_transition.m_phase == Phase::attaching or
+               m_transition.m_phase == Phase::awaiting_presentation or
+               m_transition.m_phase == Phase::complete;
+    }
+
+    [[nodiscard]] bool WorldSession::activationPending() const noexcept {
+        return (m_world_command_waiting and
+                   m_world_command and
+                   m_world_command->m_kind == EGridWorldCommand::activate) or
+               (not m_preview_job and (m_transition.m_phase == game::ESessionWorldPhase::activating or
+                                          m_transition.m_phase == game::ESessionWorldPhase::attaching));
+    }
+
+    [[nodiscard]] bool WorldSession::awaitingWorkshopPicture() const noexcept {
+        return m_workshop_finish_pending and
+               m_transition.m_returning and
+               m_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
+    }
+
+    SessionWorldFacts WorldSession::facts(const bool ready, const bool paused) const noexcept {
+        return {
+            {m_view.m_id, m_candidate_generation, m_candidate_fingerprint}, m_published, m_candidate_activated,
+            m_frame_presented, ready, paused};
+    }
+
+    void WorldSession::restoreFacts(const SessionWorldFacts &facts) noexcept {
+        m_view.m_id = facts.m_world.m_job_id;
+        m_candidate_generation = facts.m_world.m_world_generation;
+        m_candidate_fingerprint = facts.m_world.m_content_fingerprint;
+        m_published = facts.m_published;
+        m_candidate_activated = facts.m_activated;
+        m_frame_presented = facts.m_presented;
+    }
+
+    void WorldSession::beginCandidate(const u64 generation) {
+        m_transition = {};
+        m_cancel_requested = false;
+        m_candidate_generation = generation;
+        m_candidate_fingerprint = 0u;
+        m_upload = {};
+        m_candidate_activated = false;
+
+        m_modal = true;
+        m_view = m_job->view();
+        m_published = false;
+        m_frame_presented = false;
+    }
+
+    void WorldSession::beginPreview(const u64 generation) {
+        beginCandidate(generation);
+        m_capture_acks.emplace(generation);
+        m_preview_job = true;
+    }
+
+    void WorldSession::beginReplacement(
+        const u64 seed, const u64 generation, const u64 reservation_epoch, const SessionWorldFacts &previous) {
+        beginCandidate(generation);
+        m_workshop_game_particles.reset();
+        m_requested_seed = seed;
+        m_pause_before_job = previous.m_paused;
+
+        m_transition.m_previous = m_workshop_open ? m_workshop_game_facts : previous;
+        m_transition.m_phase = ESessionWorldPhase::detaching;
+        m_transition.m_reservation_epoch = reservation_epoch;
+    }
+
+    // ------------------------------------------------------------------
+    // World command admission and asynchronous acknowledgment
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] std::error_code WorldSession::queueCommand(const EGridWorldCommand kind) {
+        PPR_ASSERT(not m_world_command);
+        PPR_ASSERT(m_world_sequence != std::numeric_limits<u64>::max());
+
+        auto command = std::make_shared<GridWorldCommand>();
+        command->m_kind = kind;
+        command->m_sequence = ++m_world_sequence;
+        command->m_job_id = m_view.m_id;
+        command->m_world_generation = m_candidate_generation;
+        command->m_content_fingerprint = m_candidate_fingerprint;
+
+        if (kind == EGridWorldCommand::begin) {
+            auto &source = m_staged.m_frame ? *m_staged.m_frame : m_job->presentation();
+            command->m_stage = colony::makeWorldCandidateHeader(
+                source, {command->m_job_id, command->m_world_generation, command->m_content_fingerprint});
+            command->m_final_batch = source.m_uploads.empty();
+        } else if (kind == EGridWorldCommand::append) {
+            auto &source = m_staged.m_frame ? *m_staged.m_frame : m_job->presentation();
+            m_upload.append(source, *command);
+        }
+
+        m_world_command = std::move(command);
+        return {};
+    }
+
+    [[nodiscard]] std::error_code WorldSession::takeResult(std::optional<GridWorldResult> &settled) {
+        const auto result = *std::exchange(m_world_result, std::nullopt);
+        m_world_command_waiting = false;
+        if (result.m_kind == EGridWorldCommand::begin and result.m_error == std::errc::device_or_resource_busy) {
+            // Retirement deferred admission. Keep the exact header for retry.
+            return {};
+        }
+
+        m_world_command.reset();
+        if (result.m_error) {
+            if (result.m_kind == EGridWorldCommand::activate or result.m_kind == EGridWorldCommand::cancel) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, result.m_error);
+            }
+            m_upload.cancel();
+        } else {
+            m_upload.acknowledge(result);
+        }
+
+        settled = result;
+        return {};
+    }
+
+    bool WorldSession::acceptResult(const GridWorldResult &result) noexcept {
+        if (m_world_command and
+            m_world_command_waiting and
+            result.m_sequence == m_world_command->m_sequence and
+            result.m_job_id == m_world_command->m_job_id and
+            result.m_world_generation == m_candidate_generation and
+            result.m_content_fingerprint == m_world_command->m_content_fingerprint) {
+            m_world_result = result;
+            return true;
+        }
+
+        return false;
+    }
 }
