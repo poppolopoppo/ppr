@@ -1,0 +1,26 @@
+diff --git a/assets/shaders/pbmpm/solver.slang b/assets/shaders/pbmpm/solver.slang
+index 5ec048ee..3b40e8c9 100644
+--- a/assets/shaders/pbmpm/solver.slang
++++ b/assets/shaders/pbmpm/solver.slang
+@@ -677,6 +677,21 @@ void fusedIteration<let FirstStage : bool, let Cooperative : bool>(uint lane,uin
+         bool scatterable=propertiesUsable && deformationOperandsUsable(p,row);
+         if (scatterable) {
+             updated=constraint(p,row);
++            // Subcell liquids: limit rapid stretching during the transfer, not
++            // the integrated translation. D is dimensionless per substep. Its
++            // symmetric traceless part has eigenvalues +/- length(diff,shear).
++            // Retain the pressure solve (trace) and rigid spin (skew). Apply
++            // only at a nominal pitch <= half a cell (at least 2x2 samples).
++            if (p.material == MaterialLiquid && p.volume <= 0.25) {
++                SourceMatrix D = updated.deformationDisplacement;
++                float diff = 0.5 * (D.c0x - D.c1y);
++                float shear = 0.5 * (D.c1x + D.c0y);
++                static const float onset = 0.00225;
++                float blend = 0.5 * smoothstep(onset, 2.0 * onset, length(float2(diff, shear)));
++                updated.deformationDisplacement = matrix(
++                    D.c0x - blend * diff, D.c0y - blend * shear,
++                    D.c1x - blend * shear, D.c1y + blend * diff);
++            }
+             scatterable=producedStateUsable(updated,row);
+         }
+         if (scatterable) {

@@ -1,0 +1,320 @@
+diff --git a/assets/worldgen/default/pack.toml b/assets/worldgen/default/pack.toml
+index d92a6101..b80ed668 100644
+--- a/assets/worldgen/default/pack.toml
++++ b/assets/worldgen/default/pack.toml
+@@ -2164,6 +2164,10 @@ descriptor = "materials/asset-material_lab_magma.toml"
+ kind = "sim.world"
+ descriptor = "worlds/asset-lighting_lab.toml"
+ 
++[assets.lighting_lab_repro]
++kind = "sim.world"
++descriptor = "worlds/asset-lighting_lab_repro.toml"
++
+ [assets.lab_white]
+ kind = "image.texture"
+ descriptor = "textures/asset-texture_color_textures_lab_white_png.toml"
+diff --git a/game/Game.Application.cpp b/game/Game.Application.cpp
+index afdfca1b..29b9b905 100644
+--- a/game/Game.Application.cpp
++++ b/game/Game.Application.cpp
+@@ -10,6 +10,7 @@ import engine.core;
+ import engine.asset;
+ import engine.image;
+ import engine.math;
++import engine.matter;
+ import engine.mesh;
+ import engine.rhi;
+ import engine.shader;
+@@ -50,6 +51,51 @@ namespace demo {
+     // headless worldgen validation
+     // ------------------------------------------------------------------
+ 
++    // ------------------------------------------------------------------
++    // diagnostic matter snapshot
++    // ------------------------------------------------------------------
++
++    // Test-only companion to the final-frame capture. The live rows are the
++    // only evidence that can reproduce a solver-side defect at the same state
++    // the renderer presented, so keep the format deliberately trivial.
++    struct LiveMatterHeader {
++        std::array<char, 8u> m_magic{{'P', 'P', 'R', 'M', 'A', 'T', 'T', 'R'}};
++        u32 m_version{2u};
++        u32 m_gpu_count{};
++        u32 m_record_count{};
++        u32 m_gpu_row_size{};
++        u32 m_record_row_size{};
++        u32 m_world_edge{};
++        double m_cell_metres{};
++    };
++
++    [[nodiscard]] std::error_code writeLiveMatterSnapshot(
++        const std::filesystem::path &path, const colony::MatterState &state) {
++        std::ofstream stream{path, std::ios::binary | std::ios::trunc};
++        if (not stream)
++            return std::make_error_code(std::errc::no_such_file_or_directory);
++
++        // The GPU row mirror can be empty between readbacks; the physical
++        // records are the retained solver inventory and are always available.
++        const LiveMatterHeader header{
++            .m_gpu_count = static_cast<u32>(state.m_particles.size()),
++            .m_record_count = static_cast<u32>(state.m_records.size()),
++            .m_gpu_row_size = static_cast<u32>(sizeof(matter::GpuParticle)),
++            .m_record_row_size = static_cast<u32>(sizeof(sim::MatterParticle)),
++            .m_world_edge = state.m_world_edge,
++            .m_cell_metres = state.m_cell_metres};
++        stream.write(reinterpret_cast<const char *>(&header), sizeof(header));
++        stream.write(
++            reinterpret_cast<const char *>(state.m_particles.data()),
++            static_cast<std::streamsize>(state.m_particles.size() * sizeof(matter::GpuParticle)));
++        stream.write(
++            reinterpret_cast<const char *>(state.m_records.data()),
++            static_cast<std::streamsize>(state.m_records.size() * sizeof(sim::MatterParticle)));
++        if (not stream)
++            return std::make_error_code(std::errc::io_error);
++        return {};
++    }
++
+     int reportWorldgenFailure(
+         const std::string_view operation, const std::error_code error, const config::Diagnostics &diagnostics) {
+         std::cerr << "[worldgen] " << operation << error.message() << '\n';
+@@ -1451,6 +1497,21 @@ namespace demo {
+         /// Apply the authored lab framing, subject to the live camera bounds.
+         [[nodiscard]] std::error_code frameRenderedOverview_() {
+             const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
++
++            // The diagnostic repro profile focuses the two liquid basins so a
++            // capture shows the falling split streams and the resulting pool,
++            // not the whole lab overview where the basin interiors are dark.
++            const auto *const prepared = m_driver->preparedWorld();
++            if (prepared != nullptr and
++                colony::isLightingLabReproProfile(prepared->descriptor().m_profile)) {
++                PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setPlaneHeight(220.0f * cell_metres));
++                m_pan_controller->focusOn(float2{260.0f * cell_metres, 72.0f * cell_metres});
++                m_pan_controller->resetInputState();
++                PPR_RETURN_ERROR_ON_FAIL(Demo, m_driver->setSpeed(3u));
++                m_driver->setPaused(false);
++                return {};
++            }
++
+             PPR_RETURN_ERROR_ON_FAIL(
+                 Demo, m_pan_controller->setPlaneHeight(colony::kLightingLabOverviewVerticalSpanCells * cell_metres));
+ 
+@@ -9833,6 +9894,20 @@ namespace demo {
+                 PPR_LOG(Demo, warning, "auto-exit timeout setup", {{"timeout_s", m_auto_exit_seconds->count()}});
+ 
+                 getTimerManager().scheduleAfter(m_auto_exit_seconds.value(), [&](const TimePoint) -> std::error_code {
++                    const auto *const prepared = m_driver ? m_driver->preparedWorld() : nullptr;
++                    if (prepared != nullptr and
++                        colony::isLightingLabReproProfile(prepared->descriptor().m_profile)) {
++                        // Take one demand snapshot so the live-matter companion
++                        // records the presented state rather than the last
++                        // CPU mirror, then exit after the readback settles.
++                        m_inspection_capture_requested = true;
++                        getTimerManager().scheduleAfter(TimeDuration{3.0}, [&](const TimePoint) -> std::error_code {
++                            requestExit();
++                            return default_value_v;
++                        });
++                        return default_value_v;
++                    }
++
+                     requestExit();
+                     return default_value_v;
+                 });
+@@ -10555,6 +10630,18 @@ namespace demo {
+             }
+             if (not capture_error) {
+                 capture_error = writeSurfacePng(*result.m_surface_pixels, *m_capture_frame_path);
++
++                // Best-effort companion snapshot: a capture failure still
++                // reports the PNG, but a live-matter failure is diagnostics only.
++                if (const auto *const matter = m_driver->liveMatterState(); matter != nullptr) {
++                    auto matter_path = *m_capture_frame_path;
++                    matter_path.replace_extension(".pprbasin");
++                    if (const auto matter_error = writeLiveMatterSnapshot(matter_path, *matter); matter_error) {
++                        PPR_LOG(
++                            Demo, warning, "live matter snapshot failed",
++                            {{"path", matter_path.string()}, {"error", matter_error.message()}});
++                    }
++                }
+             }
+ 
+             if (capture_error) {
+diff --git a/game/colony/ColonyDriver.cppm b/game/colony/ColonyDriver.cppm
+index 0b0052b9..17bb0093 100644
+--- a/game/colony/ColonyDriver.cppm
++++ b/game/colony/ColonyDriver.cppm
+@@ -679,6 +679,13 @@ export namespace pP::colony {
+         /// Consecutive recoverable rejections in the current frozen interval.
+         [[nodiscard]] u32 matterStallCount() const noexcept;
+         [[nodiscard]] const MatterState *matterState() const noexcept;
++
++        /// Diagnostic-only view of the live GPU row state. Unlike matterState()
++        /// this does not require the CPU reconstruction snapshot to be current;
++        /// the rows are the exact state the renderer last received.
++        [[nodiscard]] const MatterState *liveMatterState() const noexcept {
++            return m_matter ? &*m_matter : nullptr;
++        }
+         [[nodiscard]] std::optional<GridParticleGpuView> particleView() const noexcept;
+         [[nodiscard]] std::shared_ptr<const MatterPhysicalLedger> particlePhysicalLedger() const noexcept;
+         /// Game adapter binds the acknowledged presentation bundle to the
+diff --git a/game/colony/WorldGen.LightingLab.cpp b/game/colony/WorldGen.LightingLab.cpp
+index 2f520042..8f5100ff 100644
+--- a/game/colony/WorldGen.LightingLab.cpp
++++ b/game/colony/WorldGen.LightingLab.cpp
+@@ -253,7 +253,7 @@ namespace pP::colony {
+         std::error_code addBasinMatter(
+             sim::InitialMatter &matter, const sim::ChunkGrid &grid, const sim::GenerationRecipe &recipe,
+             const CellRect &basin, const u32 width, const MaterialDefinition &material, const float temperature,
+-            const u64 identity) {
++            const u64 identity, const u32 y_offset) {
+             sim::InitialMatterRegion region{
+                 .m_identity = identity,
+                 .m_material = material.m_numeric_id,
+@@ -262,7 +262,7 @@ namespace pP::colony {
+                 .m_spans = {},
+                 .m_subdivision = kBasinSubdivision};
+             const u32 origin_x = basin.m_x + 8u;
+-            const u32 origin_y = basin.m_y + 2u;
++            const u32 origin_y = basin.m_y + y_offset;
+ 
+             sim::GenerationAreaSampler sampler{grid};
+             for (u32 row = 0u; row < kBasinHeightCells; ++row) {
+@@ -354,7 +354,13 @@ namespace pP::colony {
+     bool isLightingLabProfile(const std::string_view profile) noexcept {
+         const auto separator = profile.find_last_of("/:");
+         const auto local = separator == std::string_view::npos ? profile : profile.substr(separator + 1u);
+-        return local == "lighting_lab";
++        return local == "lighting_lab" or local == "lighting_lab_repro";
++    }
++
++    bool isLightingLabReproProfile(const std::string_view profile) noexcept {
++        const auto separator = profile.find_last_of("/:");
++        const auto local = separator == std::string_view::npos ? profile : profile.substr(separator + 1u);
++        return local == "lighting_lab_repro";
+     }
+ 
+     bool isLightingLabWorld(const ContentCatalog &catalog, const std::string_view profile) noexcept {
+@@ -372,7 +378,8 @@ namespace pP::colony {
+     // recipe
+     // ------------------------------------------------------------------
+ 
+-    std::error_code populateLightingLab(sim::GeneratedWorld &world, const ContentCatalog &catalog) {
++    std::error_code populateLightingLab(
++        sim::GeneratedWorld &world, const ContentCatalog &catalog, const bool repro) {
+         PPR_RETURN_ERROR_ON_FAIL(
+             WorldPreparation,
+             world.m_grid.edge() == kLabEdge ? std::error_code{} : std::make_error_code(std::errc::not_supported));
+@@ -463,6 +470,20 @@ namespace pP::colony {
+                 clearRect(grid, {basin.m_x + 2u, basin.m_y + basin.m_height - 2u, basin.m_width - 4u, 2u}));
+         }
+ 
++        // The repro profile drops the liquid basins from the top of the shell
++        // onto a small solid splitter. The splitter is inside the cleared
++        // interior, below the raised block, so the falling stream divides
++        // before it reaches the pool instead of starting calm on the floor.
++        if (repro) {
++            for (const u32 index: {1u, 2u}) {
++                const auto &basin = basinShells[index];
++                PPR_RETURN_ERROR_ON_FAIL(
++                    WorldPreparation,
++                    fillRect(
++                        grid, {basin.m_x + 28u, basin.m_y + 12u, 8u, 2u}, seal, kNormalTemperatureK));
++            }
++        }
++
+         // ------------------------------------------------------------------
+         // emitter and special station blocks
+         // ------------------------------------------------------------------
+@@ -593,7 +614,8 @@ namespace pP::colony {
+             PPR_RETURN_ERROR_ON_FAIL(
+                 WorldPreparation, addBasinMatter(
+                                       matter, grid, recipe, basinShells[index], 48u, *basin_materials[index],
+-                                      basin_temperatures[index], identity + index));
++                                      basin_temperatures[index], identity + index,
++                                      repro and index != 0u ? 18u : 2u));
+         }
+ 
+         // Keep the original sand, water, magma and oxygen stable ID ranges.
+@@ -603,11 +625,13 @@ namespace pP::colony {
+         PPR_RETURN_ERROR_ON_FAIL(
+             WorldPreparation,
+             addBasinMatter(
+-                matter, grid, recipe, basinShells[3u], 24u, *materials.m_clay, kNormalTemperatureK, identity + 0x11u));
++                matter, grid, recipe, basinShells[3u], 24u, *materials.m_clay, kNormalTemperatureK, identity + 0x11u,
++                2u));
+         PPR_RETURN_ERROR_ON_FAIL(
+             WorldPreparation,
+             addBasinMatter(
+-                matter, grid, recipe, basinShells[4u], 24u, *materials.m_snow, kSnowTemperatureK, identity + 0x12u));
++                matter, grid, recipe, basinShells[4u], 24u, *materials.m_snow, kSnowTemperatureK, identity + 0x12u,
++                2u));
+         PPR_RETURN_ERROR_ON_FAIL(
+             WorldPreparation,
+             addGasMatter(matter, grid, recipe, 896u, *materials.m_steam, kSteamTemperatureK, identity + 0x13u));
+@@ -630,7 +654,8 @@ namespace pP::colony {
+         return {};
+     }
+ 
+-    Expected<sim::GeneratedWorld> buildLightingLabWorld(sim::GenerationPlan plan, const ContentCatalog &catalog) {
++    Expected<sim::GeneratedWorld> buildLightingLabWorld(
++        sim::GenerationPlan plan, const ContentCatalog &catalog, const bool repro) {
+         const auto &recipe = plan.recipe();
+         PPR_RETURN_UNEXPECTED_ON_FAIL(
+             WorldPreparation,
+@@ -646,7 +671,7 @@ namespace pP::colony {
+         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, layout);
+ 
+         sim::GeneratedWorld world{std::move(plan), std::move(*layout), {}, sim::ChunkGrid{kLabEdge}, {}, {}, {}};
+-        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, populateLightingLab(world, catalog));
++        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, populateLightingLab(world, catalog, repro));
+         return world;
+     }
+ }
+diff --git a/game/colony/WorldGen.cpp b/game/colony/WorldGen.cpp
+index 1c7c0168..1465a517 100644
+--- a/game/colony/WorldGen.cpp
++++ b/game/colony/WorldGen.cpp
+@@ -148,8 +148,10 @@ namespace pP::colony {
+         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, plan);
+         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, validateRuntimeWorldParameters(plan->recipe()));
+ 
+-        auto world = isLightingLabWorld(*catalog, profile) ? buildLightingLabWorld(std::move(*plan), *catalog)
+-                                                           : sim::generateWorld(std::move(*plan), clock, execution);
++        auto world = isLightingLabWorld(*catalog, profile)
++                         ? buildLightingLabWorld(
++                               std::move(*plan), *catalog, isLightingLabReproProfile(profile))
++                         : sim::generateWorld(std::move(*plan), clock, execution);
+         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, world);
+ 
+         const WorldDescriptor descriptor{
+diff --git a/game/colony/WorldGen.cppm b/game/colony/WorldGen.cppm
+index babaf941..24d362b5 100644
+--- a/game/colony/WorldGen.cppm
++++ b/game/colony/WorldGen.cppm
+@@ -119,6 +119,9 @@ export namespace pP::colony {
+     /// True for the local name of the authored lab profile (qualified or not).
+     [[nodiscard]] bool isLightingLabProfile(std::string_view profile) noexcept;
+ 
++    /// True for the diagnostic high-drop + splitter variant of the lab.
++    [[nodiscard]] bool isLightingLabReproProfile(std::string_view profile) noexcept;
++
+     /// True only when the selected catalog also carries the complete lab
+     /// semantic material set, so another pack's same-named world still takes
+     /// ordinary generation.
+@@ -128,13 +131,14 @@ export namespace pP::colony {
+     /// Fills the ordinary grid, initial matter and start of the fixed Lighting
+     /// Lab recipe. Catalog semantic keys supply every numeric material ID and
+     /// physical property; the recipe authors no GPU rows and no palette.
+-    [[nodiscard]] std::error_code populateLightingLab(sim::GeneratedWorld &world, const ContentCatalog &catalog);
++    [[nodiscard]] std::error_code populateLightingLab(
++        sim::GeneratedWorld &world, const ContentCatalog &catalog, bool repro = false);
+ 
+     /// Builds the fixed lab candidate from a compiled plan without procedural
+     /// rasterization or matter that the recipe would discard. The layout still
+     /// carries the ordinary start site and the recipe owns every cell/seed.
+     [[nodiscard]] Expected<sim::GeneratedWorld> buildLightingLabWorld(
+-        sim::GenerationPlan plan, const ContentCatalog &catalog);
++        sim::GenerationPlan plan, const ContentCatalog &catalog, bool repro = false);
+ 
+     // ------------------------------------------------------------------
+     // shared bounded lighting scene recipe

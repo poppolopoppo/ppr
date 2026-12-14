@@ -1,0 +1,6 @@
+== /tmp/opencode/repro16.pprbasin
+water {'n': 3072, 'occ': 2911, 'comps': 20, 'largest': 709.0, 'detached_cells': 75, 'void_cells': 340, 'void_area': 85.0, 'void_comps': 132, 'largest_void': 10.0, 'bbox': (154.18154907226562, 245.99505615234375, 34.0, 134.3011932373047)}
+magma {'n': 3072, 'occ': 2935, 'comps': 1, 'largest': 733.75, 'detached_cells': 0, 'void_cells': 52, 'void_area': 13.0, 'void_comps': 36, 'largest_void': 1.25, 'bbox': (274.20428466796875, 343.41802978515625, 34.000343322753906, 51.61457061767578)}
+== /tmp/opencode/repro3s.pprbasin
+water {'n': 3072, 'occ': 2940, 'comps': 12, 'largest': 724.0, 'detached_cells': 44, 'void_cells': 367, 'void_area': 91.75, 'void_comps': 169, 'largest_void': 4.75, 'bbox': (154.00048828125, 245.99952697753903, 34.00038146972656, 44.268672943115234)}
+magma {'n': 3072, 'occ': 2786, 'comps': 2, 'largest': 692.5, 'detached_cells': 16, 'void_cells': 141, 'void_area': 35.25, 'void_comps': 87, 'largest_void': 1.25, 'bbox': (274.2017517089844, 365.99951171875, 34.00034713745117, 48.36868667602539)}

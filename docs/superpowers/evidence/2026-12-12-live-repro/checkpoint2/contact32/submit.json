@@ -1,0 +1,35 @@
+{
+  "O": {
+    "sql": "WITH ticks AS (SELECT w.start FROM VULKAN_WORKLOAD w JOIN StringIds s ON w.textId=s.id WHERE s.value='PBMPM.Tick'), submits AS (SELECT w.start,w.\"end\" FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id WHERE n.value='vkQueueSubmit') SELECT count(*) n,count(distinct t.start) ticks, round(median(s.\"end\"-s.start)/1000,3) med_us,round(quantile_cont(s.\"end\"-s.start,.95)/1000,3) p95_us FROM ticks t JOIN submits s ON s.start<=t.start AND s.\"end\">t.start AND t.start-s.start<2000",
+    "rows": [
+      {
+        "med_us": 4285.74,
+        "n": 80,
+        "p95_us": 5380.956,
+        "ticks": 80
+      }
+    ]
+  },
+  "S": {
+    "sql": "WITH ticks AS (SELECT w.start FROM VULKAN_WORKLOAD w JOIN StringIds s ON w.textId=s.id WHERE s.value='PBMPM.Tick'), submits AS (SELECT w.start,w.\"end\" FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id WHERE n.value='vkQueueSubmit') SELECT count(*) n,count(distinct t.start) ticks, round(median(s.\"end\"-s.start)/1000,3) med_us,round(quantile_cont(s.\"end\"-s.start,.95)/1000,3) p95_us FROM ticks t JOIN submits s ON s.start<=t.start AND s.\"end\">t.start AND t.start-s.start<2000",
+    "rows": [
+      {
+        "med_us": 4488.444,
+        "n": 80,
+        "p95_us": 5802.543,
+        "ticks": 80
+      }
+    ]
+  },
+  "B": {
+    "sql": "WITH ticks AS (SELECT w.start FROM VULKAN_WORKLOAD w JOIN StringIds s ON w.textId=s.id WHERE s.value='PBMPM.Tick'), submits AS (SELECT w.start,w.\"end\" FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id WHERE n.value='vkQueueSubmit') SELECT count(*) n,count(distinct t.start) ticks, round(median(s.\"end\"-s.start)/1000,3) med_us,round(quantile_cont(s.\"end\"-s.start,.95)/1000,3) p95_us FROM ticks t JOIN submits s ON s.start<=t.start AND s.\"end\">t.start AND t.start-s.start<2000",
+    "rows": [
+      {
+        "med_us": 13214.272,
+        "n": 80,
+        "p95_us": 17133.795,
+        "ticks": 80
+      }
+    ]
+  }
+}

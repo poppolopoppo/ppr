@@ -1,0 +1,9 @@
+variant,entry,bytes,atomic_iadd,control_barrier,memory_barrier
+retained,fused0,163444,12,3,0
+retained,fused1,581188,12,3,0
+retained,fused0Wave,153444,12,3,0
+retained,fused1Wave,571208,12,3,0
+candidate,fused0,163444,12,3,0
+candidate,fused1,583332,12,3,0
+candidate,fused0Wave,153444,12,3,0
+candidate,fused1Wave,573352,12,3,0

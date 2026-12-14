@@ -1,0 +1,269 @@
+{
+  "O": {
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,3) AS med_us, round(quantile_cont(w.\"end\"-w.start,0.95)/1000,3) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE 'PBMPM.%' OR s.value LIKE 'Trial.%' GROUP BY s.value ORDER BY s.value LIMIT 40",
+    "rows": [
+      {
+        "med_us": 46.609,
+        "n": 100,
+        "p95_us": 66.78,
+        "value": "PBMPM.Fused0"
+      },
+      {
+        "med_us": 66.977,
+        "n": 99,
+        "p95_us": 99.054,
+        "value": "PBMPM.Fused1"
+      },
+      {
+        "med_us": 79.809,
+        "n": 92,
+        "p95_us": 97.239,
+        "value": "PBMPM.Fused2"
+      },
+      {
+        "med_us": 63.89,
+        "n": 92,
+        "p95_us": 214.288,
+        "value": "PBMPM.Fused3"
+      },
+      {
+        "med_us": 87.969,
+        "n": 104,
+        "p95_us": 121.475,
+        "value": "PBMPM.Fused4"
+      },
+      {
+        "med_us": 6.209,
+        "n": 300,
+        "p95_us": 8.804,
+        "value": "PBMPM.Sparse.B.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 18.114,
+        "n": 253,
+        "p95_us": 31.815,
+        "value": "PBMPM.Sparse.Discovery"
+      },
+      {
+        "med_us": 6.145,
+        "n": 294,
+        "p95_us": 10.444,
+        "value": "PBMPM.Sparse.RemapA.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 2.289,
+        "n": 80,
+        "p95_us": 3.707,
+        "value": "PBMPM.Sparse.TickReset"
+      },
+      {
+        "med_us": 1.777,
+        "n": 28,
+        "p95_us": 3.398,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 19.265,
+        "n": 237,
+        "p95_us": 39.47,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 51.426,
+        "n": 80,
+        "p95_us": 103.477,
+        "value": "PBMPM.Tick"
+      }
+    ]
+  },
+  "S": {
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,3) AS med_us, round(quantile_cont(w.\"end\"-w.start,0.95)/1000,3) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE 'PBMPM.%' OR s.value LIKE 'Trial.%' GROUP BY s.value ORDER BY s.value LIMIT 40",
+    "rows": [
+      {
+        "med_us": 52.497,
+        "n": 112,
+        "p95_us": 62.748,
+        "value": "PBMPM.Fused0"
+      },
+      {
+        "med_us": 73.057,
+        "n": 127,
+        "p95_us": 100.676,
+        "value": "PBMPM.Fused1"
+      },
+      {
+        "med_us": 79.617,
+        "n": 119,
+        "p95_us": 108.423,
+        "value": "PBMPM.Fused2"
+      },
+      {
+        "med_us": 73.474,
+        "n": 125,
+        "p95_us": 105.127,
+        "value": "PBMPM.Fused3"
+      },
+      {
+        "med_us": 122.097,
+        "n": 114,
+        "p95_us": 200.64,
+        "value": "PBMPM.Fused4"
+      },
+      {
+        "med_us": 6.305,
+        "n": 355,
+        "p95_us": 9.118,
+        "value": "PBMPM.Sparse.B.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 18.369,
+        "n": 215,
+        "p95_us": 39.662,
+        "value": "PBMPM.Sparse.Discovery"
+      },
+      {
+        "med_us": 6.241,
+        "n": 328,
+        "p95_us": 9.206,
+        "value": "PBMPM.Sparse.RemapA.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 2.145,
+        "n": 80,
+        "p95_us": 3.724,
+        "value": "PBMPM.Sparse.TickReset"
+      },
+      {
+        "med_us": 2.753,
+        "n": 25,
+        "p95_us": 4.052,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 21.409,
+        "n": 262,
+        "p95_us": 39.19,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 56.641,
+        "n": 80,
+        "p95_us": 85.69,
+        "value": "PBMPM.Tick"
+      },
+      {
+        "med_us": 72.833,
+        "n": 149,
+        "p95_us": 93.307,
+        "value": "Trial.Consume"
+      },
+      {
+        "med_us": 4.481,
+        "n": 640,
+        "p95_us": 6.273,
+        "value": "Trial.Pairs"
+      },
+      {
+        "med_us": 4.481,
+        "n": 112,
+        "p95_us": 6.447,
+        "value": "Trial.Sweep"
+      }
+    ]
+  },
+  "B": {
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,3) AS med_us, round(quantile_cont(w.\"end\"-w.start,0.95)/1000,3) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE 'PBMPM.%' OR s.value LIKE 'Trial.%' GROUP BY s.value ORDER BY s.value LIMIT 40",
+    "rows": [
+      {
+        "med_us": 51.729,
+        "n": 86,
+        "p95_us": 68.001,
+        "value": "PBMPM.Fused0"
+      },
+      {
+        "med_us": 61.665,
+        "n": 85,
+        "p95_us": 93.518,
+        "value": "PBMPM.Fused1"
+      },
+      {
+        "med_us": 57.505,
+        "n": 97,
+        "p95_us": 95.074,
+        "value": "PBMPM.Fused2"
+      },
+      {
+        "med_us": 56.673,
+        "n": 105,
+        "p95_us": 95.431,
+        "value": "PBMPM.Fused3"
+      },
+      {
+        "med_us": 789.683,
+        "n": 114,
+        "p95_us": 1950.283,
+        "value": "PBMPM.Fused4"
+      },
+      {
+        "med_us": 6.113,
+        "n": 323,
+        "p95_us": 8.603,
+        "value": "PBMPM.Sparse.B.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 18.369,
+        "n": 245,
+        "p95_us": 38.343,
+        "value": "PBMPM.Sparse.Discovery"
+      },
+      {
+        "med_us": 6.017,
+        "n": 292,
+        "p95_us": 8.559,
+        "value": "PBMPM.Sparse.RemapA.PayloadAndBudgetZero"
+      },
+      {
+        "med_us": 2.177,
+        "n": 80,
+        "p95_us": 4.009,
+        "value": "PBMPM.Sparse.TickReset"
+      },
+      {
+        "med_us": 2.657,
+        "n": 26,
+        "p95_us": 4.369,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 22.513,
+        "n": 240,
+        "p95_us": 37.868,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 53.809,
+        "n": 80,
+        "p95_us": 111.179,
+        "value": "PBMPM.Tick"
+      },
+      {
+        "med_us": 71.457,
+        "n": 101,
+        "p95_us": 110.658,
+        "value": "Trial.Consume"
+      },
+      {
+        "med_us": 557.01,
+        "n": 640,
+        "p95_us": 977.064,
+        "value": "Trial.Pairs"
+      },
+      {
+        "med_us": 567.282,
+        "n": 100,
+        "p95_us": 1158.53,
+        "value": "Trial.Sweep"
+      }
+    ]
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "A": {
+    "report": "timing.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.18,
+        "n": 3328,
+        "p95_us": 23.2,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 54.8,
+        "n": 832,
+        "p95_us": 76.54,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 963.25,
+        "n": 832,
+        "p95_us": 3967.01,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 10.27,
+        "n": 832,
+        "p95_us": 21.31,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 56.64,
+        "n": 832,
+        "p95_us": 58.72,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 74.02,
+        "n": 832,
+        "p95_us": 95.63,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 950.27,
+        "n": 337,
+        "p95_us": 1055.51,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 2896.26,
+        "n": 167,
+        "p95_us": 2937.72,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 44.9,
+        "n": 142,
+        "p95_us": 48.45,
+        "value": "Particles.Surface.Filter.Horizontal"
+      }
+    ]
+  },
+  "B": {
+    "report": "timing.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 17.99,
+        "n": 3324,
+        "p95_us": 22.66,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 10.02,
+        "n": 831,
+        "p95_us": 23.14,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 54.88,
+        "n": 831,
+        "p95_us": 73.79,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 56.55,
+        "n": 831,
+        "p95_us": 58.5,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 73.76,
+        "n": 831,
+        "p95_us": 92.64,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 1312.16,
+        "n": 831,
+        "p95_us": 4270.65,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 1296.64,
+        "n": 323,
+        "p95_us": 1414.19,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 2895.38,
+        "n": 164,
+        "p95_us": 2937.93,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 46.61,
+        "n": 160,
+        "p95_us": 48.83,
+        "value": "Particles.Surface.Filter.Horizontal"
+      }
+    ]
+  }
+}

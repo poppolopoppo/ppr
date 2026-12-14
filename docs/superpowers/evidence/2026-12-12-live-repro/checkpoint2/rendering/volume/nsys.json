@@ -1,0 +1,152 @@
+{
+  "A": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.27,
+        "n": 3208,
+        "p95_us": 21.54,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 55.14,
+        "n": 802,
+        "p95_us": 67.35,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 978.15,
+        "n": 802,
+        "p95_us": 4770.75,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 74.69,
+        "n": 802,
+        "p95_us": 88.96,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 57.25,
+        "n": 802,
+        "p95_us": 60.42,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 11.65,
+        "n": 802,
+        "p95_us": 473.46,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 20.93,
+        "n": 523,
+        "p95_us": 42.73,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 967.04,
+        "n": 341,
+        "p95_us": 1056.26,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 48.35,
+        "n": 158,
+        "p95_us": 57.94,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 3728.02,
+        "n": 150,
+        "p95_us": 5514.56,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 1.73,
+        "n": 56,
+        "p95_us": 2.13,
+        "value": "PBMPM.StatusCopy"
+      }
+    ]
+  },
+  "B": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.5,
+        "n": 3132,
+        "p95_us": 21.55,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 11.49,
+        "n": 783,
+        "p95_us": 571.32,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 986.05,
+        "n": 783,
+        "p95_us": 4995.88,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 74.31,
+        "n": 783,
+        "p95_us": 90.36,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 56.96,
+        "n": 783,
+        "p95_us": 60.6,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 55.17,
+        "n": 783,
+        "p95_us": 70.45,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 22.07,
+        "n": 546,
+        "p95_us": 42.67,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 974.0,
+        "n": 294,
+        "p95_us": 1078.93,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 1.12,
+        "n": 169,
+        "p95_us": 1.79,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 3765.1,
+        "n": 159,
+        "p95_us": 5470.97,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 48.0,
+        "n": 135,
+        "p95_us": 61.18,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 125.94,
+        "n": 48,
+        "p95_us": 325.65,
+        "value": "Volume.Publish"
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "O": {
+    "sql": "SELECT n.value AS name, count(*) AS n FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id GROUP BY n.value ORDER BY n DESC LIMIT 25",
+    "rows": [
+      {
+        "n": 19436,
+        "name": "vkQueueSubmit"
+      },
+      {
+        "n": 12770,
+        "name": "vkCmdBeginDebugUtilsLabelEXT"
+      }
+    ]
+  },
+  "S": {
+    "sql": "SELECT n.value AS name, count(*) AS n FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id GROUP BY n.value ORDER BY n DESC LIMIT 25",
+    "rows": [
+      {
+        "n": 20553,
+        "name": "vkQueueSubmit"
+      },
+      {
+        "n": 15189,
+        "name": "vkCmdBeginDebugUtilsLabelEXT"
+      }
+    ]
+  },
+  "B": {
+    "sql": "SELECT n.value AS name, count(*) AS n FROM VULKAN_WORKLOAD w JOIN StringIds n ON w.nameId=n.id GROUP BY n.value ORDER BY n DESC LIMIT 25",
+    "rows": [
+      {
+        "n": 21282,
+        "name": "vkQueueSubmit"
+      },
+      {
+        "n": 14789,
+        "name": "vkCmdBeginDebugUtilsLabelEXT"
+      }
+    ]
+  }
+}

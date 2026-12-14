@@ -1,0 +1,236 @@
+{
+  "1": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.34,
+        "n": 3220,
+        "p95_us": 20.93,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 968.04,
+        "n": 805,
+        "p95_us": 4627.66,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 10.37,
+        "n": 805,
+        "p95_us": 297.87,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 74.11,
+        "n": 805,
+        "p95_us": 87.53,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 57.12,
+        "n": 805,
+        "p95_us": 59.79,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 54.66,
+        "n": 805,
+        "p95_us": 66.78,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 19.23,
+        "n": 557,
+        "p95_us": 41.5,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 956.07,
+        "n": 308,
+        "p95_us": 1049.7,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 48.03,
+        "n": 177,
+        "p95_us": 59.13,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 1.09,
+        "n": 164,
+        "p95_us": 1.37,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 3362.09,
+        "n": 142,
+        "p95_us": 5179.38,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 126.05,
+        "n": 52,
+        "p95_us": 151.42,
+        "value": "Volume.Publish"
+      }
+    ]
+  },
+  "2": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.21,
+        "n": 3292,
+        "p95_us": 20.8,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 10.4,
+        "n": 823,
+        "p95_us": 494.97,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 73.6,
+        "n": 823,
+        "p95_us": 85.68,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 1037.73,
+        "n": 823,
+        "p95_us": 4647.9,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 54.95,
+        "n": 823,
+        "p95_us": 66.08,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 56.83,
+        "n": 823,
+        "p95_us": 59.74,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 18.75,
+        "n": 553,
+        "p95_us": 43.11,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 1023.67,
+        "n": 316,
+        "p95_us": 1117.08,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 48.18,
+        "n": 178,
+        "p95_us": 55.2,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 3329.35,
+        "n": 171,
+        "p95_us": 5826.8,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 1.09,
+        "n": 169,
+        "p95_us": 1.46,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 126.26,
+        "n": 46,
+        "p95_us": 187.61,
+        "value": "Volume.Publish"
+      }
+    ]
+  },
+  "4": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.31,
+        "n": 3112,
+        "p95_us": 21.23,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 73.67,
+        "n": 778,
+        "p95_us": 89.2,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 11.92,
+        "n": 778,
+        "p95_us": 471.9,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 57.25,
+        "n": 778,
+        "p95_us": 61.29,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 1046.08,
+        "n": 778,
+        "p95_us": 4606.53,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 54.56,
+        "n": 778,
+        "p95_us": 68.5,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 19.39,
+        "n": 549,
+        "p95_us": 42.4,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 1043.94,
+        "n": 298,
+        "p95_us": 1131.82,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 1.09,
+        "n": 169,
+        "p95_us": 1.78,
+        "value": "PBMPM.StatusCopy"
+      },
+      {
+        "med_us": 47.65,
+        "n": 154,
+        "p95_us": 53.55,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 3464.06,
+        "n": 152,
+        "p95_us": 4963.64,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 126.02,
+        "n": 54,
+        "p95_us": 157.84,
+        "value": "Volume.Publish"
+      }
+    ]
+  }
+}

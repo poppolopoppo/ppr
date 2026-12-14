@@ -1,0 +1,40 @@
+{
+  "S": {
+    "sql": "WITH events AS (SELECT s.value AS label,w.start,w.\"end\" AS finish,lead(w.start) OVER (ORDER BY w.start) AS next_start,lead(s.value) OVER (ORDER BY w.start) AS next_label FROM VULKAN_WORKLOAD w JOIN StringIds s ON w.textId=s.id WHERE s.value LIKE 'Trial.%') SELECT label,next_label,count(*) AS n,median(next_start-finish) AS median_ns,quantile_cont(next_start-finish,.95) AS p95_ns FROM events WHERE (label='Trial.Pairs' AND next_label='Trial.Consume') OR (label='Trial.Consume' AND next_label='Trial.Sweep') GROUP BY label,next_label LIMIT 2",
+    "rows": [
+      {
+        "label": "Trial.Consume",
+        "median_ns": 31.0,
+        "n": 35,
+        "next_label": "Trial.Sweep",
+        "p95_ns": 31.0
+      },
+      {
+        "label": "Trial.Pairs",
+        "median_ns": 31.0,
+        "n": 149,
+        "next_label": "Trial.Consume",
+        "p95_ns": 31.0
+      }
+    ]
+  },
+  "B": {
+    "sql": "WITH events AS (SELECT s.value AS label,w.start,w.\"end\" AS finish,lead(w.start) OVER (ORDER BY w.start) AS next_start,lead(s.value) OVER (ORDER BY w.start) AS next_label FROM VULKAN_WORKLOAD w JOIN StringIds s ON w.textId=s.id WHERE s.value LIKE 'Trial.%') SELECT label,next_label,count(*) AS n,median(next_start-finish) AS median_ns,quantile_cont(next_start-finish,.95) AS p95_ns FROM events WHERE (label='Trial.Pairs' AND next_label='Trial.Consume') OR (label='Trial.Consume' AND next_label='Trial.Sweep') GROUP BY label,next_label LIMIT 2",
+    "rows": [
+      {
+        "label": "Trial.Consume",
+        "median_ns": 31.0,
+        "n": 18,
+        "next_label": "Trial.Sweep",
+        "p95_ns": 31.0
+      },
+      {
+        "label": "Trial.Pairs",
+        "median_ns": 31.0,
+        "n": 101,
+        "next_label": "Trial.Consume",
+        "p95_ns": 31.0
+      }
+    ]
+  }
+}

@@ -1,0 +1,218 @@
+{
+  "C": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 18.05,
+        "n": 3696,
+        "p95_us": 20.42,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 56.99,
+        "n": 924,
+        "p95_us": 59.85,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 10.18,
+        "n": 924,
+        "p95_us": 24.7,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 55.49,
+        "n": 924,
+        "p95_us": 64.67,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 1005.81,
+        "n": 924,
+        "p95_us": 4017.79,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 71.52,
+        "n": 924,
+        "p95_us": 83.29,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 18.51,
+        "n": 516,
+        "p95_us": 39.28,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 995.05,
+        "n": 365,
+        "p95_us": 1081.43,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 47.94,
+        "n": 193,
+        "p95_us": 54.37,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 2942.97,
+        "n": 158,
+        "p95_us": 3373.72,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 1.7,
+        "n": 52,
+        "p95_us": 2.75,
+        "value": "PBMPM.StatusCopy"
+      }
+    ]
+  },
+  "R0": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 26.74,
+        "n": 3772,
+        "p95_us": 30.18,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 10.24,
+        "n": 943,
+        "p95_us": 24.77,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 951.43,
+        "n": 943,
+        "p95_us": 4011.16,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 56.83,
+        "n": 943,
+        "p95_us": 59.81,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 94.53,
+        "n": 943,
+        "p95_us": 114.74,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 122.37,
+        "n": 943,
+        "p95_us": 143.57,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 18.56,
+        "n": 526,
+        "p95_us": 42.03,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 943.53,
+        "n": 355,
+        "p95_us": 1023.29,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 2956.77,
+        "n": 180,
+        "p95_us": 3333.44,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 48.26,
+        "n": 161,
+        "p95_us": 59.62,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 1.7,
+        "n": 66,
+        "p95_us": 1.95,
+        "value": "PBMPM.StatusCopy"
+      }
+    ]
+  },
+  "R35": {
+    "report": "volume.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare','Volume.Publish','PBMPM.Substep','PBMPM.StatusCopy')) GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 26.79,
+        "n": 3728,
+        "p95_us": 30.23,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 123.14,
+        "n": 932,
+        "p95_us": 143.79,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 10.21,
+        "n": 932,
+        "p95_us": 24.74,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 939.33,
+        "n": 932,
+        "p95_us": 3964.34,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 57.22,
+        "n": 932,
+        "p95_us": 59.44,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 94.59,
+        "n": 932,
+        "p95_us": 114.14,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 18.56,
+        "n": 526,
+        "p95_us": 36.56,
+        "value": "PBMPM.Substep"
+      },
+      {
+        "med_us": 935.93,
+        "n": 366,
+        "p95_us": 1025.61,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 2921.49,
+        "n": 177,
+        "p95_us": 3281.99,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 47.97,
+        "n": 172,
+        "p95_us": 58.51,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 1.7,
+        "n": 47,
+        "p95_us": 2.02,
+        "value": "PBMPM.StatusCopy"
+      }
+    ]
+  }
+}

@@ -1,0 +1,403 @@
+{
+  "late": {
+    "report": "lab-p1-four.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us,round(quantile_cont(w.\"end\"-w.start,0.95)/1000,2) AS p95_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE (s.value LIKE 'Particles.Surface.%' OR s.value IN ('Scene.Particles','Hable.Resolve','Particles.Prepare')) AND w.start>30000000000 GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 15.07,
+        "n": 2128,
+        "p95_us": 18.08,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 48.83,
+        "n": 532,
+        "p95_us": 51.95,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 39.68,
+        "n": 532,
+        "p95_us": 47.36,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 12.35,
+        "n": 532,
+        "p95_us": 2458.76,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 757.73,
+        "n": 532,
+        "p95_us": 5947.4,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 54.43,
+        "n": 532,
+        "p95_us": 63.95,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 754.24,
+        "n": 217,
+        "p95_us": 853.91,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 45.83,
+        "n": 122,
+        "p95_us": 51.26,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 4826.64,
+        "n": 94,
+        "p95_us": 7631.02,
+        "value": "Hable.Resolve"
+      }
+    ]
+  },
+  "gpu": {
+    "report": "lab-p1-four.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(avg(w.\"end\"-w.start)/1000,2) AS mean_us, round(median(w.\"end\"-w.start)/1000,2) AS med_us, round(max(w.\"end\"-w.start)/1000,2) AS max_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE '%Particle%' OR s.value LIKE '%Hable%' GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "max_us": 264.07,
+        "mean_us": 15.61,
+        "med_us": 15.04,
+        "n": 2180,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "max_us": 3310.67,
+        "mean_us": 64.42,
+        "med_us": 54.34,
+        "n": 545,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "max_us": 2974.0,
+        "mean_us": 72.67,
+        "med_us": 48.83,
+        "n": 545,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "max_us": 4103.34,
+        "mean_us": 362.88,
+        "med_us": 12.35,
+        "n": 545,
+        "value": "Particles.Prepare"
+      },
+      {
+        "max_us": 65.25,
+        "mean_us": 41.09,
+        "med_us": 39.65,
+        "n": 545,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "max_us": 10371.88,
+        "mean_us": 1195.2,
+        "med_us": 756.48,
+        "n": 545,
+        "value": "Scene.Particles"
+      },
+      {
+        "max_us": 1294.92,
+        "mean_us": 689.41,
+        "med_us": 751.24,
+        "n": 223,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "max_us": 514.53,
+        "mean_us": 11.48,
+        "med_us": 5.67,
+        "n": 217,
+        "value": "Particles.Motion"
+      },
+      {
+        "max_us": 3019.69,
+        "mean_us": 30.77,
+        "med_us": 9.82,
+        "n": 213,
+        "value": "insertSparseParticles"
+      },
+      {
+        "max_us": 3324.24,
+        "mean_us": 420.05,
+        "med_us": 2.66,
+        "n": 209,
+        "value": "Particles.Gas"
+      },
+      {
+        "max_us": 1299.85,
+        "mean_us": 23.25,
+        "med_us": 9.31,
+        "n": 191,
+        "value": "countSparseParticles"
+      },
+      {
+        "max_us": 2179.53,
+        "mean_us": 116.26,
+        "med_us": 45.83,
+        "n": 125,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "max_us": 10460.71,
+        "mean_us": 4815.45,
+        "med_us": 4788.55,
+        "n": 96,
+        "value": "Hable.Resolve"
+      },
+      {
+        "max_us": 4068.94,
+        "mean_us": 339.55,
+        "med_us": 10.16,
+        "n": 90,
+        "value": "Particles.Cull"
+      },
+      {
+        "max_us": 9.95,
+        "mean_us": 7.1,
+        "med_us": 6.88,
+        "n": 86,
+        "value": "Particles.CullPrefix"
+      },
+      {
+        "max_us": 7.55,
+        "mean_us": 4.78,
+        "med_us": 4.58,
+        "n": 77,
+        "value": "Particles.CullCompact"
+      },
+      {
+        "max_us": 2683.28,
+        "mean_us": 290.32,
+        "med_us": 12.51,
+        "n": 34,
+        "value": "Particles.Pack"
+      }
+    ]
+  },
+  "cpu": {
+    "report": "lab-p1-four.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(median(w.\"end\"-w.start)/1000,2) AS med_us FROM VULKAN_DEBUG_API w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE '%Particle%' OR s.value LIKE '%Hable%' GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "med_us": 0.03,
+        "n": 2180,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "med_us": 0.03,
+        "n": 1440,
+        "value": "insertSparseParticles"
+      },
+      {
+        "med_us": 0.03,
+        "n": 1440,
+        "value": "countSparseParticles"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.CullPrefix"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Motion"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.CullCompact"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Cull"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Hable.Resolve"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Prepare"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Gas"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "med_us": 0.03,
+        "n": 545,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "med_us": 0.04,
+        "n": 545,
+        "value": "Scene.Particles"
+      },
+      {
+        "med_us": 0.03,
+        "n": 181,
+        "value": "Particles.Pack"
+      }
+    ]
+  },
+  "q4": {
+    "report": "lab-p1-q4.nsys-rep (1 reports)",
+    "sql": "SELECT s.value, count(*) AS n, round(avg(w.\"end\"-w.start)/1000,2) AS mean_us, round(median(w.\"end\"-w.start)/1000,2) AS med_us, round(max(w.\"end\"-w.start)/1000,2) AS max_us FROM VULKAN_WORKLOAD w JOIN StringIds s ON s.id=w.textId WHERE s.value LIKE '%Particle%' OR s.value LIKE '%Hable%' GROUP BY s.value ORDER BY n DESC LIMIT 20",
+    "rows": [
+      {
+        "max_us": 37.54,
+        "mean_us": 15.22,
+        "med_us": 14.43,
+        "n": 2840,
+        "value": "Particles.Surface.Marker"
+      },
+      {
+        "max_us": 1375.33,
+        "mean_us": 83.76,
+        "med_us": 76.48,
+        "n": 710,
+        "value": "Particles.Surface.Accumulation"
+      },
+      {
+        "max_us": 5813.39,
+        "mean_us": 977.57,
+        "med_us": 746.37,
+        "n": 710,
+        "value": "Scene.Particles"
+      },
+      {
+        "max_us": 413.19,
+        "mean_us": 48.98,
+        "med_us": 47.97,
+        "n": 710,
+        "value": "Particles.Surface.Filter.Vertical"
+      },
+      {
+        "max_us": 1394.15,
+        "mean_us": 223.62,
+        "med_us": 12.31,
+        "n": 710,
+        "value": "Particles.Prepare"
+      },
+      {
+        "max_us": 126.75,
+        "mean_us": 61.53,
+        "med_us": 59.3,
+        "n": 710,
+        "value": "Particles.Surface.Selection"
+      },
+      {
+        "max_us": 4590.67,
+        "mean_us": 200.51,
+        "med_us": 1.99,
+        "n": 289,
+        "value": "Particles.Gas"
+      },
+      {
+        "max_us": 24.16,
+        "mean_us": 9.62,
+        "med_us": 9.27,
+        "n": 276,
+        "value": "insertSparseParticles"
+      },
+      {
+        "max_us": 923.17,
+        "mean_us": 677.61,
+        "med_us": 737.54,
+        "n": 275,
+        "value": "Particles.Surface.Composite"
+      },
+      {
+        "max_us": 22.59,
+        "mean_us": 9.09,
+        "med_us": 8.77,
+        "n": 263,
+        "value": "countSparseParticles"
+      },
+      {
+        "max_us": 15.11,
+        "mean_us": 6.06,
+        "med_us": 5.47,
+        "n": 201,
+        "value": "Particles.Motion"
+      },
+      {
+        "max_us": 6660.44,
+        "mean_us": 2273.02,
+        "med_us": 1958.73,
+        "n": 149,
+        "value": "Hable.Resolve"
+      },
+      {
+        "max_us": 1475.97,
+        "mean_us": 156.63,
+        "med_us": 45.44,
+        "n": 148,
+        "value": "Particles.Surface.Filter.Horizontal"
+      },
+      {
+        "max_us": 1382.5,
+        "mean_us": 198.6,
+        "med_us": 9.66,
+        "n": 131,
+        "value": "Particles.Cull"
+      },
+      {
+        "max_us": 7.14,
+        "mean_us": 6.73,
+        "med_us": 6.72,
+        "n": 126,
+        "value": "Particles.CullPrefix"
+      },
+      {
+        "max_us": 4.99,
+        "mean_us": 4.55,
+        "med_us": 4.51,
+        "n": 120,
+        "value": "Particles.CullCompact"
+      },
+      {
+        "max_us": 1368.42,
+        "mean_us": 268.06,
+        "med_us": 12.42,
+        "n": 32,
+        "value": "Particles.Pack"
+      }
+    ]
+  }
+}

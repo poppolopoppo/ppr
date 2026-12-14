@@ -1,0 +1,5 @@
+run,fork_bytes,fork_sha256,matching_full_files,matching_water_vs_retained
+verified-before,15552,8e5a38e7576b40304677639d95a9c1d09b55bbafabfab938c87eefbdc2c0f7aa,50,1
+verified-after,15552,8e5a38e7576b40304677639d95a9c1d09b55bbafabfab938c87eefbdc2c0f7aa,50,10
+0.001_0.9_1.0,15552,8e5a38e7576b40304677639d95a9c1d09b55bbafabfab938c87eefbdc2c0f7aa,50,10
+0.0015_0.9_1.0,15552,8e5a38e7576b40304677639d95a9c1d09b55bbafabfab938c87eefbdc2c0f7aa,50,10
