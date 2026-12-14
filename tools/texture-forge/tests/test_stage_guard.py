@@ -44,7 +44,7 @@ def test_pending_receipt_leaves_previous_deploy_untouched(tmp_path):
     assert receipt.as_posix() in result.stderr.replace("\\", "/")
 
 
-def test_restaging_copies_both_packs_and_synchronizes_deletions(tmp_path):
+def test_restaging_keeps_only_default_and_prunes_retired_packs(tmp_path):
     source = tmp_path / "source"
     pack = source / "default"
     (pack / ".forge-stage").mkdir(parents=True)
@@ -61,6 +61,8 @@ def test_restaging_copies_both_packs_and_synchronizes_deletions(tmp_path):
     deployed = deploy / "default"
     deployed.mkdir(parents=True)
     (deployed / "retired.png").write_bytes(b"retired")
+    (deploy / "stylized").mkdir()
+    (deploy / "stylized" / "pack.toml").write_bytes(b"previously staged")
     unrelated = build / "unrelated.txt"
     unrelated.write_bytes(b"keep")
 
@@ -71,8 +73,7 @@ def test_restaging_copies_both_packs_and_synchronizes_deletions(tmp_path):
         "default",
         "default/image.dds",
         "default/pack.toml",
-        "stylized",
-        "stylized/pack.toml",
     }
     assert (deployed / "image.dds").read_bytes() == b"cooked payload"
+    assert (stylized / "pack.toml").read_bytes() == b"stylized manifest"
     assert unrelated.read_bytes() == b"keep"
