@@ -13,11 +13,15 @@ not prove a tool is available.
 | `/work <task>` | Bounded changes, tests, reproduction, summarizing logs | `opencode-go/deepseek-v4.1-flash#low` |
 | `/expert <task>` | Ambiguous design, numerics, GPU synchronization, lifetime, hard regressions | `openai/gpt-6.3-astra#medium` |
 
-These are foreground commands. They select a model for the command, not a
-quota guard. Check the selected model before continuing: changing agents alone
-does not reset it. Normal prompts retain the user's model choice. Exploration
-explicitly delegated to `explore` uses Go; other unbound children may inherit
-the parent model. `implement-team` is an explicit multi-model workflow.
+As of [December 14, 2026](https://api-docs.deepseek.com/updates), OpenCode Go
+lists **DeepSeek V4.1 Flash 1214** under the existing `deepseek-v4.1-flash`
+ID. `/work` and explicitly delegated `explore` tasks both use `#low`. The ID
+tracks Go's release; don't append `-1214` to pin it.
+
+These foreground commands select a model for the command, not a quota guard.
+Check the selected model before continuing: changing agents alone does not
+reset it. Normal prompts retain the user's model choice. Other unbound children
+may inherit the parent model. `implement-team` is an explicit multi-model workflow.
 
 For subscription use, connect OpenAI with **Sign in with ChatGPT**, and OpenCode
 with the intended Go workspace. Check **Use balance** is off in the Go console

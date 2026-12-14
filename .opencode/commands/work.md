@@ -1,5 +1,5 @@
 ---
-description: Run a bounded task directly on Go (DeepSeek Flash, low effort).
+description: Run a bounded task directly on Go (DeepSeek V4.1 Flash 1214, low effort).
 model: opencode-go/deepseek-v4.1-flash#low
 subagent: false
 ---
