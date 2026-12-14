@@ -48,7 +48,7 @@ Reuse it for the gallery and final report.
 Verify the material entities, relationships, ordering, values, and dates shown.
 Use the smallest sufficient evidence:
 
-- Code: relevant source and build declarations; use CodeGraph when available
+- Code: relevant source and build declarations; use clice for C++ relationships
   under repository policy. Cite `file:line`. Use runtime/debugger evidence only
   when the claim actually requires runtime observations.
 - Reports/documents: cite the document and section/page, or URL and section.

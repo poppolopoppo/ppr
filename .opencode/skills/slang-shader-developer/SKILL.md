@@ -61,8 +61,8 @@ Before changing shader code or its C++ integration:
    target from the created RHI device; shader code must not silently become
    backend-specific.
 
-Use CodeGraph first for C++ symbols and call paths. Use direct reads for
-`.slang`, CMake, and other files CodeGraph does not cover completely.
+Use clice first for C++ symbols and call paths. Use targeted search and reads
+for `.slang` and CMake; CodeGraph CLI can also locate shader symbols.
 
 ## PPR rendering contract
 

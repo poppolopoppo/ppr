@@ -1,0 +1,11 @@
+# Keep different CMake presets out of each other's semantic index.
+# Override default_configuration in .clice/clice.local.toml per checkout.
+default_configuration = "clang-rel"
+
+[[rules]]
+configuration = "clang-rel"
+compile_commands = ["out/build/clang-rel/compile_commands.json"]
+
+[[rules]]
+configuration = "clang-dev"
+compile_commands = ["out/build/clang-dev/compile_commands.json"]

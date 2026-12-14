@@ -33,20 +33,87 @@ for a scoped review. These commands do not select a premium model.
 
 ## Recommended tools
 
-- Native V2 file tools, Git and direct CodeGraph (`codemode: false` on the
-  host's `codegraph` server). RTK is the only optional shell filter. Verify
+- Use the [cpp tool powered by clice](#clice) for C++, native V2 file tools and Git. The project
+  disables the inherited CodeGraph MCP prompt; its CLI remains available for
+  shader navigation and fallback. RTK is the only optional shell filter. Verify
   raw diagnostics and exit status; retain logs outside the source tree.
 - Use the project skills for build, modules, HAL, allocators, concurrency,
   Slang, test updates, validation and review when applicable. Use Git planning,
   diagrams, debugging, profiling and asset skills only for their own tasks.
 - Microsoft Learn is portable. Nsight Systems, Blender, Browse, CLion and
-  platform tools are host integrations. Prefer native search for ordinary
-  lookups. No extra repository packer, second indexer or lossy compressor.
+  platform tools are host integrations. Prefer native search for literals.
 - Warming is off; automatic compaction remains enabled. The project excludes
   Superpowers bootstrap and its bundled skills, and the Google-only Antigravity
   auth plugin. Their global installs are untouched. For an explicit local
   opt-in, enable the installed plugin by ID in the host overlay and verify the
   effective registry. Session archaeology is denied while Reflect is unavailable.
+
+## clice
+
+OpenCode V2 loads [ppr-clice.js](plugins/ppr-clice.js) as a local server plugin.
+It registers one direct tool, `cpp`. The `context` hook reminds the agent on
+each request where `cpp` is available, including continuations after compaction.
+It leaves summaries, shell commands and model selection alone.
+
+| Action | Target |
+|---|---|
+| `find` | A symbol name (top six; qualify to narrow) |
+| `read`, `refs`, `callers`, `callees` | Qualified name, returned `#id` or `file:line:column` |
+| `outline`, `impact` | Checkout-relative file |
+
+Example: `{"action":"refs","target":"ColonyDriver::setSpeed","fresh":true}`.
+Use `fresh:true` after edits or a stale warning. For long results pass the
+returned `offset` with the same query. Use bounded reads for exact patch
+context and search for literal assignments, macros, Slang and logs. If the
+tool is missing, check the project plugin status and use the CLI below.
+
+Install the matching [v1.2.0 archive](https://github.com/clice-io/clice/releases/tag/v1.2.0)
+for the host, verify the release digest, unpack the full distribution and put
+its `bin` on the OpenCode shell PATH. The Linux GNU binary reports
+`1.0.0+g125e55d`; `125e55d` is the release commit. No MCP bridge is required.
+
+Run from the checkout root. [clice.toml](../clice.toml) selects the `clang-rel`
+database directly, avoiding an older root `compile_commands.json`. Use an
+existing configured build with generated module maps, headers and `std.cppm`
+available. For a new worktree follow `build-system` for its own preset first.
+Never copy another checkout's database or `.clice/` cache. Verify the path and
+flags before indexing:
+
+```sh
+clice command lib/engine/sim/tick/Sim.Tick.cppm
+clice index -j 4
+clice query symbol-search FixedTimestep --limit 3
+clice query read-symbol FixedTimestep::advance
+clice query call-graph ColonyDriver::runHeldTicks --direction callers
+clice query references ColonyDriver::setSpeed
+```
+
+For Dev, pass `--configuration clang-dev` to both indexing and queries or set
+`default_configuration = "clang-dev"` in ignored `.clice/clice.local.toml`.
+For another preset, including Windows, use a matching local rule, for example:
+
+```toml
+default_configuration = "clang-cl-rel"
+
+[[rules]]
+configuration = "clang-cl-rel"
+compile_commands = ["out/build/clang-cl-rel/compile_commands.json"]
+```
+
+Check the chosen database exists, uses this worktree's paths and includes the
+target. Validate navigation on each host; a Linux index cannot answer Windows
+backend questions. Reindex after branch, build graph or toolchain changes.
+Inspect index errors even on exit 0 (`--json`: `failed`, `compiledWithErrors`,
+`tooBig`). Regenerate missing build inputs before retrying. When setup is
+unavailable, use the [repository fallbacks](../AGENTS.md#working-in-this-repository).
+
+Use the returned symbol ID (quote `#…`) or `file:line:column` to resolve
+overloads. Prefer `symbol-search` over `definition` for locations: the latter
+can include an entire class. Filter `document-symbols` and `impact-analysis`
+locally before returning large results. Preserve `error` and `stale` fields.
+Use `--fresh` after edits, e.g. `clice query read-symbol FixedTimestep::advance --fresh`.
+Call graphs can omit test macros; verify with `references`. Check literal
+`export import` lines for re-exports; `file-deps` reports includes.
 
 ## Host integrations
 

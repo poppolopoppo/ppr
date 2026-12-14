@@ -13,7 +13,7 @@ Actor and tool permissions come from the active harness configuration.
 ## Establish the current contract
 
 1. Read the root, core, HAL, and affected platform `codemap.md` files. Use
-   CodeGraph when available to locate the relevant declarations, backend, and
+   clice for the active platform to locate the relevant declarations, backend, and
    caller. Read `Core.HAL.cppm` and the actual implementation before describing
    an API or copying a signature.
 2. Check `cmake/HAL.cmake` and core's `CMakeLists.txt` for platform selection and

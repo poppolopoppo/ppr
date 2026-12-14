@@ -61,6 +61,7 @@ Makefile
 cmake_install.cmake
 install_manifest.txt
 compile_commands.json
+/.clice/
 CTestTestfile.cmake
 _deps
 CMakeUserPresets.json

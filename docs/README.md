@@ -4,7 +4,7 @@
 
 1. [AGENTS.md](../AGENTS.md) defines enduring engineering rules. The active task and runtime permissions determine what work is authorized.
 2. Current source, module exports and `CMakeLists.txt` establish implemented behavior and built APIs. A file on disk is not necessarily registered. `CMakePresets.json` establishes checked-in preset values; a local build cache can differ.
-3. [Repository map](../codemap.md) and subsystem `codemap.md` files locate implementation. Read the owning map, then verify the relevant symbols. CodeGraph is the first code-navigation tool when `.codegraph/` exists; it returns current source, while graph coverage depends on indexing.
+3. [Repository map](../codemap.md) and subsystem `codemap.md` files locate implementation. Read the owning map, then verify C++ symbols with [clice](../.opencode/CONFIGURATION.md#clice) for the relevant build configuration.
 4. [.opencode/skills](../.opencode/skills/) own specialized procedures. Historical tool probes in a procedure are evidence from that session, not proof a tool is available in the current session; discover current capabilities before invoking them.
 
 Host setup and agent tool availability are documented in

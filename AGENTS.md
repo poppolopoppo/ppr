@@ -11,10 +11,17 @@ Specialist skills own procedure. Neither documents nor skills grant permissions.
 - Use [the atlas](codemap.md) and the affected subsystem's map selectively.
   [Documentation guide](docs/README.md) distinguishes current guidance from history.
   CMake files decide dependency and source membership when a map disagrees.
-- On indexed projects call `codegraph_codegraph_explore` directly, not through
-  Code Mode. The CLI fallback is `codegraph explore "symbols"`. Use returned
-  source as read; inspect missing or stale ranges only. Use native search for
-  unindexed material. A worktree's `.codegraph/` alone does not prove it has an index.
+- **Use the `cpp` tool (clice) first** for C++ and modules throughout discovery,
+  edits and review, overriding generic CodeGraph-first guidance. `find` a name,
+  `read` one body, use `callers`/`callees` for call paths and `refs` for field
+  uses and tests. Prefer these over repeated `rg`/`sed` scans. Reuse source;
+  continue with the returned offset. Use `fresh:true` after edits or stale results.
+- If `cpp` is absent, use `clice query` from the checkout root (`--fresh` after
+  edits). Check the active preset and
+  coverage before inferring absence. If unavailable, incomplete or unindexed,
+  use bounded search/read or `codegraph explore "symbols"` as a fallback.
+  Use those directly for Slang, macros and literal imports. See
+  [clice setup and recovery](.opencode/CONFIGURATION.md#clice).
 - Establish observable behavior, ownership, failure paths, reuse and the smallest
   meaningful check before implementation. Routine work needs no separate plan.
 - Before proposing a fix, reproduce the failure or characterize it from evidence.

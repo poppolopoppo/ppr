@@ -53,7 +53,7 @@ Retain the remaining candidates as deferred; do not replenish the batch.
 
 ## Resolve and edit only the selected types
 
-Use CodeGraph with exact candidate names to locate current declarations and
+Use clice with exact candidate names to locate current declarations and
 directly affected consumers. Read only their owning codemaps and relevant source.
 Confirm each candidate against the current build and declarations before editing.
 Record its source location, proposed order, expected size change, constraints,
