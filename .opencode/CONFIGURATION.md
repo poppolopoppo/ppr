@@ -66,6 +66,13 @@ It leaves summaries, shell commands and model selection alone.
 | `outline`, `impact` | Checkout-relative file |
 
 Example: `{"action":"refs","target":"ColonyDriver::setSpeed","fresh":true}`.
+The first `outline` page flags [structural signals](../docs/cpp-engineering.md#structural-ownership-review)
+from the full symbol list before pagination. It uses the last indexed line,
+approximate member counts by enclosing line range and up to three examples
+each of large types and functions. Check both declaration and implementation;
+one-line nesting, macros and incomplete coverage can distort counts. The
+outline cannot determine visibility, coupling or whether an owner is cohesive.
+
 Use `fresh:true` after edits or a stale warning. For long results pass the
 returned `offset` with the same query. Use bounded reads for exact patch
 context and search for literal assignments, macros, Slang and logs. If the
@@ -118,6 +125,56 @@ locally before returning large results. Preserve `error` and `stale` fields.
 Use `--fresh` after edits, e.g. `clice query read-symbol FixedTimestep::advance --fresh`.
 Call graphs can omit test macros; verify with `references`. Check literal
 `export import` lines for re-exports; `file-deps` reports includes.
+
+## Cpp metrics
+
+The [metrics plugin](plugins/ppr-metrics.js) runs [cpp_metrics.py](../scripts/cpp_metrics.py)
+locally. The [Linux bootstrap](#linux-bootstrap) installs
+[Lizard](https://github.com/terryyin/lizard). For metrics alone, use a
+dedicated Python 3.10+ environment. From the checkout root on Linux:
+
+```sh
+envdir="$HOME/.local/share/ppr-metrics/1.26.1"
+python3 -m venv "$envdir"
+"$envdir/bin/python" -m pip install --require-hashes -r scripts/metrics-requirements.txt
+"$envdir/bin/python" -m unittest scripts.tests.test_cpp_metrics
+"$envdir/bin/python" scripts/cpp_metrics.py file game/Game.Application.cpp
+```
+
+Windows PowerShell:
+
+```powershell
+$envdir = "$HOME\.local\share\ppr-metrics\1.26.1"
+py -3 -m venv $envdir
+& "$envdir\Scripts\python.exe" -m pip install --require-hashes -r scripts/metrics-requirements.txt
+& "$envdir\Scripts\python.exe" -m unittest scripts.tests.test_cpp_metrics
+```
+
+For another location set `PPR_METRICS_PYTHON` to the absolute interpreter
+path in the OpenCode service environment. The plugin never installs packages.
+Use `metrics` with `action` and `target`, or pass both positionally to the CLI.
+
+| Action | Target | Report |
+|---|---|---|
+| `file` | `game/Game.Application.cpp` | Highest severity functions |
+| `function` | `game/Game.Application.cpp:advanceWorldJob_` or `path:line` | Matches, including overloads |
+| `class` | `GameTools` or clice `#id` | Ownership, call graph, field usage and complexity |
+| `coupling` | Type or `#id` | Class summary without field-reference sweep |
+| `hierarchy` | Type or `#id` | Longest indexed base path, direct subtypes |
+| `diff` | Git revision, default `HEAD` | Working tree including staged and untracked C++; top 20 function deltas |
+| `hotspots` | Omit | Top 12 production files by worst function and recent Git activity |
+
+Class, coupling and hierarchy require [clice](#clice) and request a fresh
+index. Use a qualified name or ID when ambiguous. Reuse reports for unchanged
+inputs. For a full, reproducible snapshot redirect CLI-only
+`baseline <commit>` to local JSON. This reads Git objects, not local edits.
+The scope is tracked C++ under `lib`, `game` and `include`, separating tests
+by path/name, generated files by `gen`/`generated` path segments and other
+files such as tooling. Empty function lists are visible in the report.
+
+Interpret results using the [engineering guide](../docs/cpp-engineering.md#complexity-evidence).
+If tools or index coverage are unavailable, record the gap and inspect
+the affected owners manually.
 
 ## Host integrations
 

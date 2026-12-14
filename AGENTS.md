@@ -45,6 +45,19 @@ unavailable gates; a result on one platform does not establish support on anothe
 
 ## Architecture and module boundaries
 
+- Before materially changing C++, inspect the enclosing owner with `cpp outline`
+  (declaration and implementation); refresh affected outlines before acceptance.
+  Apply the [ownership review](docs/cpp-engineering.md#structural-ownership-review)
+  even on performance work. Flag existing hotspots; don't deepen them or count
+  field relocation as decomposition. Keep decisions with the state they govern.
+- For structural changes or flagged hotspots use [metrics](.opencode/CONFIGURATION.md#cpp-metrics)
+  on the relevant owner or function and compare the change. Verify signals
+  with `cpp`; report gaps. Reserve repository-wide scans for broad audits.
+- For structural work preserve named owners, decisions, acceptance checks and
+  open gaps in the plan or handoff. Recover them after compaction and give them
+  to the reviewer. Report architectural completion separately from correctness;
+  passing tests or a narrow fix review cannot close an unmet design objective.
+
 PPR is an unreleased real-time C++23 game engine using C++20 modules. Change
 development formats with their consumers; prefer one-off conversion to legacy readers.
 Choose the smallest complete change. Reuse existing facilities unless a concrete

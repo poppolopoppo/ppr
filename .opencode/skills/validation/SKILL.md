@@ -28,6 +28,13 @@ rather than after individual edits.
    or merge/release gate. Honor explicit user scope. Otherwise a local batch
    defaults to the affected Dev target closure and justified focused tests;
    do not expand it to all presets or the full CTest matrix automatically.
+   For material C++ work capture the starting owner outline and apply the
+   [structural ownership review](../../../docs/cpp-engineering.md#structural-ownership-review).
+   For flagged owners or structural changes retain scoped `metrics` results
+   before edits and compare against the task base at acceptance. Reuse that
+   evidence in review, including unavailable or partial coverage.
+   Preserve the original boundaries and open acceptance checks through
+   compaction, handoffs and changes of focus.
 2. The author self-reviews behavior, error/lifetime contracts,
    [data-member layout](../../../AGENTS.md#data-member-layout), and the
    [logical paragraphs and section headers](../../../AGENTS.md#semantic-control-flow)
@@ -44,6 +51,8 @@ rather than after individual edits.
    Mechanical formatting is script-owned; semantic blank lines and headers are
    author-owned. Do not format or recheck after every small edit.
 4. For completed behavior, use one independent review under `code-reviewer`.
+   Include the original ownership criteria, before/after evidence and open
+   gaps in the review scope, even when the latest fixes concern performance.
    If delegation is unavailable or not authorized, record the self-review
    separately and identify independent review as pending. Do not automatically
    spend premium quota. Stable-code review may precede or overlap long execution so
@@ -76,7 +85,10 @@ rather than after individual edits.
    checks only; a broader suite is repeated only if its evidence was invalidated
    or a delivery/risk trigger requires new coverage. Reconcile final review and
    execution results; unresolved findings or required unrun gates leave delivery
-   incomplete. Summarize passed, failed, and skipped checks with reasons.
+   incomplete. For structural work report correctness and architecture
+   separately. Require a disposition for every accepted boundary; a missing
+   assessment is pending, and a passing delta cannot clear the wider scope.
+   Summarize passed, failed, and skipped checks with reasons.
 
 ## Scope rules
 

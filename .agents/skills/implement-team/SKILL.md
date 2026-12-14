@@ -28,6 +28,7 @@ Use subagents within the current chat. Set model and effort through the delegati
 - A proposed architectural substitution or unexpected feasibility blocker returns to the coordinator with evidence before affected production edits continue. The coordinator resolves decisions within the existing authorization and asks the user only when a necessary decision falls outside it.
 - Keep one implementation owner per overlapping edit scope. Coordinate formatting after an edit handoff so it does not race with implementation.
 - Reuse agent contexts. Hand off coherent phases and concrete blockers rather than routing every routine step through the coordinator.
+- For structural work, share the same [ownership criteria](../../../docs/cpp-engineering.md#structural-ownership-review) with implementation, validation and review. Restore named owners, decisions, checks and unresolved gaps from the accepted plan after compaction. Keep them in scope alongside performance or correctness fixes.
 
 ## Validation and review
 
@@ -42,3 +43,4 @@ Use subagents within the current chat. Set model and effort through the delegati
 - Reuse passed checks until changes invalidate them. Follow the accepted scope for profiling and benchmarking. Performance comparisons require compatible workloads, configurations, and known binary/source provenance; qualify weaker evidence.
 - Use one persistent independent reviewer for coherent completed behavior and targeted follow-up fixes. Reviewers must not edit files or run formatting, builds, or tests. The implementation owner applies fixes; the execution owner runs checks. Stable source review may overlap validation.
 - The coordinator reconciles review findings and execution evidence before reporting completion, identifying any failed, blocked, or unrun acceptance checks.
+- Reconcile the full architectural objective separately from functional correctness. A targeted follow-up verdict covers only its delta.

@@ -34,6 +34,42 @@ async function query(root, { action, target, fresh }, signal) {
   }
 }
 
+// clice returns source-ordered line ranges, not parent IDs. Attribute members
+// to the innermost enclosing record; these are investigation cues, not gates.
+function structuralSignals(rows) {
+  const owners = [], stack = [], bodies = []
+  let extent = 0
+  for (const row of rows) {
+    const { kind, startLine, endLine } = row
+    const span = endLine - startLine + 1
+    extent = Math.max(extent, endLine)
+    while (stack.length && stack.at(-1).endLine < endLine) stack.pop()
+    if (kind === "Class" || kind === "Struct" || kind === "Union") {
+      const owner = { ...row, span, fields: 0, methods: 0 }
+      owners.push(owner)
+      stack.push(owner)
+    } else if (kind === "Field" && stack.length) {
+      stack.at(-1).fields++
+    } else if (["Function", "Method", "Operator", "Constructor", "Destructor"].includes(kind)) {
+      if (stack.length && kind !== "Function") stack.at(-1).methods++
+      if (span >= 80) bodies.push({ ...row, span })
+    }
+  }
+
+  const signals = []
+  if (extent >= 1000) signals.push(`file reaches L${extent}`)
+  const large = owners.filter(o => o.span >= 500 || o.fields >= 20 || o.methods >= 30)
+  const largest = (items, describe) => {
+    items.sort((a, b) => b.span - a.span)
+    for (const item of items.slice(0, 3))
+      signals.push(`${item.name.slice(0, 80)}:${item.startLine} ${item.span}L${describe(item)}`)
+    if (items.length > 3) signals.push(`+${items.length - 3} more`)
+  }
+  largest(large, o => ` ~${o.fields} fields/~${o.methods} methods`)
+  largest(bodies, () => "")
+  return signals.length ? `Inspect ownership (advisory): ${signals.join("; ")}` : ""
+}
+
 function render(root, action, data, offset) {
   const { result, error, candidates, stale } = data
   const path = file => relative(root, file).replaceAll("\\", "/")
@@ -53,6 +89,13 @@ function render(root, action, data, offset) {
 
   lines.push(`${rows.length} ${action === "find" ? "matches (top 6)" : "rows"}`)
   let size = 0
+  if (action === "outline" && !offset && !error && !stale?.length) {
+    const signals = structuralSignals(rows)
+    if (signals) {
+      lines.push(signals)
+      size += signals.length + 1
+    }
+  }
   for (let i = offset; i < rows.length; i++) {
     const row = rows[i]
     let text

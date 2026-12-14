@@ -65,6 +65,30 @@ targeted fix deltas and reopen broader scope only when those deltas affect it.
    final evidence; do not launch another full review merely because test logs
    arrived. Confirmed Errors and Warnings block; Suggestions are advisory.
 
+## Structural review across the seven dimensions
+
+For material C++ changes, apply the
+[structural ownership review](../../../docs/cpp-engineering.md#structural-ownership-review)
+to the resulting owners, including the receiving side of extractions. Reuse
+fresh outlines and trace actual decisions through representative callers and
+field accesses. Inspect the enclosing responsibility even for a narrow diff.
+Report consequential existing debt as advisory with evidence and a next step.
+New or worsened violations and unmet accepted boundaries are blocking Warnings.
+Numbers alone neither prove a violation nor clear it.
+
+For flagged owners or structural changes, reconcile the supplied
+[complexity evidence](../../../docs/cpp-engineering.md#complexity-evidence)
+against the task base. Inspect high or worsening `metrics diff` results in
+scope and check the receiving class for displaced complexity or external
+field access. Verify representative `cpp` bodies/refs. Report missing coverage
+and unmatched methods; a low score cannot establish cohesion.
+
+For architectural work reconcile **each** requested owner and invariant with
+the resulting interface and independent behavior evidence. If the assignment
+omits the original criteria, recover them or mark architecture pending. Return
+separate correctness and architecture verdicts with scope and remaining gaps.
+A fix-only recheck closes only named findings; carry forward the wider verdict.
+
 ## The seven dimensions
 
 ### 1. Module and layer boundaries

@@ -24,6 +24,98 @@ Detailed requirements linked from [the project contract](../AGENTS.md). Use the 
   guidance, remove superseded instructions, and label proposals and experiments
   as such rather than presenting them as supported behavior.
 
+## Structural ownership review
+
+Before a material change, inspect the enclosing type and its implementation,
+including the owner receiving extracted code. Reuse current `cpp` outlines;
+refresh changed inputs with `fresh:true`. Compare against the starting revision
+or pre-edit outline. If coverage is missing, inspect declarations and relevant
+bodies directly. A small diff can put a new decision in the wrong subsystem.
+
+| Signal | Investigate at | Prioritize at |
+|---|---:|---:|
+| File lines | 1,000 | 2,500 |
+| Class or struct lines | 500 | 1,000 |
+| Direct fields | 20 | 40 |
+| Methods | 30 | 60 |
+| Function lines | 80 | 150 |
+
+These are triage cues, never size limits. Start with the strongest signals.
+Resolve them by naming the responsibilities, who can change the state and
+why the boundary is coherent or where it breaks. A cohesive generated table
+can be large; a small callback can still own the wrong policy. Group related
+signals under one explanation. Don't split files or methods to hit a number.
+
+Trace a representative decision from caller to owner, including a failure
+or cancellation path where applicable. Use field `refs` and targeted reads
+to check who validates, mutates and maintains invariants. Look for public
+mutable state manipulated across owners, clusters of coupled flags, repeated
+reach-through (`host.member.field`), and callbacks combining unrelated policies.
+Plain data records are appropriate for explicit transfer or snapshots.
+Count changes are supporting evidence; check what callers still decide.
+
+For example, `GameTools` should determine whether a gesture is valid and
+produce an order or refusal that can be tested without a window. The application
+can supply inputs and dispatch the result. Moving preview fields into `GameTools`
+while the application still interprets them leaves that boundary unfinished.
+Getters, forwarding wrappers and file moves alone don't transfer responsibility.
+
+For a decomposition, record **owner → decision/invariant → narrow interface →
+observable check** for each requested boundary in the existing plan or task
+handoff. Preserve open items across phases. After compaction recover the
+original criteria from that record or the user's request before continuing;
+reconcile any missing criteria before claiming completion. At acceptance show
+which decisions left the old owner, which remain, and the supporting checks.
+Do not silently substitute a smaller objective.
+
+Block new or worsened responsibility violations and unmet in-scope boundaries.
+Surface material pre-existing debt with a location, consequence and smallest
+next step even if unchanged. Keep unrelated remediation outside the current
+change; don't turn an isolated bug fix into an unsolicited rewrite.
+
+### Complexity evidence
+
+For a flagged owner or structural change, use [metrics](../.opencode/CONFIGURATION.md#cpp-metrics)
+after `cpp` discovery. Compare source and destination, including helpers
+introduced by extraction. Use `diff` against the task base for lexical changes;
+capture semantic baselines before edits because `class` measures the working
+tree. Scope unrelated concurrent edits out of the verdict. The ranked list is
+bounded: inspect omitted owners directly. Signature changes and moves appear
+as removals/additions; repeated signatures pair in source order.
+
+Production baseline at `18253d2d` (Lizard 1.26.1; 391 files, 5,870 detected
+functions, 252 with CC ≥ 20). Tests: 144 files, 4,051 functions. No tracked
+generated paths matched. Six other files contributed 33 functions.
+
+| Function metric | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Cyclomatic complexity (CC) | 1 | 17 | 42 |
+| Cognitive complexity (Cog) | 1 | 20 | 63 |
+| Halstead volume (V) | 209 | 3,765 | 10,045 |
+| Nesting estimate | 1 | 5 | 10 |
+| Non-comment lines | 6 | 65 | 152 |
+| Parameters | 1 | 4 | 6 |
+
+Investigate the upper tail and regressions, especially repeated changes to
+already complex owners. Severity ranks by the largest of CC/20, Cog/30 and
+V/8000. `hotspots` multiplies by `1 + ln(1 + file touches)` over the last
+200 non-merge C++ commits, without rename tracking. These are prioritization
+heuristics. Lizard sees tokens, including inactive branches and macros; the
+adapter normalizes `and`, `or`, `not`. Verify suspicious nesting, missed or
+spurious functions and overloaded names against source before drawing conclusions.
+
+- **DIT** counts indexed base edges along the longest path. **WMC** sums CC
+  for matched methods only. Check matched/declared counts and missing bodies.
+- **Project RFC** counts declared methods plus distinct direct external
+  project callees (including free functions). **Call-only CBO proxy** counts
+  distinct short owner names of called project methods. It can merge namesakes,
+  includes base calls and misses data-only coupling and runtime dispatch.
+- **LCOM4 proxy** counts connected groups of matched methods linked by shared
+  field references or direct calls. Compare with field references outside
+  matched bodies. These include initializers and tests as well as consumers;
+  inspect actual `cpp refs` before inferring inappropriate access. A single
+  component connected through one common field can still mix responsibilities.
+
 ## Runtime cost
 
 - Treat CPU/GPU work, allocation, synchronization, and resource growth as design
