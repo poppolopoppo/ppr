@@ -396,6 +396,21 @@ namespace pP::tests::detail {
             // Live mutation after capture leaves the packet untouched.
             camera.setCameraMode(ECameraProjection::orthographic);
             PPR_TEST_ASSERT(packet.m_camera.m_camera_mode == ECameraProjection::perspective);
+
+            // Iconification need not resize the native framebuffer. Each
+            // packet keeps the target availability observed at capture.
+            window.m_iconified = true;
+            const auto minimized = makeFramePacket(
+                8u, kDt, kElapsed, camera.getSnapshot(), viewport.getViewport(), viewport.getViewportRevision(),
+                window);
+            PPR_TEST_ASSERT(hasRenderTarget(packet));
+
+            window.m_iconified = false;
+            const auto restored = makeFramePacket(
+                9u, kDt, kElapsed, camera.getSnapshot(), viewport.getViewport(), viewport.getViewportRevision(),
+                window);
+            PPR_TEST_ASSERT(not hasRenderTarget(minimized));
+            PPR_TEST_ASSERT(hasRenderTarget(restored));
         };
 
         PPR_UNIT_TEST (packet_reports_zero_size_as_non_rendering) {

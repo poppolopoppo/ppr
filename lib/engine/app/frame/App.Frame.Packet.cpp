@@ -10,6 +10,10 @@ import :frame.packet;
 import std;
 
 namespace pP {
+    // ------------------------------------------------------------------
+    // Frame capture and target availability
+    // ------------------------------------------------------------------
+
     bool hasRenderTarget(const FramePacket &packet) noexcept {
         // Derived from the owned framebuffer size alone: zero-size /
         // minimized surfaces are an explicit non-rendering outcome (P1
@@ -31,7 +35,11 @@ namespace pP {
         if (capture_title) {
             packet.m_window_title = window.m_title;
         }
-        packet.m_framebuffer_size = window.m_framebuffer_size;
+
+        // Some window systems retain the last positive framebuffer extent
+        // while iconified. Suspend this packet without changing restore geometry.
+        packet.m_framebuffer_size = window.m_iconified ? int2{0, 0} : window.m_framebuffer_size;
+
         // Surface identity is authoritative at capture; the generation is
         // filled by the producer (Editor::update queries the Renderer, or
         // the lane generation mirror), defaulting to "no claim" for
