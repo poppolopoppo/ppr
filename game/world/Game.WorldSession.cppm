@@ -321,7 +321,11 @@ namespace pP::game {
         }
         void clearWorkshopPictures() noexcept;
         void cancelWorkshopPreview();
-        void stageWorkshopGame(colony::AuthoredGameSource source);
+        [[nodiscard]] bool workshopTransitionPending() const noexcept {
+            return m_workshop_closing or m_documents.pending() or m_workshop_game_phase != WorkshopGamePhase::none;
+        }
+        [[nodiscard]] bool workshopProfileSelected() const;
+        [[nodiscard]] std::error_code requestWorkshopGame(config::Diagnostics &diagnostics);
         /// Only a new driver transfer commits a draft. Rollback may also restore a published world.
         [[nodiscard]] bool driverPublished();
         void abandonWorkshopGame() noexcept;
@@ -344,6 +348,8 @@ namespace pP::game {
         u64 m_candidate_generation{};
         u64 m_candidate_fingerprint{};
         std::optional<Preview> m_preview_job{};
+
+        [[nodiscard]] const colony::ContentAuthoringSession *validatedWorkshopDraft() const;
 
         void beginCandidate(u64 generation);
         [[nodiscard]] bool replacementCommitted() const noexcept;

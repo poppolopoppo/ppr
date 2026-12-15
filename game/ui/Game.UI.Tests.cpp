@@ -1814,13 +1814,26 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(std::ranges::any_of(start, [](const auto &intent) {
             return intent.m_kind == colony::EWorkshopIntent::start_game;
         }));
+
         fixture.m_has_game = true;
+        fixture.m_can_start_game = false;
+        const auto blocked = click("###workshop_new_game");
+        PPR_TEST_ASSERT(std::ranges::none_of(blocked, [](const auto &intent) {
+            return intent.m_kind == colony::EWorkshopIntent::start_game;
+        }));
+
         const auto resume = click("###workshop_game");
         PPR_TEST_ASSERT(std::ranges::any_of(resume, [](const auto &intent) {
             return intent.m_kind == colony::EWorkshopIntent::return_to_game;
         }));
         PPR_TEST_ASSERT(std::ranges::none_of(resume, [](const auto &intent) {
             return intent.m_kind == colony::EWorkshopIntent::close;
+        }));
+
+        fixture.m_can_start_game = true;
+        const auto replacement = click("###workshop_new_game");
+        PPR_TEST_ASSERT(std::ranges::any_of(replacement, [](const auto &intent) {
+            return intent.m_kind == colony::EWorkshopIntent::start_game;
         }));
 
         const auto quit = click("###workshop_quit");

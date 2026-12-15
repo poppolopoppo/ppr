@@ -3,6 +3,8 @@ module;
 
 module game.application;
 import :world_session;
+import engine.asset;
+import game.colony.content;
 import game.colony.worldgen;
 import game.colony.sim_packet;
 import std;
@@ -821,11 +823,49 @@ namespace pP::game {
         m_queued = {};
     }
 
-    void WorldSession::stageWorkshopGame(colony::AuthoredGameSource source) {
-        m_pending_authored_game_source = std::make_shared<const colony::AuthoredGameSource>(std::move(source));
+    const colony::ContentAuthoringSession *WorldSession::validatedWorkshopDraft() const {
+        const auto *const session = m_workshop->session();
+        return session and
+                       session->validatedCatalog() and
+                       session->validatedRevision() == session->revision() and
+                       not m_workshop->draftInvalid()
+                   ? session
+                   : nullptr;
+    }
+
+    bool WorldSession::workshopProfileSelected() const {
+        const auto &profiles = m_workshop_ui.m_record_keys[static_cast<std::size_t>(colony::EContentDocument::worlds)];
+        return validatedWorkshopDraft() and
+               std::ranges::contains(profiles, std::string_view{m_workshop_ui.m_profile.data()});
+    }
+
+    std::error_code WorldSession::requestWorkshopGame(config::Diagnostics &diagnostics) {
+        const auto *const session = validatedWorkshopDraft();
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldSessionLog, session and
+                                     m_documents.loadedSourceSelected() and
+                                     not m_workshop_capturing and
+                                     not m_workshop->busy() and
+                                     not workshopTransitionPending()
+                                 ? std::error_code{}
+                                 : std::make_error_code(std::errc::operation_not_permitted));
+
+        // The panel's cached profile list is only a hint. Resolve the delivered
+        // selection against the current validated mounts before taking ownership.
+        const std::string_view profile{m_workshop_ui.m_profile.data()};
+        const auto world = colony::resolveContentWorld(*session->validatedCatalog(), profile, diagnostics);
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, world);
+
+        const auto packs = session->sourceIndex().packs();
+        const auto qualified = asset::qualifyName(profile, packs.front().m_manifest.m_value.m_pack_id);
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, qualified);
+
+        m_pending_authored_game_source = std::make_shared<const colony::AuthoredGameSource>(
+            session->draftSnapshot(), qualified->string());
         m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
         cancelWorkshopPreview();
         m_workshop_game_phase = WorkshopGamePhase::draining_preview;
+        return {};
     }
 
     bool WorldSession::driverPublished() {

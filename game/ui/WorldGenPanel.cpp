@@ -1406,18 +1406,19 @@ namespace pP::colony {
             const char *const game_label = view.m_has_game ? "Return to game###workshop_game"
                                                            : "Start game###workshop_game";
             continue_row(game_label);
-            const char *const game_reason = view.m_closing or view.m_starting ? "Wait for the current transition."
-                                            : view.m_has_game                 ? ""
-                                            : not view.m_source               ? "Load a pack first."
-                                            : view.m_busy                     ? "Wait for validation and current work."
-                                            : load_path_pending ? "Load the selected source before starting."
-                                            : state.m_world_edge != kRenderedWorldEdge
-                                                ? "Rendered games use 1024-square maps."
-                                            : not view.m_can_start_game
-                                                ? "Select a world and validate the current draft before starting."
-                                                : "";
+            const std::string_view transition = view.m_closing or view.m_starting ? "Wait for the current transition."
+                                                                                  : "";
+            const std::string_view start_reason = not transition.empty() ? transition
+                                                  : not view.m_source    ? "Load a pack first."
+                                                  : view.m_busy          ? "Wait for validation and current work."
+                                                  : load_path_pending    ? "Load the selected source before starting."
+                                                  : state.m_world_edge != kRenderedWorldEdge
+                                                      ? "Rendered games use 1024-square maps."
+                                                  : not view.m_can_start_game
+                                                      ? "Select a world and validate the current draft before starting."
+                                                      : "";
             actionButton(
-                game_label, game_reason,
+                game_label, view.m_has_game ? transition : start_reason,
                 view.m_has_game ? EWorkshopIntent::return_to_game : EWorkshopIntent::start_game, intents, true);
 
             constexpr auto terrain_label = "Edit terrain in game###workspace_edit_terrain";
@@ -1428,16 +1429,7 @@ namespace pP::colony {
 
             if (view.m_has_game) {
                 continue_row("New game###workshop_new_game");
-                const char *const new_game_reason =
-                    view.m_closing or view.m_starting          ? "Wait for the current transition."
-                    : not view.m_source                        ? "Load a pack first."
-                    : view.m_busy                              ? "Wait for validation and current work."
-                    : load_path_pending                        ? "Load the selected source before starting."
-                    : state.m_world_edge != kRenderedWorldEdge ? "Rendered games use 1024-square maps."
-                    : not view.m_can_start_game ? "Select a world and validate the current draft before starting."
-                                                : "";
-                actionButton(
-                    "New game###workshop_new_game", new_game_reason, EWorkshopIntent::start_game, intents, true);
+                actionButton("New game###workshop_new_game", start_reason, EWorkshopIntent::start_game, intents, true);
             }
 
             continue_row("Quit app");

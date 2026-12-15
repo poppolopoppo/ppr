@@ -3043,40 +3043,12 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] std::error_code requestWorkshopGame_(config::Diagnostics &diagnostics) {
-            const auto *const session = m_world.m_workshop->session();
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, session and
-                              m_world.m_documents.loadedSourceSelected() and
-                              not m_world.m_workshop_capturing and
-                              not m_world.m_workshop->busy() and
-                              m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::none and
-                              session->validatedRevision() == session->revision() and
-                              session->validatedCatalog() and
-                              not m_world.m_workshop->draftInvalid()
-                          ? std::error_code{}
-                          : std::make_error_code(std::errc::operation_not_permitted));
-
-            const std::string profile{m_world.m_workshop_ui.m_profile.data()};
-            const auto world = colony::resolveContentWorld(*session->validatedCatalog(), profile, diagnostics);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, world);
-
-            const auto packs = session->sourceIndex().packs();
-            auto qualified = asset::qualifyName(profile, packs.front().m_manifest.m_value.m_pack_id);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, qualified);
-
-            m_world.stageWorkshopGame({session->draftSnapshot(), qualified->string()});
-            return {};
-        }
-
         [[nodiscard]] std::string_view workshopTerrainUnavailable_() const {
             if (m_world.m_workshop_capturing) {
                 return "Wait for the captured game.";
             }
 
-            if (m_world.m_workshop_closing or
-                m_world.m_documents.pending() or
-                m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::none) {
+            if (m_world.workshopTransitionPending()) {
                 return "Wait for the current transition.";
             }
 
@@ -3101,13 +3073,7 @@ namespace demo {
                 return "Rendered games use 1024-square maps.";
             }
 
-            if (not session->validatedCatalog() or
-                session->validatedRevision() != session->revision() or
-                m_world.m_workshop->draftInvalid() or
-                std::ranges::find(
-                    m_world.m_workshop_ui.m_record_keys[4u],
-                    std::string_view{m_world.m_workshop_ui.m_profile.data()}) ==
-                    m_world.m_workshop_ui.m_record_keys[4u].end()) {
+            if (not m_world.workshopProfileSelected()) {
                 return "Select a world and validate the current draft.";
             }
 
@@ -3258,7 +3224,7 @@ namespace demo {
                     break;
                 case colony::EWorkshopIntent::start_game:
                     error = edit_rejected ? std::make_error_code(std::errc::operation_not_permitted)
-                                          : requestWorkshopGame_(diagnostics);
+                                          : m_world.requestWorkshopGame(diagnostics);
                     break;
 
                 case colony::EWorkshopIntent::edit_terrain:
@@ -3276,7 +3242,7 @@ namespace demo {
                         m_world.m_workshop_closing = true;
                     } else {
                         error = edit_rejected ? std::make_error_code(std::errc::operation_not_permitted)
-                                              : requestWorkshopGame_(diagnostics);
+                                              : m_world.requestWorkshopGame(diagnostics);
                     }
 
                     m_world.m_workshop_edit_terrain = not error;
@@ -3317,10 +3283,7 @@ namespace demo {
 
         void configureWorkshopPreview_() {
             m_world.m_workshop->configureLivePreview(
-                m_world.m_workshop_ui.m_automatic_live and
-                    not m_world.m_workshop_closing and
-                    m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::none and
-                    not m_world.m_documents.pending(),
+                m_world.m_workshop_ui.m_automatic_live and not m_world.workshopTransitionPending(),
                 m_world.m_documents.previewSpec(), m_world.m_workshop_ui.m_mode);
         }
 
@@ -3381,9 +3344,7 @@ namespace demo {
                     .m_can_undo = session and session->canUndo(),
                     .m_can_redo = session and session->canRedo(),
                     .m_publishing = m_world.publishingWorkshop(),
-                    .m_closing = m_world.m_workshop_closing or
-                                 m_world.m_documents.pending() or
-                                 m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::none,
+                    .m_closing = m_world.workshopTransitionPending(),
                     .m_preview_current = m_world.m_workshop_displayed_preview and
                                          m_world.m_documents.matches(
                                              *m_world.m_workshop, *m_world.m_workshop_displayed_preview,
@@ -3393,17 +3354,7 @@ namespace demo {
                     .m_draft_invalid = m_world.m_workshop->draftInvalid(),
                     .m_has_game = m_session.driver() != nullptr or m_world.m_workshop_capturing,
                     .m_starting = m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::none,
-                    .m_can_start_game = session and
-                                        m_world.m_workshop_ui.m_world_edge == colony::kRenderedWorldEdge and
-                                        not m_world.m_workshop_capturing and
-                                        not m_world.m_workshop->busy() and
-                                        session->validatedCatalog() and
-                                        session->validatedRevision() == session->revision() and
-                                        not m_world.m_workshop->draftInvalid() and
-                                        std::ranges::find(
-                                            m_world.m_workshop_ui.m_record_keys[4u],
-                                            std::string_view{m_world.m_workshop_ui.m_profile.data()}) !=
-                                            m_world.m_workshop_ui.m_record_keys[4u].end()};
+                    .m_can_start_game = not m_world.m_workshop_capturing and m_world.workshopProfileSelected()};
             }();
 
             auto workshop_intents = [&]() {
