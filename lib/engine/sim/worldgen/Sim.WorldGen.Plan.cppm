@@ -17,8 +17,6 @@ export namespace pP::sim {
     inline constexpr u32 kMaxGenerationFeatures = 128u;
     inline constexpr u32 kMaxGenerationRules = 128u;
     inline constexpr u32 kMaxGenerationSites = 4096u;
-    inline constexpr u32 kGenerationWormOriginAttempts = 4096u;
-    inline constexpr u32 kGenerationBlobOriginAttempts = 256u;
     inline constexpr u32 kMaxGenerationPoreRadiusFine = 32u;
     // Bound the complete rejection-sampling budget before any geometry allocation.
     inline constexpr u64 kMaxGenerationOriginAttempts = 4u * 1024u * 1024u;
@@ -308,10 +306,7 @@ export namespace pP::sim {
     };
 
     [[nodiscard]] double generationSurfaceHeight(const GenerationPlan &plan, double x_m) noexcept;
-    [[nodiscard]] double generationBedrockHeight(const GenerationPlan &plan, double x_m) noexcept;
     [[nodiscard]] double generationDepth(const GenerationPlan &plan, double x_m, double y_m) noexcept;
-    [[nodiscard]] bool generationSubsurfaceBounds(
-        const GenerationPlan &plan, i64 min_x, i64 min_y, i64 max_x, i64 max_y) noexcept;
 
     [[nodiscard]] std::error_code validateGenerationRecipe(const GenerationRecipe &recipe);
     // Slice 1a: canonical definition — every supplied biome participates, regardless of layout selection.
@@ -322,4 +317,17 @@ export namespace pP::sim {
         config::Diagnostics *diagnostics = nullptr);
 
     [[nodiscard]] Expected<GenerationPlan> compileGenerationPlan(GenerationRecipe recipe, u64 seed);
+}
+
+namespace pP::sim {
+    // ------------------------------------------------------------------
+    // Internal placement budgets and bounds
+    // ------------------------------------------------------------------
+
+    inline constexpr u32 kGenerationWormOriginAttempts = 4096u;
+    inline constexpr u32 kGenerationBlobOriginAttempts = 256u;
+
+    [[nodiscard]] double generationBedrockHeight(const GenerationPlan &plan, double x_m) noexcept;
+    [[nodiscard]] bool generationSubsurfaceBounds(
+        const GenerationPlan &plan, i64 min_x, i64 min_y, i64 max_x, i64 max_y) noexcept;
 }

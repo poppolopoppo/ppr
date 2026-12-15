@@ -2,6 +2,7 @@ module;
 #include "pP/Macros.h"
 module engine.sim;
 import :worldgen.raster;
+import :worldgen.plan;
 import engine.core;
 import std;
 

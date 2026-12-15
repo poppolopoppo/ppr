@@ -2,6 +2,7 @@ module;
 #include "pP/Macros.h"
 module engine.sim;
 import :worldgen.geometry;
+import :worldgen.plan;
 import :chunk_grid;
 import engine.core;
 import std;
