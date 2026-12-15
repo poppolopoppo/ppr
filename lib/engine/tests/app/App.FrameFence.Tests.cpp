@@ -1075,8 +1075,7 @@ namespace pP::tests::detail {
         // --- B3' queue-gate evidence ------------------------------------
         // Design: a SEPARATE host-signalled gate fence (initial 0) plus a
         // wait-only submit (wait gate == 1, zero buffers, zero signals) on
-        // the SAME graphics queue the Renderer submits through (obtained via
-        // graphicsQueueForTest; no second worker). The gate submit carries
+        // the same queue returned by Renderer::graphicsQueue(). The gate submit carries
         // no app-fence signal — the app fence is never signalled by test
         // machinery. Warm everything first (uploads/growth/atlas/pipelines/
         // slots); no uploads or waits run behind the closed gate; an early
@@ -1517,7 +1516,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(renderer.outstandingFrameCount() == 0u);
 
             // Close the gate on the SAME queue the Renderer uses.
-            rhi::ICommandQueue *queue = renderer.graphicsQueueForTest();
+            rhi::ICommandQueue *queue = renderer.graphicsQueue();
             PPR_TEST_ASSERT(queue != nullptr);
             PPR_TEST_ASSERT(not closeQueueGate_(device, *queue, gate));
 
@@ -1892,7 +1891,7 @@ namespace pP::tests::detail {
 
             // Close the gate on the production queue; 2 stamped frames stay
             // pending with no uploads or waits behind the closed gate.
-            rhi::ICommandQueue *queue = renderer.graphicsQueueForTest();
+            rhi::ICommandQueue *queue = renderer.graphicsQueue();
             PPR_TEST_ASSERT(queue != nullptr);
             PPR_TEST_ASSERT(not closeQueueGate_(device, *queue, editor.m_gate));
             PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws, triangle_draws}));

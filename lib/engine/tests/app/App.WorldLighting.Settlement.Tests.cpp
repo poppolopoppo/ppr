@@ -461,7 +461,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     }
 
     [[nodiscard]] std::vector<u32> readSourceWords(Fixture &fixture, WorldLightingPass &pass) {
-        return readSourceWords(fixture.device(), pass.mediumForTest());
+        return readSourceWords(fixture.device(), pass.acceptedMediumForTest());
     }
 
     [[nodiscard]] std::vector<std::byte> readEditorTexture(rhi::IDevice &device, rhi::ITexture &texture);
@@ -658,7 +658,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(source_before[particle] != 0u);
         PPR_TEST_ASSERT(fill_before[particle] != 0u);
 
-        const auto medium = readLightingWords(fixture, pass->mediumForTest());
+        const auto medium = readLightingWords(fixture, pass->acceptedMediumForTest());
         const auto roles = readLightingWords(fixture, pass->cellRolesForTest());
         PPR_TEST_ASSERT(resolved_before[cellIndex(1u, 1u)] == terrain_word);
         PPR_TEST_ASSERT(medium[4u * particle + 1u] == source_before[particle]);
@@ -859,13 +859,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto resolved_a = readLightingWords(fixture, pass.resolvedCellsForTest());
         const auto fill_a = readLightingWords(fixture, pass.fillCellsForTest());
-        const auto medium_a = readLightingWords(fixture, pass.mediumForTest());
+
         rhi::IBuffer *const accepted_medium_a = pass.acceptedMediumForTest();
         rhi::IBuffer *const tentative_medium_a = pass.tentativeMediumForTest();
         PPR_TEST_ASSERT(accepted_medium_a != nullptr);
         PPR_TEST_ASSERT(tentative_medium_a != nullptr);
         PPR_TEST_ASSERT(accepted_medium_a != tentative_medium_a);
-        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+
+        const auto medium_a = readLightingWords(fixture, accepted_medium_a);
         const auto roles_a = readLightingWords(fixture, pass.cellRolesForTest());
         const auto fine_ac_a = readLightingWords(fixture, pass.fineCHAcForTest());
         PPR_TEST_ASSERT(pass.fineCHDcForTest() != nullptr);
@@ -890,16 +891,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
             // The tentative attempt owns the other ring slot; the accepted
             // medium and pointer stay on A until this attempt is accepted.
             PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
-            PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
             PPR_TEST_ASSERT(pass.tentativeMediumForTest() == tentative_medium_a);
-            PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+            PPR_TEST_ASSERT(readLightingWords(fixture, pass.acceptedMediumForTest()) == medium_a);
+
             pass.discardUnsubmitted();
         }
 
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
         PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
-        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.acceptedMediumForTest()) == medium_a);
         PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == a.m_sources.get());
         PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == a.m_thermal.get());
         PPR_TEST_ASSERT(pass.heldVisibleMaterialsForTest() == a.m_visuals.get());
@@ -955,7 +955,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass.resolvedCellsForTest()) == resolved_a);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass.fillCellsForTest()) == fill_a);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.acceptedMediumForTest()) == medium_a);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass.cellRolesForTest()) == roles_a);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass.fineCHAcForTest()) == fine_ac_a);
         PPR_TEST_ASSERT(pass.fineCHDcForTest() != nullptr);
@@ -2940,8 +2940,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             [&](const u32 width, const u32 height, const FenceCompletionValue completed,
                 const SurfaceGeneration generation = kSurfaceGenerationNone) -> std::error_code {
             rhi::ComPtr<rhi::ICommandEncoder> encoder;
-            PPR_TEST_ASSERT(
-                not make_error_code(renderer.graphicsQueueForTest()->createCommandEncoder(encoder.writeRef())));
+            PPR_TEST_ASSERT(not make_error_code(renderer.graphicsQueue()->createCommandEncoder(encoder.writeRef())));
             const CameraSnapshot camera{};
             const rhi::Viewport viewport = rhi::Viewport::fromSize(
                 static_cast<float>(width), static_cast<float>(height));
@@ -3541,7 +3540,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 auto buffers = std::array{
                     readLightingWords(device, lighting->resolvedCellsForTest()),
                     readLightingWords(device, lighting->fillCellsForTest()),
-                    readLightingWords(device, lighting->mediumForTest()),
+                    readLightingWords(device, lighting->acceptedMediumForTest()),
                     readLightingWords(device, lighting->cellRolesForTest()),
                     readLightingWords(device, lighting->fineCHAcForTest())};
                 return std::pair{std::move(buffers), readEditorTexture(device, *lighting->fineCHDcForTest())};

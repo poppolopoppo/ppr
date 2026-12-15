@@ -132,7 +132,8 @@ namespace pP::tests::detail::WorldLightingCascade {
 
     [[nodiscard]] u32 readSourceWord(Fixture &fixture, const WorldLightingPass &pass, const u32 x, const u32 y) {
         const auto words = readWords(
-            fixture, pass.mediumForTest(), static_cast<u64>(cellIndex(x, y)) * 4u * sizeof(u32), 4u * sizeof(u32));
+            fixture, pass.acceptedMediumForTest(), static_cast<u64>(cellIndex(x, y)) * 4u * sizeof(u32),
+            4u * sizeof(u32));
         return words[1u];
     }
 
@@ -544,7 +545,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::result_out_of_range);
         const auto contained = readWords(
-            fixture, pass.mediumForTest(), static_cast<u64>(failing_cell) * 4u * sizeof(u32) + sizeof(u32),
+            fixture, pass.acceptedMediumForTest(), static_cast<u64>(failing_cell) * 4u * sizeof(u32) + sizeof(u32),
             sizeof(u32));
         PPR_TEST_ASSERT(contained[0u] == 0u);
 
@@ -911,7 +912,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
     [[nodiscard]] u32 mediumScatter(Fixture &fixture, WorldLightingPass &pass, const u32 cell_x, const u32 cell_y) {
         const u64 offset = static_cast<u64>(cellIndex(cell_x, cell_y)) * sizeof(MediumRecord);
-        const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+        const auto words = readWords(fixture, pass.acceptedMediumForTest(), offset, sizeof(MediumRecord));
         return words[2u];
     }
 
@@ -960,7 +961,7 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         const auto read_medium = [&](const u32 y) {
             const u64 offset = static_cast<u64>(cellIndex(507u, y)) * sizeof(MediumRecord);
-            const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+            const auto words = readWords(fixture, pass.acceptedMediumForTest(), offset, sizeof(MediumRecord));
             return MediumRecord{words[0u], words[1u], words[2u], words[3u]};
         };
 
@@ -1169,7 +1170,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         const auto source_of = [&](const u32 x, const u32 y) {
             const u64 offset = static_cast<u64>(cellIndex(x, y)) * sizeof(MediumRecord);
-            const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+            const auto words = readWords(fixture, pass.acceptedMediumForTest(), offset, sizeof(MediumRecord));
             return lighting::unpackRGB9E5(words[1u]);
         };
 

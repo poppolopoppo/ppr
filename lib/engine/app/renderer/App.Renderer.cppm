@@ -269,11 +269,6 @@ export namespace pP {
         // Production code never sets this.
         void setInjectedQuiescenceFailureForTest(std::error_code error) noexcept;
 
-        // B3' queue-gate access, TESTS ONLY: the production graphics queue
-        // the Renderer submits through, so a wait-only gate submit blocks the
-        // SAME queue (no second worker). Production code never calls this.
-        [[nodiscard]] rhi::ICommandQueue *graphicsQueueForTest() const noexcept;
-
         // Production shared-queue access: the exact graphics queue every
         // renderer submission uses. Callers that encode device work on the
         // same owner lane (Matter) borrow it; the Renderer retains ownership.

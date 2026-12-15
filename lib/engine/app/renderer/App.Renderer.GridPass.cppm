@@ -1444,9 +1444,6 @@ export namespace pP {
         [[nodiscard]] rhi::IBuffer *lightingFallbackForTest() const noexcept {
             return m_lighting_fallback.get();
         }
-        [[nodiscard]] u32 pendingDeferredReleaseCountForTest() const noexcept {
-            return m_deferred_releases.pendingCount();
-        }
 
         [[nodiscard]] std::array<rhi::IBuffer *, 3u> particleBuffersForTest() const noexcept {
             if (not m_world.m_gpu_particles) {
@@ -1472,32 +1469,10 @@ export namespace pP {
             return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_packed_count : 0u;
         }
 
-        // Test-only orientation history roles: {accepted, candidate}. The accepted
-        // role is what the next update slews from and what a repeated publication
-        // binds; the candidate is this publication's uncommitted write. Both are
-        // null before the first prepared publication.
-        [[nodiscard]] std::array<rhi::IBuffer *, 2u> particleOrientationRolesForTest() const noexcept {
-            if (not m_world.m_gpu_particles) {
-                return {};
-            }
-            const auto &particles = *m_world.m_gpu_particles;
-            return {particles.m_orientation[0u].get(), particles.m_orientation[1u].get()};
-        }
         [[nodiscard]] u32 particleOrientationAcceptedRoleForTest() const noexcept {
             return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_accepted_role : 0u;
         }
-        [[nodiscard]] bool particleOrientationValidForTest() const noexcept {
-            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_valid : false;
-        }
-        // Rows the accepted history covers (the metadata count at acceptance).
-        [[nodiscard]] u32 particleOrientationCountForTest() const noexcept {
-            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_count : 0u;
-        }
-        // The buffer this frame's particle draw reads: the candidate when the frame
-        // encoded an update, otherwise the accepted role or the retained history.
-        [[nodiscard]] rhi::IBuffer *particleOrientationDrawForTest() const noexcept {
-            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_draw.get() : nullptr;
-        }
+
         // The complete accepted history between publications: roles[accepted] when
         // that role is valid, otherwise the retained pre-growth allocation.
         [[nodiscard]] rhi::IBuffer *particleOrientationAcceptedForTest() const noexcept {
@@ -1508,9 +1483,6 @@ export namespace pP {
             return particles.m_orientation_role_valid
                        ? particles.m_orientation[particles.m_orientation_accepted_role].get()
                        : particles.m_orientation_history.get();
-        }
-        [[nodiscard]] rhi::IBuffer *particleOrientationHistoryForTest() const noexcept {
-            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_history.get() : nullptr;
         }
 
         // Test-only publication observations: the state the last applied stage

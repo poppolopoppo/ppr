@@ -442,7 +442,6 @@ export namespace pP {
         // Accepted per-cell medium (sigma, intrinsic source, scatter, flags) of
         // the last accepted attempt. The ring rotates with the fine-CH
         // publication; this accessor never returns the tentative slot.
-        [[nodiscard]] rhi::IBuffer *mediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *acceptedMediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *tentativeMediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *cellRolesForTest() const noexcept;

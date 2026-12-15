@@ -386,7 +386,8 @@ namespace pP::tests::detail::WorldLightingProjection {
     [[nodiscard]] u32 readSourceWord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
         u32 word{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
-            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32) + sizeof(u32), sizeof(word), &word)));
+            pass.acceptedMediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32) + sizeof(u32), sizeof(word),
+            &word)));
         return word;
     }
 
@@ -395,7 +396,7 @@ namespace pP::tests::detail::WorldLightingProjection {
     [[nodiscard]] std::array<u32, 4u> readMediumRecord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
         std::array<u32, 4u> words{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
-            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32), sizeof(words), words.data())));
+            pass.acceptedMediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32), sizeof(words), words.data())));
         return words;
     }
 

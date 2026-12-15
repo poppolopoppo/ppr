@@ -1001,10 +1001,6 @@ namespace pP {
         m_injected_quiescence_failure = error;
     }
 
-    rhi::ICommandQueue *Renderer::graphicsQueueForTest() const noexcept {
-        return m_graphics_queue.get();
-    }
-
     std::error_code Renderer::render(
         string_literal description, const rhi::RenderPassDesc &render_pass,
         const std::initializer_list<DrawSubmission> draws, const std::optional<PreRenderCallback> prepare,

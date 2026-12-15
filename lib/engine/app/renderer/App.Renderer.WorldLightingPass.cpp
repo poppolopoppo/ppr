@@ -1285,10 +1285,6 @@ namespace pP {
         }
     }
 
-    rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {
-        return acceptedMediumForTest();
-    }
-
     rhi::IBuffer *WorldLightingPass::acceptedMediumForTest() const noexcept {
         return m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read].get() : nullptr;
     }
