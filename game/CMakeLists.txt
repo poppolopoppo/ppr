@@ -41,12 +41,12 @@ set(game_shared_modules
     session/Game.Presentation.cppm
     session/Game.SimulationController.cppm
     world/Game.WorldSession.cppm
-    Game.Diagnostics.cppm
+    diagnostics/Game.Diagnostics.cppm
     Game.Tools.cppm
     Game.WorkshopDocuments.cppm
-    Game.WorldAcceptance.cppm
-    Game.DisplaySession.cppm
-    Game.TerrainExercise.cppm
+    automation/Game.WorldAcceptance.cppm
+    display/Game.DisplaySession.cppm
+    automation/Game.TerrainExercise.cppm
     Game.WorldgenWorkshop.cppm
     colony/Agents.cppm
     ui/AssetBrowserPanel.cppm
@@ -70,9 +70,9 @@ set(game_shared_modules
     colony/WorldProgress.cppm
     world/WorldJob.cppm
     Game.Config.cppm
-    Game.Display.cppm
-    Game.DisplayExercise.cppm
-    Game.ProfileCapture.cppm
+    display/Game.Display.cppm
+    automation/Game.DisplayExercise.cppm
+    diagnostics/Game.ProfileCapture.cppm
 )
 
 set(game_shared_sources
@@ -81,12 +81,12 @@ set(game_shared_sources
     session/Game.Presentation.cpp
     session/Game.SimulationController.cpp
     world/Game.WorldSession.cpp
-    Game.Diagnostics.cpp
+    diagnostics/Game.Diagnostics.cpp
     Game.Tools.cpp
     Game.WorkshopDocuments.cpp
-    Game.WorldAcceptance.cpp
-    Game.DisplaySession.cpp
-    Game.TerrainExercise.cpp
+    automation/Game.WorldAcceptance.cpp
+    display/Game.DisplaySession.cpp
+    automation/Game.TerrainExercise.cpp
     session/Game.SessionService.cpp
     Game.WorldgenWorkshop.cpp
     colony/Agents.cpp
@@ -125,10 +125,10 @@ set(game_shared_sources
     ui/WorldGenPanel.cpp
     world/WorldJob.cpp
     Game.Config.cpp
-    Game.Display.cpp
-    Game.DisplayExercise.cpp
-    Game.ProfileCapture.cpp
-    Game.ProfileCapture.Nsight.cpp
+    display/Game.Display.cpp
+    automation/Game.DisplayExercise.cpp
+    diagnostics/Game.ProfileCapture.cpp
+    diagnostics/Game.ProfileCapture.Nsight.cpp
 )
 
 add_executable(app.game main.cpp)
@@ -142,7 +142,7 @@ target_sources(app.game
     PRIVATE
         ${game_shared_sources}
         Game.Application.cpp
-        Game.Automation.cpp
+        automation/Game.Automation.cpp
         colony/ColonySmoke.cpp
         colony/worldgen/WorldGen.Capture.cpp
 )
@@ -214,12 +214,12 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         PRIVATE
             ${game_shared_sources}
             ui/Game.UI.Tests.cpp
-            Game.DisplayExercise.Tests.cpp
-            Game.ProfileCapture.Tests.cpp
+            automation/Game.DisplayExercise.Tests.cpp
+            diagnostics/Game.ProfileCapture.Tests.cpp
             Game.Tests.cpp
             session/Game.SessionService.Tests.cpp
             Game.Config.Tests.cpp
-            Game.Display.Tests.cpp
+            display/Game.Display.Tests.cpp
             ui/AssetBrowserPanel.Tests.cpp
             colony/content/Content.Tests.cpp
             colony/content/Content.Biomes.Tests.cpp

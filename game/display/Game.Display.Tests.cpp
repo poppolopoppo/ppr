@@ -1,7 +1,7 @@
 module;
 
 #include "pP/UnitTest.h"
-#include "Game.TestAllocationFailure.h"
+#include "../Game.TestAllocationFailure.h"
 
 module game.tests;
 

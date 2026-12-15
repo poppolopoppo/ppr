@@ -32,7 +32,7 @@ The maintained lighting profiler can drive an Nsight Graphics GPU Trace through
 the vendor's official SDK (Apache-2.0 headers). The SDK is **not** shipped,
 fetched or linked by default: the profiling preset accepts an explicit
 `PPR_NSIGHT_GRAPHICS_SDK_ROOT` (or the `PPR_NSIGHT_GRAPHICS_SDK_ROOT`
-environment hint), and only `game/Game.ProfileCapture.Nsight.cpp` includes it.
+environment hint), and only `game/diagnostics/Game.ProfileCapture.Nsight.cpp` includes it.
 Without a configured root that translation unit compiles as an explicit
 unavailable adapter, and a requested Graphics capture fails rather than
 substituting another tool.
@@ -50,7 +50,7 @@ substituting another tool.
   `include/Impl/NGFX_Core.h`
   `16f82f9749a1456376358e9f23e02bee8192618b9f0ae3cc09596b92d753bae1`.
 - Integration scope: `scripts/profile_lighting.py` discovers the installed SDK
-  and records its version/license; `game/Game.ProfileCapture.Nsight.cpp`
+  and records its version/license; `game/diagnostics/Game.ProfileCapture.Nsight.cpp`
   performs the official Vulkan activity initialization, activation on the
   device queue obtained through `engine.rhi`'s native-object seam, trace start,
   and nonblocking status/file-count/path polling. No NVIDIA type crosses a

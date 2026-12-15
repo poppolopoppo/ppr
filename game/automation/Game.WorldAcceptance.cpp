@@ -123,15 +123,14 @@ namespace pP::game {
         if (state.m_acceptance_phase == AcceptancePhase::stationary or
             state.m_acceptance_phase == AcceptancePhase::pan) {
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldAcceptanceLog,
-                now.m_atlas_uploaded_bytes == state.m_acceptance_baseline.m_atlas_uploaded_bytes and
-                        now.m_atlas_writes == state.m_acceptance_baseline.m_atlas_writes and
-                        now.m_table_builds == state.m_acceptance_baseline.m_table_builds and
-                        now.m_table_uploads == state.m_acceptance_baseline.m_table_uploads and
-                        now.m_draw_commands > state.m_acceptance_baseline.m_draw_commands and
-                        now.m_dispatch_commands > state.m_acceptance_baseline.m_dispatch_commands
-                    ? std::error_code{}
-                    : std::make_error_code(std::errc::state_not_recoverable));
+                WorldAcceptanceLog, now.m_atlas_uploaded_bytes == state.m_acceptance_baseline.m_atlas_uploaded_bytes and
+                                            now.m_atlas_writes == state.m_acceptance_baseline.m_atlas_writes and
+                                            now.m_table_builds == state.m_acceptance_baseline.m_table_builds and
+                                            now.m_table_uploads == state.m_acceptance_baseline.m_table_uploads and
+                                            now.m_draw_commands > state.m_acceptance_baseline.m_draw_commands and
+                                            now.m_dispatch_commands > state.m_acceptance_baseline.m_dispatch_commands
+                                        ? std::error_code{}
+                                        : std::make_error_code(std::errc::state_not_recoverable));
         }
         return {};
     }

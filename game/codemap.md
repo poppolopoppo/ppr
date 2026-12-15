@@ -10,18 +10,18 @@ proposing changes to rendering, simulation, or shared world state.
 ## Entry and configuration
 
 - `main.cpp`: thin entry point calling `runGame` exported by `game.application`.
-- `Game.Application.cppm/.cpp` (`game.application`): resolves invocation through `Game.Config.*`, loads the display overlay through `Game.Display.*`, applies explicitly supplied startup validation settings before GPU work, and dispatches the selected command. Help is generated from schema declarations; invalid usage exits 2. Smoke returns its error value. Interactive `app.run()` errors are printed and returned; unexpected exceptions escaping that boundary invoke `hal::fatalExit`.
+- `Game.Application.cppm/.cpp` (`game.application`): resolves invocation through `Game.Config.*`, loads the display overlay through `display/Game.Display.*`, applies explicitly supplied startup validation settings before GPU work, and dispatches the selected command. Help is generated from schema declarations; invalid usage exits 2. Smoke returns its error value. Interactive `app.run()` errors are printed and returned; unexpected exceptions escaping that boundary invoke `hal::fatalExit`.
 - `Game.Config.cppm/.cpp` (`game.config`): typed game command/profile/exit schema, combined CLI and configuration resolution. Distinct command selectors conflict; they are not gameplay toggles. Use `--help` and declarations for the current option set.
-- `Game.Display.cppm/.cpp` (`game.display`): draft validation/provenance, persistable overlay merge/encode/atomic write, overlay load, and injected-time Keep/Revert state. Overlay precedence is base < overlay < environment < CLI. The panel produces intents; application-level generation/ack checks govern native/surface changes. See [DisplayControls](../lib/engine/app/DisplayControls.md).
-- `Game.DisplayExercise.cppm/.cpp` (`game.display_exercise`): permanent real-window display exercise. The injected-time driver emits typed panel/window intents (Apply/Keep/Revert/timeout/Reset/Save, live picture edits, minimize/restore, quit), waits for matching acknowledgements and fresh presented frames, requires exact framebuffer-derived R/S/B plus the accepted reconstruction-history reset stamp for P cases, records trial armed/kept and tested fullscreen modes, enforces the transition/load/run deadlines, and writes incremental atomic schema-1 JSON, logs and captures from a fresh isolated output directory. The host dispatches through the same intent handler as the panel and resolves an isolated overlay in the exercise output directory. See [DisplayControls](../lib/engine/app/DisplayControls.md#automated-display-exercise).
-- `Game.ProfileCapture.cppm/.cpp` (`game.profile_capture`): bounded profiling capture
+- `display/Game.Display.cppm/.cpp` (`game.display`): draft validation/provenance, persistable overlay merge/encode/atomic write, overlay load, and injected-time Keep/Revert state. Overlay precedence is base < overlay < environment < CLI. The panel produces intents; application-level generation/ack checks govern native/surface changes. See [DisplayControls](../lib/engine/app/DisplayControls.md).
+- `automation/Game.DisplayExercise.cppm/.cpp` (`game.display_exercise`): permanent real-window display exercise. The injected-time driver emits typed panel/window intents (Apply/Keep/Revert/timeout/Reset/Save, live picture edits, minimize/restore, quit), waits for matching acknowledgements and fresh presented frames, requires exact framebuffer-derived R/S/B plus the accepted reconstruction-history reset stamp for P cases, records trial armed/kept and tested fullscreen modes, enforces the transition/load/run deadlines, and writes incremental atomic schema-1 JSON, logs and captures from a fresh isolated output directory. The host dispatches through the same intent handler as the panel and resolves an isolated overlay in the exercise output directory. See [DisplayControls](../lib/engine/app/DisplayControls.md#automated-display-exercise).
+- `diagnostics/Game.ProfileCapture.cppm/.cpp` (`game.profile_capture`): bounded profiling capture
   state machine for `--profile-capture=systems|graphics --profile-output=DIR
   --profile-workload=frozen|live`. It owns readiness (120 accepted fresh scene
   frames and 2 s active presentation), the session-token `stop.request`
   rendezvous, atomic `ready.json`/`final-state.json` evidence and the vendor
   operation sequence. The application admission hook applies the production
   pause for frozen captures before the first tick. The private
-  `Game.ProfileCapture.Nsight.cpp` adapter is the only translation unit that
+  `diagnostics/Game.ProfileCapture.Nsight.cpp` adapter is the only translation unit that
   includes the optional Nsight Graphics SDK headers; no NVIDIA type crosses the
   module interface and normal gameplay never constructs an adapter. See
   [profiling](../docs/profiling.md#maintained-lighting-capture-nsight-systems-and-graphics).
@@ -70,7 +70,7 @@ the shared game/workshop upload sequence (`WorldUpload`), and the
 generation-scoped acknowledgments collected while the worker holds the
 driver (`CapturedWorldAcks`). `WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
-`GameDiagnostics` in `Game.Diagnostics.*` owns screenshots, profile capture
+`GameDiagnostics` in `diagnostics/Game.Diagnostics.*` owns screenshots, profile capture
 and loading and live-frame observations. It
 correlates GPU stage retirements and lighting submissions in `GameTelemetry`.
 Performance → Details separates return cadence from world latency. The latter
@@ -81,14 +81,14 @@ surface submissions, including repeats. Join `fence/drained` trace records
 to `presentC/return` by frame and fence, not by delivery timestamp.
 `ProfileFrames` measures active presentation between accepted scene frames
 of one world. `ExerciseFrames` correlates delayed pictures with live edits.
-`Game.DisplaySession.*` owns monitor observations, startup settings,
+`display/Game.DisplaySession.*` owns monitor observations, startup settings,
 the overlay path and display transaction policy. The panel retains its
 editable draft and confirmation state. `Game.WorkshopDocuments.*` owns
 revision-bound Open/Exit requests, source-load tracking, draft edits and
 preview matching. The host applies authorized exits and world changes.
-`GameAutomation` in `Game.WorldAcceptance.*` owns the acceptance run,
+`GameAutomation` in `automation/Game.WorldAcceptance.*` owns the acceptance run,
 reproduction targets, display and terrain exercises and their evidence.
-`Game.Automation.cpp` runs offline validation and writes explicit Lighting Lab repro evidence.
+`automation/Game.Automation.cpp` runs offline validation and writes explicit Lighting Lab repro evidence.
 `--capture-frame PATH` alone requests only the PNG. With `--repro-ticks N` in Lighting Lab,
 use fresh paths for both the PNG and its `.pprbasin` sibling. The game checks the presented
 release and reconstructed inventory against the same target. A failed sidecar returns an
@@ -177,8 +177,8 @@ heavy preview replay/crop leaves; the worldgen entry uses `PROCESSORS 4`.
 Each GPU entry has its own 180-second ceiling and unchanged explicit validated
 D3D12/4103-grid/eight-substep/new-world-K5 fixture. `game.tests` stages its shader assets
 independently. `Game.Config.Tests.cpp` covers invocation compatibility, source
-precedence and help; `Game.ProfileCapture.Tests.cpp` covers readiness/frozen
-pause/stop-token/shutdown/sdk-sequence behavior; `Game.Display.Tests.cpp` covers drafts, persistence and
+precedence and help; `diagnostics/Game.ProfileCapture.Tests.cpp` covers readiness/frozen
+pause/stop-token/shutdown/sdk-sequence behavior; `display/Game.Display.Tests.cpp` covers drafts, persistence and
 Keep/Revert. Engine test targets never depend on these game modules.
 
 The game-owned world coordinator retains immutable requests, job-local cancellation and isolated candidate drivers. Independent worker admission is explicit; default WorldJob callers retain the original loading-presented gate. Cancel/failure before renderer activation admission preserves the old session; activation admission latches commit intent, and post-activation attachment/presentation failure is terminal while owners remain retained through real retirement. Only detached drivers may enter worker cleanup/capture. Normal startup loads the authored pack/profile/seed and initializes one actor. Independent render controls stage/activate owned terrain separately, and the modal remains through real presentation. No frame result or loading acknowledgment is fabricated. Integrated responsiveness remains unverified: cold command finalization occupies the sole device lane for about40s. Matter now uses retained asynchronous operations; the renderer retains its existing synchronous teardown policy. No timeout, resolution, schedule or backend workaround is adopted.
@@ -194,7 +194,7 @@ this host; GPU quiescence is enforced before releasing resources. Explicit RHI
 validation settings apply before initialization. See [authoring diagnostics](../docs/worldgen-content.md).
 
 The opt-in `--worldgen-acceptance` command is an interactive production-path
-acceptance sequence driven by `Game.WorldAcceptance.*`: stationary/pan/zoom, a presented seam
+acceptance sequence driven by `automation/Game.WorldAcceptance.*`: stationary/pan/zoom, a presented seam
 edit, preview switches and two acknowledged New Games with resource retirement.
 It requires authored sessions and reports incomplete shutdown as failure. See
 [worldgen authoring and diagnostics](../docs/worldgen-content.md) for scope and
@@ -206,7 +206,7 @@ The world-work modal displays one stage-local progress bar: measured raster/stag
 ## Display exercise
 
 The game and tests both build `game.application:terrain_exercise`.
-`Game.TerrainExercise.*` owns the native toolbar, brush-surface and
+`automation/Game.TerrainExercise.*` owns the native toolbar, brush-surface and
 continuous-replay probes. It records actual intent, pick and presentation
 evidence. Each turn borrows the current window input services, driver,
 UI and camera data. `ScreenMap::pickTerrain` is shared with production
@@ -226,7 +226,7 @@ covers the nine ordered groups in [DisplayControls](../lib/engine/app/DisplayCon
 case/ack/extent/revision/image/cleanup evidence; PNG captures and
 `display-exercise.log` sit beside it. Exit 0=passed, 1=failed, 2=invalid
 invocation, 3=incomplete-or-unsupported; an unsupported capability or an
-unobserved required event is never reported as a pass. `Game.DisplayExercise.Tests.cpp`
+unobserved required event is never reported as a pass. `automation/Game.DisplayExercise.Tests.cpp`
 drives the injected-time state machine without a window.
 
 ## Authored Lighting Lab

@@ -44,7 +44,7 @@ Control pumping remains observation/ack work, separate from simulation mutation.
 - `App.Display.Settings.cppm/.cpp`: typed display schema and CLI bindings.
 - `App.Display.cppm/.cpp`: requested/committed policy, provenance, pending candidate, acknowledgment-driven commit, effective pacing and degraded state.
 - `App.Startup.Settings.cppm/.cpp`: startup-only core/GPU validation settings.
-- [DisplayControls.md](DisplayControls.md): native mode/surface transactions, capabilities, Apply/Keep/Revert contracts. Game-specific drafts and persistent overlays live in `game/Game.Display.*`.
+- [DisplayControls.md](DisplayControls.md): native mode/surface transactions, capabilities, Apply/Keep/Revert contracts. Game-specific drafts and persistent overlays live in `game/display/Game.Display.*`.
 
 Display controls use owned lane-affine transactions; native window changes stay on main. Do not bypass generation/acknowledgment checks with direct cross-thread renderer writes. Default pacing follows vsync, and background throttling is centrally applied.
 
