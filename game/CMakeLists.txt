@@ -32,112 +32,120 @@ if(PPR_NSIGHT_GRAPHICS_SDK_ROOT AND
     set(PPR_HAS_NSIGHT_GRAPHICS_SDK ON)
 endif()
 
-# Define the executable target
+# Compile shared sources in each target's own module and dependency context.
+set(game_shared_modules
+    ui/Game.UI.cppm
+    ui/Game.UI.Model.cppm
+    Game.Application.cppm
+    Game.SessionService.cppm
+    Game.Presentation.cppm
+    Game.SimulationController.cppm
+    Game.WorldSession.cppm
+    Game.Diagnostics.cppm
+    Game.Tools.cppm
+    Game.WorkshopDocuments.cppm
+    Game.WorldAcceptance.cppm
+    Game.DisplaySession.cppm
+    Game.TerrainExercise.cppm
+    Game.WorldgenWorkshop.cppm
+    colony/Agents.cppm
+    ui/AssetBrowserPanel.cppm
+    colony/Buildings.cppm
+    colony/Checkpoint.cppm
+    colony/Colony.cppm
+    colony/ColonyDriver.cppm
+    colony/MatterRuntime.cppm
+    ui/ColonyPanel.cppm
+    colony/ColonyTranslator.cppm
+    colony/Content.cppm
+    colony/Content.Authoring.cppm
+    colony/Tools.cppm
+    colony/Metric.cppm
+    colony/DigTool.cppm
+    colony/Pathfinding.cppm
+    colony/SimFramePacket.cppm
+    colony/WorldGen.cppm
+    colony/WorldGen.Preview.cppm
+    ui/WorldGenPanel.cppm
+    colony/WorldProgress.cppm
+    colony/WorldJob.cppm
+    Game.Config.cppm
+    Game.Display.cppm
+    Game.DisplayExercise.cppm
+    Game.ProfileCapture.cppm
+)
+
+set(game_shared_sources
+    ui/Game.UI.cpp
+    ui/Game.UI.Model.cpp
+    Game.Presentation.cpp
+    Game.SimulationController.cpp
+    Game.WorldSession.cpp
+    Game.Diagnostics.cpp
+    Game.Tools.cpp
+    Game.WorkshopDocuments.cpp
+    Game.WorldAcceptance.cpp
+    Game.DisplaySession.cpp
+    Game.TerrainExercise.cpp
+    Game.SessionService.cpp
+    Game.WorldgenWorkshop.cpp
+    colony/Agents.cpp
+    ui/AssetBrowserPanel.cpp
+    colony/Buildings.cpp
+    colony/Checkpoint.cpp
+    colony/Checkpoint.Codec.cpp
+    colony/Checkpoint.Validation.cpp
+    colony/Colony.cpp
+    colony/ColonyDriver.cpp
+    colony/ColonyDriver.Matter.cpp
+    colony/MatterRuntime.cpp
+    colony/ColonyDriver.Checkpoint.cpp
+    colony/ColonyDriver.Edits.cpp
+    ui/ColonyPanel.cpp
+    colony/ColonyTranslator.cpp
+    colony/Content.cpp
+    colony/Content.Pack.cpp
+    colony/Content.Descriptors.cpp
+    colony/Content.Assembly.cpp
+    colony/Content.Source.cpp
+    colony/Content.Presentation.cpp
+    colony/Content.Authoring.cpp
+    colony/Tools.cpp
+    colony/Metric.cpp
+    colony/DigTool.cpp
+    colony/Pathfinding.cpp
+    colony/SimFramePacket.cpp
+    colony/SimFramePacket.Diagnostics.cpp
+    colony/WorldGen.cpp
+    colony/WorldGen.Plan.cpp
+    colony/WorldGen.LightingLab.cpp
+    colony/WorldGen.Export.cpp
+    colony/WorldGen.Preview.cpp
+    colony/WorldGen.Preview.Export.cpp
+    ui/WorldGenPanel.cpp
+    colony/WorldJob.cpp
+    Game.Config.cpp
+    Game.Display.cpp
+    Game.DisplayExercise.cpp
+    Game.ProfileCapture.cpp
+    Game.ProfileCapture.Nsight.cpp
+)
+
 add_executable(app.game main.cpp)
 target_compile_definitions(app.game PRIVATE PPR_GAME_SOURCE_IDENTITY="${PPR_GAME_SOURCE_IDENTITY}")
 
 target_sources(app.game
     PUBLIC
         FILE_SET CXX_MODULES FILES
-            ui/Game.UI.cppm
-            ui/Game.UI.Model.cppm
-            Game.Application.cppm
-            Game.SessionService.cppm
-            Game.Presentation.cppm
-            Game.SimulationController.cppm
-            Game.WorldSession.cppm
-            Game.Diagnostics.cppm
-            Game.Tools.cppm
-            Game.WorkshopDocuments.cppm
-            Game.WorldAcceptance.cppm
-            Game.DisplaySession.cppm
-            Game.TerrainExercise.cppm
-            Game.WorldgenWorkshop.cppm
-            colony/Agents.cppm
-            ui/AssetBrowserPanel.cppm
-            colony/Buildings.cppm
-            colony/Checkpoint.cppm
-            colony/Colony.cppm
-            colony/ColonyDriver.cppm
-            colony/MatterRuntime.cppm
-            ui/ColonyPanel.cppm
+            ${game_shared_modules}
             colony/ColonySmoke.cppm
-            colony/ColonyTranslator.cppm
-            colony/Content.cppm
-            colony/Content.Authoring.cppm
-            colony/Tools.cppm
-            colony/Metric.cppm
-            colony/DigTool.cppm
-            colony/Pathfinding.cppm
-            colony/SimFramePacket.cppm
-            colony/WorldGen.cppm
-            colony/WorldGen.Preview.cppm
-            ui/WorldGenPanel.cppm
-            colony/WorldProgress.cppm
-            colony/WorldJob.cppm
-            Game.Config.cppm
-            Game.Display.cppm
-            Game.DisplayExercise.cppm
-            Game.ProfileCapture.cppm
     PRIVATE
-        ui/Game.UI.cpp
-        ui/Game.UI.Model.cpp
+        ${game_shared_sources}
         Game.Application.cpp
-        Game.Presentation.cpp
-        Game.SimulationController.cpp
-        Game.WorldSession.cpp
-        Game.Diagnostics.cpp
-        Game.Tools.cpp
-        Game.WorkshopDocuments.cpp
-        Game.WorldAcceptance.cpp
-        Game.DisplaySession.cpp
-        Game.TerrainExercise.cpp
         Game.Automation.cpp
-        Game.SessionService.cpp
-        Game.WorldgenWorkshop.cpp
-        colony/Agents.cpp
-        ui/AssetBrowserPanel.cpp
-        colony/Buildings.cpp
-        colony/Checkpoint.cpp
-        colony/Checkpoint.Codec.cpp
-        colony/Checkpoint.Validation.cpp
-        colony/Colony.cpp
-        colony/ColonyDriver.cpp
-        colony/ColonyDriver.Matter.cpp
-        colony/MatterRuntime.cpp
-        colony/ColonyDriver.Checkpoint.cpp
-        colony/ColonyDriver.Edits.cpp
-        ui/ColonyPanel.cpp
         colony/ColonySmoke.cpp
         colony/WorldGen.Capture.cpp
-        colony/ColonyTranslator.cpp
-        colony/Content.cpp
-        colony/Content.Pack.cpp
-        colony/Content.Descriptors.cpp
-        colony/Content.Assembly.cpp
-        colony/Content.Source.cpp
-        colony/Content.Presentation.cpp
-        colony/Content.Authoring.cpp
-        colony/Tools.cpp
-        colony/Metric.cpp
-        colony/DigTool.cpp
-        colony/Pathfinding.cpp
-        colony/SimFramePacket.cpp
-        colony/SimFramePacket.Diagnostics.cpp
-        colony/WorldGen.cpp
-        colony/WorldGen.Plan.cpp
-        colony/WorldGen.LightingLab.cpp
-        colony/WorldGen.Export.cpp
-        colony/WorldGen.Preview.cpp
-        colony/WorldGen.Preview.Export.cpp
-        ui/WorldGenPanel.cpp
-        colony/WorldJob.cpp
-        Game.Config.cpp
-        Game.Display.cpp
-        Game.DisplayExercise.cpp
-        Game.ProfileCapture.cpp
-        Game.ProfileCapture.Nsight.cpp
-    )
+)
 
 setup_ppr_project(app.game
   INTERNAL_PUBLIC_DEPS engine.core engine.asset engine.app engine.math engine.shader engine.rhi engine.sim engine.image
@@ -201,81 +209,17 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
     target_sources(game.tests
         PUBLIC
             FILE_SET CXX_MODULES FILES
-                ui/Game.UI.cppm
-                ui/Game.UI.Model.cppm
-                ui/ColonyPanel.cppm
-                Game.Application.cppm
-                Game.SessionService.cppm
-                Game.Presentation.cppm
-                Game.SimulationController.cppm
-                Game.WorldSession.cppm
-                Game.Diagnostics.cppm
-                Game.Tools.cppm
-                Game.WorkshopDocuments.cppm
-                Game.WorldAcceptance.cppm
-                Game.DisplaySession.cppm
-                Game.TerrainExercise.cppm
-                Game.WorldgenWorkshop.cppm
-                Game.Config.cppm
-                Game.Display.cppm
-                Game.DisplayExercise.cppm
-                Game.ProfileCapture.cppm
+                ${game_shared_modules}
                 Game.Tests.cppm
-                colony/Content.cppm
-                colony/Content.Authoring.cppm
-                colony/Tools.cppm
-                colony/Metric.cppm
-                colony/Agents.cppm
-                ui/AssetBrowserPanel.cppm
-                colony/Buildings.cppm
-                colony/Checkpoint.cppm
-                colony/Colony.cppm
-                colony/ColonyDriver.cppm
-                colony/MatterRuntime.cppm
-                colony/ColonyTranslator.cppm
-                colony/DigTool.cppm
-                colony/Pathfinding.cppm
-                colony/WorldGen.cppm
-                colony/WorldGen.Preview.cppm
-                ui/WorldGenPanel.cppm
-                colony/SimFramePacket.cppm
-                colony/WorldProgress.cppm
-                colony/WorldJob.cppm
         PRIVATE
-            ui/Game.UI.cpp
-            ui/Game.UI.Model.cpp
+            ${game_shared_sources}
             ui/Game.UI.Tests.cpp
-            ui/ColonyPanel.cpp
-            Game.Config.cpp
-            Game.Display.cpp
-            Game.DisplayExercise.cpp
             Game.DisplayExercise.Tests.cpp
-            Game.ProfileCapture.cpp
-            Game.ProfileCapture.Nsight.cpp
             Game.ProfileCapture.Tests.cpp
-            Game.WorldgenWorkshop.cpp
             Game.Tests.cpp
-            Game.SessionService.cpp
-            Game.Presentation.cpp
-            Game.SimulationController.cpp
-            Game.WorldSession.cpp
-            Game.Diagnostics.cpp
-            Game.Tools.cpp
-            Game.WorkshopDocuments.cpp
-            Game.WorldAcceptance.cpp
-            Game.DisplaySession.cpp
-            Game.TerrainExercise.cpp
             Game.SessionService.Tests.cpp
             Game.Config.Tests.cpp
             Game.Display.Tests.cpp
-            colony/Content.cpp
-            colony/Content.Pack.cpp
-            colony/Content.Descriptors.cpp
-            colony/Content.Assembly.cpp
-            colony/Content.Source.cpp
-            colony/Content.Presentation.cpp
-            colony/Content.Authoring.cpp
-            ui/AssetBrowserPanel.cpp
             ui/AssetBrowserPanel.Tests.cpp
             colony/Content.Tests.cpp
             colony/Content.Biomes.Tests.cpp
@@ -287,40 +231,14 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             colony/Content.Descriptors.Tests.cpp
             colony/Checkpoint.Tests.cpp
             colony/Checkpoint.Gpu.Tests.cpp
-            colony/Tools.cpp
-            colony/Metric.cpp
             colony/Metric.Tests.cpp
             colony/Tools.Tests.cpp
-            colony/Agents.cpp
-            colony/Buildings.cpp
-            colony/Checkpoint.cpp
-            colony/Checkpoint.Codec.cpp
-            colony/Checkpoint.Validation.cpp
-            colony/Colony.cpp
-            colony/ColonyDriver.cpp
-            colony/ColonyDriver.Matter.cpp
-            colony/MatterRuntime.cpp
-            colony/ColonyDriver.Checkpoint.cpp
-            colony/ColonyDriver.Edits.cpp
-            colony/ColonyTranslator.cpp
-            colony/DigTool.cpp
-            colony/Pathfinding.cpp
-            colony/WorldGen.cpp
             colony/Colony.AuthoredFixture.Tests.h
-            colony/WorldGen.Plan.cpp
-            colony/WorldGen.LightingLab.cpp
-            colony/WorldGen.Export.cpp
-            colony/WorldGen.Preview.cpp
-            colony/WorldGen.Preview.Export.cpp
             colony/WorldGen.Preview.Tests.cpp
             colony/WorldGen.LightingLab.Tests.cpp
-            ui/WorldGenPanel.cpp
-            colony/SimFramePacket.cpp
-            colony/SimFramePacket.Diagnostics.cpp
-            colony/WorldJob.cpp
             colony/WorldJob.Tests.cpp
             colony/Movement.Tests.cpp
-        )
+    )
 
     setup_ppr_project(game.tests
       INTERNAL_PUBLIC_DEPS engine.core engine.asset engine.app engine.math engine.sim engine.image engine.tests
