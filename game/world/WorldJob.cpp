@@ -4,12 +4,39 @@ module;
 
 module game.application;
 import :world_job;
+import engine.asset;
+import game.colony.content;
 import game.colony.sim_packet;
 import game.colony.worldgen;
 import std;
 
 namespace pP::colony {
     PPR_DEFINE_LOG_CATEGORY(WorldJobs, info, none)
+
+    // ------------------------------------------------------------------
+    // Playable candidate preparation
+    // ------------------------------------------------------------------
+
+    Expected<std::unique_ptr<ColonyDriver>> prepareGameDriver(
+        PreparedWorld &&world, const ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+        config::Diagnostics &diagnostics) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldJobs, execution.m_context ? execution.m_context->error() : std::error_code{});
+
+        const asset::RequestGeneration generation{request.m_world_generation};
+        auto images = ContentPresentationRequest::start(
+            world.catalogOwner(), generation, execution.m_context, diagnostics);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, images);
+        auto ready = images->finish(diagnostics);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, ready);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, world.attachPresentation(std::move(*ready), generation));
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldJobs, execution.m_context ? execution.m_context->error() : std::error_code{});
+        auto driver = std::make_unique<ColonyDriver>();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, driver->initPrepared(request, std::move(world), &execution));
+        return driver;
+    }
 
     // ------------------------------------------------------------------
     // state

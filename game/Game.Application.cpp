@@ -8,6 +8,7 @@ module game.application;
 import :diagnostics;
 import :world_acceptance;
 import :world_session;
+import :world_job;
 import engine.app;
 import engine.core;
 import engine.asset;
@@ -4338,20 +4339,7 @@ namespace demo {
                     auto prepared = colony::prepareWorld(
                         roots, profile, request.m_seed, clock, diagnostics, execution, request.m_world_edge);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, prepared);
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, execution.m_context->error());
-
-                    const asset::RequestGeneration generation{request.m_world_generation};
-                    auto images = colony::ContentPresentationRequest::start(
-                        prepared->catalogOwner(), generation, execution.m_context, diagnostics);
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, images);
-                    auto ready = images->finish(diagnostics);
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, ready);
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, prepared->attachPresentation(std::move(*ready), generation));
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, execution.m_context->error());
-                    auto driver = std::make_unique<colony::ColonyDriver>();
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(
-                        Demo, driver->initPrepared(request, std::move(*prepared), &execution));
-                    return driver;
+                    return colony::prepareGameDriver(std::move(*prepared), request, execution, diagnostics);
                 });
 
             m_close_requested.store(false, std::memory_order_release);

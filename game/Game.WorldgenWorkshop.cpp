@@ -2,6 +2,7 @@ module;
 #include "pP/Macros.h"
 module game.application;
 import :worldgen_workshop;
+import :world_job;
 import game.colony.sim_packet;
 import game.colony.metric;
 import game.colony.worldgen;
@@ -197,26 +198,7 @@ namespace pP::colony {
 
         auto prepared = prepareWorld(validated->m_selected, source.m_profile, request.m_seed, clock, execution);
         PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, prepared);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, execution.m_context ? execution.m_context->error() : std::error_code{});
-
-        const asset::RequestGeneration generation{request.m_world_generation};
-        auto images = ContentPresentationRequest::start(
-            prepared->catalogOwner(), generation, execution.m_context, diagnostics);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, images);
-        auto ready = images->finish(diagnostics);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, ready);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, prepared->attachPresentation(std::move(*ready), generation));
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, execution.m_context ? execution.m_context->error() : std::error_code{});
-
-        auto driver = std::make_unique<ColonyDriver>();
-        const auto error = driver->initPrepared(request, std::move(*prepared), &execution);
-        if (error) {
-            // Preserve initialization failure while attempting partial driver teardown on this owning worker.
-            PPR_LOG_WARNING_ON_FAIL(Workshop, driver->shutdown());
-            PPR_RETURN_UNEXPECTED_ON_FAIL(Workshop, error);
-        }
-
-        return driver;
+        return prepareGameDriver(std::move(*prepared), request, execution, diagnostics);
     }
 
     // ------------------------------------------------------------------

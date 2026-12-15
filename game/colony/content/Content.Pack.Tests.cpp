@@ -13,6 +13,7 @@ import engine.sim;
 import engine.image;
 import game.colony.content;
 import game.colony.content.authoring;
+import game.colony.driver;
 import game.colony.worldgen;
 import game.colony.worldgen_preview;
 import game.colony.worldgen_panel;
@@ -1964,6 +1965,28 @@ namespace pP::game::tests::detail::pack {
     // queued workshop requests and external-owner teardown
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (authored_start_attaches_the_requested_presentation_to_the_playable_world) {
+        Fixture fixture;
+        useSmallIdentityImages(fixture);
+        config::Diagnostics diagnostics;
+        auto session = fixture.open(diagnostics);
+        PPR_TEST_ASSERT(not session.setWorldEdge(1024u));
+
+        const ColonyDriverDesc request{.m_seed = 42u, .m_world_generation = 37u, .m_world_edge = 1024u};
+        auto driver = prepareAuthoredGame(
+            {session.draftSnapshot(), std::string{kWorld}}, request, ITimerClock::steady(),
+            {.m_context = context::background()}, diagnostics);
+        PPR_TEST_ASSERT(driver and *driver);
+
+        const auto *const world = (*driver)->preparedWorld();
+        PPR_TEST_ASSERT(world and world->presentation());
+        PPR_TEST_ASSERT(world->presentation()->catalog() == world->catalogOwner());
+        PPR_TEST_ASSERT(world->presentation()->generation() == asset::RequestGeneration{request.m_world_generation});
+        PPR_TEST_ASSERT((*driver)->worldGeneration() == request.m_world_generation);
+        PPR_TEST_ASSERT((*driver)->grid().edge() == request.m_world_edge);
+        PPR_TEST_ASSERT(not (*driver)->shutdown());
+    };
+
     PPR_UNIT_TEST (authored_start_uses_owned_draft_and_restoration_proofs_before_generation_cancellation) {
         Fixture fixture;
         useSmallIdentityImages(fixture);
@@ -2276,6 +2299,7 @@ namespace pP::game::tests {
             detail::pack::saved_delete_undo_restores_exact_arbitrary_path_and_reappearance_conflicts,
             detail::pack::obsolete_orphan_cleanup_blocks_fresh_growth_but_desired_orphans_are_reusable,
             detail::pack::workshop_queued_requests_preserve_newer_drafts_and_require_current_discard_authority,
+            detail::pack::authored_start_attaches_the_requested_presentation_to_the_playable_world,
             detail::pack::authored_start_uses_owned_draft_and_restoration_proofs_before_generation_cancellation,
         });
     };

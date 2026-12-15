@@ -79,6 +79,9 @@ dispatches the requested submission, game start or return to play.
 `CapturedWorldAcks` collects generation-scoped
 acknowledgments while the worker holds the driver. `WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
+`prepareGameDriver` in `world/WorldJob.cpp` attaches the generation-matched
+presentation and initializes a playable driver for both ordinary generation
+and Workshop drafts.
 `GameDiagnostics` in `diagnostics/Game.Diagnostics.*` owns screenshots, profile capture
 and loading and live-frame observations. It
 correlates GPU stage retirements and lighting submissions in `GameTelemetry`.

@@ -9,13 +9,20 @@ import engine.core;
 import engine.sim;
 import game.colony.driver;
 import game.colony.checkpoint;
+import game.colony.worldgen;
 import std;
 
-export namespace pP::colony {
+namespace pP::colony {
     // ------------------------------------------------------------------
-    // job state
+    // Playable candidate preparation
     // ------------------------------------------------------------------
 
+    [[nodiscard]] Expected<std::unique_ptr<ColonyDriver>> prepareGameDriver(
+        PreparedWorld &&world, const ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+        config::Diagnostics &diagnostics);
+}
+
+export namespace pP::colony {
     // ------------------------------------------------------------------
     // world job
     // ------------------------------------------------------------------
