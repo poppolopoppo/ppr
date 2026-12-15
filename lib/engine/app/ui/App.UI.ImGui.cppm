@@ -343,9 +343,8 @@ export namespace pP {
     // Fence-awareness seam for UI backends behind IUIService: the frame
     // owner reports the SUBMIT's fence value after a successful submit so
     // the backend can key its upload-slot reuse off submission completion.
-    // Queried via dynamic_cast (same shape as the GlfwInput seam in the
-    // Editor); a backend that does not implement it simply keeps its own
-    // rule. Render-thread confined like every other UI call.
+    // Queried via dynamic_cast; other backends keep their own reuse rule.
+    // Render-thread confined like every other UI call.
     class IFenceAwareUiService {
     public:
         virtual ~IFenceAwareUiService() = default;

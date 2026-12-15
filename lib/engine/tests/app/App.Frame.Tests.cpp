@@ -130,6 +130,10 @@ namespace pP::tests::detail {
                 return m_mouse.pollInputMessages(dt);
             }
 
+            void discardPendingInput() noexcept override {
+                m_batch.clear();
+            }
+
             void resetInputDevices() noexcept override {
                 m_keyboard.resetInputState();
                 m_mouse.resetInputState();

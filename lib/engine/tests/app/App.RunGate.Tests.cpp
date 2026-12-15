@@ -148,6 +148,7 @@ namespace pP::tests::detail {
             TimeSpan m_device_time{};
 
             PendingInputBatch m_batch{};
+            std::optional<std::size_t> m_pending_at_shutdown{};
             Array<u32> m_batch_sizes{};
             Array<u32> m_update_pumps{};
             InputContext m_context{};
@@ -203,6 +204,7 @@ namespace pP::tests::detail {
             }
 
             [[nodiscard]] std::error_code shutdown(Application &) override {
+                m_pending_at_shutdown = m_batch.size();
                 m_batch.clear();
                 m_input_service->m_collecting = false;
                 m_application.reset();
@@ -451,6 +453,10 @@ namespace pP::tests::detail {
                         return ec;
                     }
                     return m_owner->m_mouse.pollInputMessages(dt);
+                }
+
+                void discardPendingInput() noexcept override {
+                    m_owner->m_batch.clear();
                 }
 
                 void resetInputDevices() noexcept override {
@@ -977,7 +983,9 @@ namespace pP::tests::detail {
                 const std::error_code first = std::make_error_code(std::errc::io_error);
                 test_app.setGpuTeardownEntryHookForTest([] { throw std::bad_alloc{}; });
                 test_app.m_scripted->m_pump_error = first;
-                test_app.m_scripted->m_on_pump = [throw_first, first](ScriptedPlatform &, u32) {
+                test_app.m_scripted->m_on_pump = [throw_first, first](ScriptedPlatform &platform, u32) {
+                    platform.stageFocus(false);
+
                     if (throw_first) {
                         throw std::system_error{first};
                     }
@@ -1000,6 +1008,11 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(ran);
                 PPR_TEST_ASSERT(waits >= 1u);
                 PPR_TEST_ASSERT(test_app.m_scripted->m_pumps >= 1u);
+
+                PPR_TEST_ASSERT(not test_app.m_scripted->m_batch.empty());
+                test_app.m_scripted->getInputService()->discardPendingInput();
+                PPR_TEST_ASSERT(test_app.m_scripted->m_batch.empty());
+
                 PPR_TEST_ASSERT(test_app.close() == first);
                 PPR_TEST_ASSERT(test_app.gpuTeardownDisposition() == GpuQuiescence::kIdleProven);
                 PPR_TEST_ASSERT(not test_app.getServices().tryGet<IRhiService>().isValid());
@@ -3277,6 +3290,10 @@ namespace pP::tests::detail {
 
             platform.m_on_pump = [&](ScriptedPlatform &self, const u32 pump) {
                 if (pump >= 3u) {
+                    self.stageKey(EKeyboardKey::a, true);
+                    self.stageFocus(false);
+                    self.stageDevice(false);
+
                     platform.m_pump_error = std::make_error_code(std::errc::io_error);
                 }
                 if (pump >= 10u) {
@@ -3288,6 +3305,9 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not platform.m_watchdog_fired);
             PPR_TEST_ASSERT(harness.m_updates == 2u);
             PPR_TEST_ASSERT(harness.m_renders == 2u);
+
+            PPR_TEST_ASSERT(not platform.m_batch_sizes.empty() and platform.m_batch_sizes.back() == 3u);
+            PPR_TEST_ASSERT(platform.m_pending_at_shutdown == 0u);
         };
 
         PPR_UNIT_TEST (sim_catch_up_preserves_skipped_time) {

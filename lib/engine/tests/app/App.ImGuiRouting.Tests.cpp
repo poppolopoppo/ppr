@@ -100,6 +100,9 @@ namespace pP::tests::detail {
                 return default_value_v;
             }
 
+            void discardPendingInput() noexcept override {
+            }
+
             void resetInputDevices() noexcept override {
                 m_keyboard.resetInputState();
                 m_mouse.resetInputState();

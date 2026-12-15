@@ -50,7 +50,7 @@ namespace pP {
 
             m_keyboard.resetInputState();
             m_mouse.resetInputState();
-            m_native_batch.clear();
+            discardPendingInput();
             m_collecting_native_batch = false;
 
             for (GamepadDevice &gamepad: m_gamepads) {
@@ -186,6 +186,10 @@ namespace pP {
         }
 
         return default_value_v;
+    }
+
+    void GlfwInput::discardPendingInput() noexcept {
+        m_native_batch.clear();
     }
 
     void GlfwInput::resetInputDevices() noexcept {

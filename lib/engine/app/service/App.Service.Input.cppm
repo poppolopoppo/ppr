@@ -124,6 +124,10 @@ export namespace pP {
 
         virtual void resetInputDevices() noexcept = 0;
 
+        /// After pumping and dispatch stop, release queued input and control
+        /// observations without callbacks, before their contexts or windows die.
+        virtual void discardPendingInput() noexcept = 0;
+
         virtual void postKeyboardCharacterInput(const InputContext &context, hal::native::char_t codepoint) = 0;
 
         virtual void postKeyboardKeyPressed(const InputContext &context, EKeyboardKey key, bool pressed) = 0;

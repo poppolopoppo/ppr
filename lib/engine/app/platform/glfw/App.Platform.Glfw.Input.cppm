@@ -91,6 +91,8 @@ export namespace pP {
 
         void resetInputDevices() noexcept override;
 
+        void discardPendingInput() noexcept override;
+
         void postKeyboardCharacterInput(const InputContext &context, hal::native::char_t codepoint) override;
 
         void postKeyboardKeyPressed(const InputContext &context, EKeyboardKey key, bool pressed) override;

@@ -15,7 +15,7 @@ import :input.device;
 import :input.key;
 import :input.listener;
 import :input.routing;
-import :platform.glfw.input;
+import :platform;
 import :renderer;
 import :renderer.grid_pass;
 import :renderer.post_process_pass;
@@ -884,24 +884,11 @@ namespace pP {
 
         safe_ptr<Window> main_window{};
         if (m_main_input_context) {
-            // Discard pump-collected input records BEFORE destroying the input
-            // context they observe. A throwing dispatch already releases its
-            // own records via the batch guard, but never-dispatched records
-            // would otherwise strand safe_ptr observers across this
-            // context's destruction (GlfwInput::shutdown clears the batch
-            // only later, via Application::shutdown below).
-            if (const safe_ptr<IInputService> input_service = getPlatform().getInputService()) {
-                if (GlfwInput *const glfw_inputs = dynamic_cast<GlfwInput *>(input_service.get())) {
-                    glfw_inputs->m_native_batch.clear();
-                }
-            }
-
             main_window = m_main_input_context->m_window;
 
             PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_main_input_context->shutdown());
 
             m_main_input_context->m_context.clearInputListeners();
-            m_main_input_context.reset();
         }
 
         if (m_main_viewport) {
@@ -965,7 +952,17 @@ namespace pP {
                     PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, getRenderer().destroyWindowSurface(*main_window));
                 }
             }
+        }
 
+        // Surface waits can pump fresh focus records. Keep both observed
+        // objects alive until the last pump, including on partial startup.
+        if (const auto inputs = getPlatform().getInputService()) {
+            inputs->discardPendingInput();
+        }
+
+        m_main_input_context.reset();
+
+        if (main_window) {
             IWindowService &window_service = *getPlatform().getWindowService();
             std::ignore = window_service.setMainWindow(nullptr);
             PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, window_service.destroyWindow(std::move(main_window)));
