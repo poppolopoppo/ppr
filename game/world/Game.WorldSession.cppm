@@ -268,6 +268,9 @@ namespace pP::game {
             return identity(m_view.m_id);
         }
         [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
+        [[nodiscard]] std::error_code settlePresentation(
+            const RenderFrameResult &frame, u64 reservation_epoch, colony::ColonyDriver *current,
+            colony::MatterRuntime &runtime);
         void beginPreview(u64 generation);
         [[nodiscard]] std::error_code requestReplacement(
             u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,

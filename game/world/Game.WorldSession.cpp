@@ -146,18 +146,28 @@ namespace pP::game {
     }
 
     namespace {
+        [[nodiscard]] std::optional<GridParticlePresentationIdentity> residentIdentity(
+            const colony::ColonyDriver &driver, const GridWorldIdentity world) noexcept {
+            const auto view = driver.particleView();
+            if (not view) {
+                return std::nullopt;
+            }
+
+            return GridParticlePresentationIdentity{
+                world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
+        }
+
         Expected<ESessionWorldStep> awaitPresentation(
             SessionWorldTransition &transition, colony::ColonyDriver &driver, const GridWorldIdentity world,
             const ESessionWorldStep step) {
             driver.bindParticlePresentation(world);
-            const auto view = driver.particleView();
+            const auto resident = residentIdentity(driver, world);
             const auto boundary = driver.presentationBoundary();
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 WorldSessionLog,
-                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                resident and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
 
-            transition.m_expected = GridParticlePresentationIdentity{
-                world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
+            transition.m_expected = resident;
             transition.m_expected_boundary = boundary;
             transition.m_phase = ESessionWorldPhase::awaiting_presentation;
             return step;
@@ -351,6 +361,34 @@ namespace pP::game {
 
     SessionWorldFacts WorldSession::facts(const bool ready, const bool paused) const noexcept {
         return {identity(), m_published, m_candidate_activated, m_frame_presented, ready, paused};
+    }
+
+    std::error_code WorldSession::settlePresentation(
+        const RenderFrameResult &frame, const u64 reservation_epoch, colony::ColonyDriver *const current,
+        colony::MatterRuntime &runtime) {
+        if (not frame.m_presented or
+            frame.m_error or
+            frame.m_dropped or
+            not frame.m_presented_reconstruction or
+            frame.m_scene_source != EFrameSceneSource::live_ab or
+            frame.m_stages[kRenderStageResolve].m_settlement != FrameSettlement::kSubmitted) {
+            return {};
+        }
+
+        if (m_transition.m_phase == ESessionWorldPhase::awaiting_presentation) {
+            const auto step = advanceSessionWorldTransition(
+                m_transition, current, nullptr, runtime, {.m_frame = &frame});
+            PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, step);
+            if (*step == ESessionWorldStep::finish) {
+                m_frame_presented = true;
+            }
+        } else if (current and not m_frame_presented) {
+            const auto world = identity();
+            m_frame_presented = hasSessionWorldPresentation(
+                frame, reservation_epoch, world, m_published, m_candidate_activated, residentIdentity(*current, world));
+        }
+
+        return {};
     }
 
     void WorldSession::restoreFacts(const SessionWorldFacts &facts) noexcept {

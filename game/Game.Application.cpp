@@ -402,16 +402,6 @@ namespace demo {
             super_t::submitGridStage(std::move(stage), coverage_revision);
         }
 
-        [[nodiscard]] std::optional<GridParticlePresentationIdentity> expectedResidentPresentation_() const noexcept {
-            const auto view = m_session.driver() ? m_session.driver()->particleView() : std::nullopt;
-            if (not view) {
-                return std::nullopt;
-            }
-
-            return GridParticlePresentationIdentity{
-                m_world.identity(), view->m_publication, view->m_terrain_revision, view->m_joint_tick};
-        }
-
         // ------------------------------------------------------------------
         // owned world command admission
         // ------------------------------------------------------------------
@@ -4347,10 +4337,8 @@ namespace demo {
         }
 
         void settleGameFrame_(const RenderFrameResult &result) {
-            const bool surface_presented = result.m_presented and not result.m_error and not result.m_dropped;
             m_presentation.settle(result, reservationEpoch_());
 
-            const auto &picture = result.m_presented_reconstruction;
             if (m_diagnostics.m_profile_capture) {
                 m_diagnostics.m_profile_frames.observe(result);
             }
@@ -4372,26 +4360,8 @@ namespace demo {
                 m_automation.m_acceptance.observe(result);
             }
 
-            if (surface_presented and
-                picture and
-                result.m_scene_source == EFrameSceneSource::live_ab and
-                result.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted) {
-                if (m_world.m_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation) {
-                    const auto step = game::advanceSessionWorldTransition(
-                        m_world.m_transition, m_session.driver(), nullptr, m_session.m_matter_runtime,
-                        {.m_frame = &result});
-                    if (not step) {
-                        m_tools.m_notices.retainError(step.error());
-                    } else if (*step == game::ESessionWorldStep::finish) {
-                        m_world.m_frame_presented = true;
-                    }
-                } else if (m_session.driver() and
-                           game::hasSessionWorldPresentation(
-                               result, reservationEpoch_(), m_world.identity(), m_world.m_published,
-                               m_world.m_candidate_activated, expectedResidentPresentation_())) {
-                    m_world.m_frame_presented = true;
-                }
-            }
+            m_tools.m_notices.retainError(m_world.settlePresentation(
+                result, reservationEpoch_(), m_session.driver(), m_session.m_matter_runtime));
 
             if (m_diagnostics.m_worldgen_report and m_world.m_frame_presented) {
                 m_diagnostics.observeWorld(m_observation_clock->now());

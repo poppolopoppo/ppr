@@ -82,7 +82,9 @@ generation. Only accepted requests change transition facts and pause the driver.
 The draft becomes the reload source on publication. `advanceCandidate` settles
 renderer replies before worker cleanup, protects prepared device owners and
 returns the job snapshot alongside the transition step. Rollback restores the
-visible identity without replacing the failed job's diagnostic. `WorldUpload` retains one command
+visible identity without replacing the failed job's diagnostic. `settlePresentation`
+matches the first clean live resolve to the active transition or resident world,
+independently of grid consumption. `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching
 result by kind, sequence, job, generation and fingerprint. The sequence spans
 game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,
