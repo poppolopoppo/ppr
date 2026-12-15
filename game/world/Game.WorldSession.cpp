@@ -346,6 +346,42 @@ namespace pP::game {
     // Replacement jobs and workshop restoration
     // ------------------------------------------------------------------
 
+    void WorldSession::startJobs(ParallelScheduler &chunks, const ITimerClock &clock) {
+        m_job = std::make_unique<colony::WorldJob>(
+            chunks,
+            [roots = m_worldgen_roots, profile = m_worldgen_profile, &clock](
+                const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+                config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
+                auto prepared = colony::prepareWorld(
+                    roots, profile, request.m_seed, clock, diagnostics, execution, request.m_world_edge);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, prepared);
+                return colony::prepareGameDriver(std::move(*prepared), request, execution, diagnostics);
+            });
+    }
+
+    ui::WorldProgressView WorldSession::progress(const bool closing, const bool deferring_grid) const {
+        // Rollback restores the resident identity. Retry addresses the failed worker.
+        const bool startup = m_modal and
+                             not m_workshop_open and
+                             m_transition.m_phase == ESessionWorldPhase::restored and
+                             not m_transition.m_previous.m_ready and
+                             jobSettled();
+        const bool checkpoint = deferring_grid and m_job and m_job->checkpointJob();
+        const auto job = startup or checkpoint ? m_job->view() : m_view;
+
+        return {
+            .m_job = job,
+            .m_diagnostic = job.m_error and m_job ? m_job->diagnosticText() : std::string_view{},
+            .m_staged_chunks = m_upload.stagedChunks(),
+            .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
+            .m_open = m_modal or closing,
+            .m_closing = closing,
+            .m_terminal = startup and job.unsuccessful(),
+            .m_published = m_published,
+            .m_activation_pending = activationPending(),
+            .m_candidate_ready = m_upload.ready() or m_candidate_activated};
+    }
+
     [[nodiscard]] bool WorldSession::replacementCommitted() const noexcept {
         using Phase = game::ESessionWorldPhase;
         return not canSelectView() or
@@ -1166,8 +1202,29 @@ namespace pP::game {
     }
 
     // ------------------------------------------------------------------
-    // World storage after device quiescence
+    // Driver disposal and terminal world storage
     // ------------------------------------------------------------------
+
+    std::error_code WorldSession::disposeDriver(GameSession &session) {
+        // A pending detach and a newly admitted disposal both need another service turn.
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, session.advanceDisposal(*m_job));
+        return {};
+    }
+
+    GpuQuiescenceResult WorldSession::settleDeviceWork(
+        GameSession &session, const std23::function_ref<std::error_code()> pump) {
+        m_workshop_game_particles.reset();
+        return session.settleDeviceWork(m_job.get(), pump);
+    }
+
+    void WorldSession::cancelJobs() noexcept {
+        if (m_job) {
+            m_job->cancel();
+        }
+        if (m_workshop) {
+            m_workshop->cancel();
+        }
+    }
 
     std::error_code WorldSession::shutdown() {
         // Release borrowed command headers before their catalog and staging owners.

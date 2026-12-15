@@ -105,7 +105,7 @@ namespace demo {
         };
 
         [[nodiscard]] u32 observationPhase_() const noexcept {
-            return m_world.m_modal ? static_cast<u32>(m_world.m_view.m_stage) : m_diagnostics.kLiveWorldObservation;
+            return m_world.modal() ? static_cast<u32>(m_world.stage()) : m_diagnostics.kLiveWorldObservation;
         }
 
         // ------------------------------------------------------------------
@@ -118,9 +118,8 @@ namespace demo {
             }
             const bool ready = m_session.driverReady() and
                                m_session.driver()->captureReady() and
-                               not m_world.m_modal and
-                               m_world.m_published and
-                               m_world.m_frame_presented and
+                               m_world.admitted() and
+                               m_world.visible() and
                                m_world.jobSettled();
             const auto action = m_automation.m_acceptance.advance(
                 *m_observation_clock, m_diagnostics.startedAt(), ready ? m_session.driver() : nullptr,
@@ -349,7 +348,7 @@ namespace demo {
                                            ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
                                            : sealedWorldOffer(*writer);
 
-                    if (m_world.m_frame_presented or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
+                    if (m_world.visible() or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
                         offer = world;
                     }
                 }
@@ -481,7 +480,7 @@ namespace demo {
                 if (m_session.driver()) {
                     cancelToolGesture_();
                     m_tools.clearAgentSelection();
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.advanceDisposal(*m_world.m_job));
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.disposeDriver(m_session));
                 } else {
                     m_defer_close.store(false, std::memory_order_release);
                     requestExit();
@@ -513,31 +512,17 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] game::ui::WorldProgressView worldProgress_() {
-            const bool closing = m_close_requested.load(std::memory_order_acquire);
-            const bool open = m_world.m_modal or closing;
-            // Rollback restores the resident identity. Retry addresses the failed worker.
-            const bool startup = m_world.awaitingStartupRetry();
-            const bool checkpoint = m_world.m_job and
-                                    m_presentation.deferringGridAcks() and
-                                    m_world.m_job->checkpointJob();
-            const auto job = startup or checkpoint ? m_world.m_job->view() : m_world.m_view;
-            return {
-                .m_job = job,
-                .m_diagnostic = job.m_error and m_world.m_job ? m_world.m_job->diagnosticText() : std::string_view{},
-                .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
-                .m_staged_chunks = m_world.stagedChunks(),
-                .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
-                .m_open = open,
-                .m_closing = closing,
-                .m_terminal = startup and job.unsuccessful(),
-                .m_published = m_world.m_published,
-                .m_activation_pending = m_world.activationPending(),
-                .m_candidate_ready = m_world.candidateReady()};
+        [[nodiscard]] game::ui::WorldProgressView worldProgress_() const {
+            return m_world.progress(
+                m_close_requested.load(std::memory_order_acquire), m_presentation.deferringGridAcks());
         }
 
         [[nodiscard]] bool drawWorldModal_() {
-            const auto view = worldProgress_();
+            auto view = worldProgress_();
+            if (view.m_open) {
+                view.m_animation_seconds = time::seconds(m_observation_clock->now() - TimePoint{});
+            }
+
             const auto drawn = game::ui::drawWorldProgress(view);
             if (drawn.m_action != game::ui::EWorldAction::none) {
                 postSessionDelivery_(game::SessionWorldAction{view.m_job.m_id, drawn.m_action});
@@ -605,9 +590,8 @@ namespace demo {
         [[nodiscard]] std::string_view terrainUnavailable_() const noexcept {
             if (m_world.m_workshop_open or
                 m_world.m_workshop_pending or
-                m_world.m_modal or
                 not m_session.driverReady() or
-                not m_world.m_frame_presented) {
+                not m_world.playable()) {
                 return "Wait for the game world to be presented.";
             }
 
@@ -702,7 +686,7 @@ namespace demo {
         }
 
         void acquireToolGesture_(const EMouseButton button) noexcept {
-            if (not m_session.driver() or m_world.m_modal) {
+            if (not m_session.driver() or m_world.modal()) {
                 return;
             }
             try {
@@ -905,9 +889,7 @@ namespace demo {
                 return;
             }
 
-            const u64 displayed_world = m_world.m_frame_presented and not m_world.m_modal
-                                            ? m_session.driver()->worldGeneration()
-                                            : 0u;
+            const auto displayed_world = m_world.displayedGeneration(*m_session.driver());
             const auto placed = game::applySessionBuildOrder(*m_session.driver(), order, displayed_world);
             if (not placed and placed.error() == std::errc::device_or_resource_busy) {
                 deferSessionTool_(order, now);
@@ -1063,7 +1045,7 @@ namespace demo {
         }
 
         void refreshControlInput_() noexcept {
-            m_tools.refreshControlInput(m_session.driver(), m_world.m_modal);
+            m_tools.refreshControlInput(m_session.driver(), m_world.modal());
         }
 
         void controlKey_(const std::size_t index, const bool held) noexcept {
@@ -1318,7 +1300,7 @@ namespace demo {
         }
 
         void applyIntent_(const colony::ColonyIntent intent, const std::optional<TimePoint> delivered = {}) {
-            if (not m_session.driver() or m_world.m_modal) {
+            if (not m_session.driver() or m_world.modal()) {
                 return;
             }
 
@@ -1533,7 +1515,7 @@ namespace demo {
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
                 .m_held = m_tools.m_tool.m_held,
                 .m_driver_ready = m_session.driverReady(),
-                .m_world_frame_presented = m_world.m_frame_presented,
+                .m_world_frame_presented = m_world.visible(),
                 .m_workshop_open = m_world.m_workshop_open,
                 .m_available = terrainUnavailable_().empty()};
             if (not isExitRequested() and not m_close_requested.load(std::memory_order_acquire)) {
@@ -1597,7 +1579,7 @@ namespace demo {
             observation.m_background_priority = display_view.m_background_priority;
             observation.m_throttle_active = display_view.m_throttle_active;
 
-            observation.m_world_ready = m_session.driverReady() and not m_world.m_modal and m_world.m_published;
+            observation.m_world_ready = m_session.driverReady() and m_world.admitted();
 
             observation.m_live_world_light = m_tools.m_ui_state.m_world_light;
             observation.m_live_pixel = game::PixelDisplaySettings{m_tools.m_ui_state.m_pixel_scale};
@@ -2725,7 +2707,7 @@ namespace demo {
             observation.m_active_presentation_seconds = std::exchange(
                 m_diagnostics.m_profile_frames.m_active_seconds, 0.0);
 
-            observation.m_world_admitted = m_session.driverReady() and not m_world.m_modal and m_world.m_published;
+            observation.m_world_admitted = m_session.driverReady() and m_world.admitted();
             observation.m_simulation_paused = m_session.driver() and m_session.driver()->paused();
             observation.m_tick = m_session.driver() ? m_session.driver()->tickCount()
                                                     : m_diagnostics.m_profile_last_tick;
@@ -3369,7 +3351,7 @@ namespace demo {
             }
 
             if (not boundary or
-                ((m_world.m_modal or m_world.m_workshop_open) and not m_world.awaitingWorkshopPicture())) {
+                ((m_world.modal() or m_world.m_workshop_open) and not m_world.awaitingWorkshopPicture())) {
                 return {};
             }
 
@@ -3390,8 +3372,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code publishScene_(const WorldBoundary boundary, const TimePoint now) {
             auto &driver = *m_session.driver();
-            if (not m_world.m_frame_presented or
-                m_world.m_modal or
+            if (not m_world.playable() or
                 m_world.m_workshop_open or
                 driver.paused() or
                 not driver.matterAttached() or
@@ -3445,7 +3426,7 @@ namespace demo {
             if (const auto released = m_session.driver()->releasedBoundary(); released and released != before) {
                 publishPanelRows_();
                 PPR_RETURN_ERROR_ON_FAIL(Demo, publishScene_(*released, now));
-                if (m_world.m_frame_presented and not m_world.m_modal and not m_world.m_workshop_open) {
+                if (m_world.playable() and not m_world.m_workshop_open) {
                     refreshHover_();
                 }
                 publishPanelWorld_();
@@ -3462,10 +3443,10 @@ namespace demo {
             const bool pending = (m_automation.m_repro_target and m_diagnostics.m_inspection_capture_requested) or
                                  (m_session.driver() and (m_session.driver()->matterServicePending() or
                                                              m_session.driver()->editPending())) or
-                                 (m_world.m_job and not m_world.jobSettled()) or
+                                 (m_world.hasJob() and not m_world.jobSettled()) or
                                  m_world.m_workshop_open or
                                  m_session.m_service.retriesPending();
-            const bool playable = m_session.driverReady() and m_world.m_frame_presented and not m_world.m_modal;
+            const bool playable = m_session.driverReady() and m_world.playable();
             m_simulation.schedule(playable ? m_session.driver() : nullptr, now, pending);
         }
 
@@ -3592,7 +3573,7 @@ namespace demo {
                 return {};
             }
 
-            if (m_world.m_job) {
+            if (m_world.hasJob()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
                 if (m_session.runtimePending()) {
                     m_tools.clearControlInput();
@@ -3644,7 +3625,7 @@ namespace demo {
                 return {};
             }
 
-            if (m_world.m_modal and
+            if (m_world.modal() and
                 not m_session.driver()->physicsPending() and
                 not m_session.driver()->editPending()) {
                 // Keep the expected initial joint publication stable until
@@ -3675,7 +3656,7 @@ namespace demo {
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Demo, refreshRadialForce_());
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_tools.applyControlInput(*m_session.driver(), m_world.m_modal));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_tools.applyControlInput(*m_session.driver(), m_world.modal()));
 
             // Frozen profiling capture pauses through the ordinary driver
             // action at the admission boundary, before the first tick of
@@ -3735,8 +3716,7 @@ namespace demo {
                               } else if constexpr (std::is_same_v<T, game::SessionColonyIntent>) {
                                   if (m_session.driver() and
                                       value.m_world == m_session.driver()->worldGeneration() and
-                                      m_world.m_frame_presented and
-                                      not m_world.m_modal) {
+                                      m_world.playable()) {
                                       applyIntent_(value.m_intent, now);
                                   }
                               } else if constexpr (std::is_same_v<T, colony::WorkshopIntent>) {
@@ -3753,8 +3733,7 @@ namespace demo {
                                   applyTerrainInput_(value);
                               } else {
                                   const auto view = worldProgress_();
-                                  if (not m_world.m_job or
-                                      value.m_job != m_world.m_job->view().m_id or
+                                  if (not m_world.matchesJob(value.m_job) or
                                       not game::ui::worldActionAvailable(view, value.m_action)) {
                                       return {};
                                   }
@@ -3878,17 +3857,7 @@ namespace demo {
             m_simulation.start();
             m_presentation.resetSamples();
 
-            const auto &clock = ITimerClock::steady();
-            m_world.m_job = std::make_unique<colony::WorldJob>(
-                parallel::backgroundPool(),
-                [roots = m_world.m_worldgen_roots, profile = m_world.m_worldgen_profile, &clock](
-                    const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
-                    config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
-                    auto prepared = colony::prepareWorld(
-                        roots, profile, request.m_seed, clock, diagnostics, execution, request.m_world_edge);
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, prepared);
-                    return colony::prepareGameDriver(std::move(*prepared), request, execution, diagnostics);
-                });
+            m_world.startJobs(parallel::backgroundPool(), ITimerClock::steady());
 
             m_close_requested.store(false, std::memory_order_release);
             m_defer_close.store(true, std::memory_order_release);
@@ -4156,7 +4125,7 @@ namespace demo {
 
             m_tools.m_notices.retainError(m_world.settlePresentation(result, reservationEpoch_(), m_session));
 
-            if (m_diagnostics.m_worldgen_report and m_world.m_frame_presented) {
+            if (m_diagnostics.m_worldgen_report and m_world.visible()) {
                 m_diagnostics.observeWorld(m_observation_clock->now());
             }
 
@@ -4172,9 +4141,7 @@ namespace demo {
                 return {};
             }
 
-            const u64 displayed_world = m_world.m_frame_presented and not m_world.m_modal
-                                            ? m_session.driver()->worldGeneration()
-                                            : 0u;
+            const auto displayed_world = m_world.displayedGeneration(*m_session.driver());
             const auto accepted = game::applySessionDigOrder(*m_session.driver(), order, displayed_world);
             if (not accepted and accepted.error() == std::errc::device_or_resource_busy) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.m_service.deferTool(order, now));
@@ -4234,8 +4201,7 @@ namespace demo {
                 m_tools.m_tool.m_held and
                 m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world and
                 m_tools.m_tool.m_world_generation == m_session.driver()->worldGeneration() and
-                m_world.m_frame_presented and
-                not m_world.m_modal) {
+                m_world.playable()) {
                 if (const auto cell = pickCell_(m_tools.m_tool.m_cursor_client)) {
                     const auto &settings = m_tools.m_ui_state.m_tools;
                     const double cell_metres = 1.0 / m_session.driver()->cellsPerMetre();
@@ -4256,9 +4222,7 @@ namespace demo {
                 return {};
             }
 
-            const u64 displayed_world = m_world.m_frame_presented and not m_world.m_modal
-                                            ? m_session.driver()->worldGeneration()
-                                            : 0u;
+            const auto displayed_world = m_world.displayedGeneration(*m_session.driver());
             const auto accepted = game::applySessionParticleOrder(*m_session.driver(), order, displayed_world);
             if (not accepted and accepted.error() == std::errc::device_or_resource_busy) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.m_service.deferTool(order, now));
@@ -4416,7 +4380,7 @@ namespace demo {
             tick_phase.emplace(m_observation_clock, tick_phases[1]);
             const auto *const driver = m_session.driver();
             const auto readable = driver ? driver->presentationBoundary() : std::nullopt;
-            if (readable and not m_world.m_modal) {
+            if (readable and not m_world.modal()) {
                 const auto delay = requiresExactSample_(*driver)
                                        ? TimeSpan{}
                                        : TimeSpan{std::chrono::seconds{1}} / (driver->tickHz() * driver->speed());
@@ -4449,7 +4413,7 @@ namespace demo {
             }
 
             observeTerrainRefusal_();
-            if (m_world.m_modal) {
+            if (m_world.modal()) {
                 GridStagedFrame retained{};
                 retained.m_retain_content = true;
                 submitSessionGridStage_(std::move(retained));
@@ -4507,7 +4471,7 @@ namespace demo {
             // countdown, and monitor telemetry land in this same frame's
             // Display window.
             tick_phase.emplace(m_observation_clock, tick_phases[3]);
-            if (not m_world.m_modal) {
+            if (not m_world.modal()) {
                 refreshHover_();
             }
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
@@ -4525,7 +4489,7 @@ namespace demo {
             // frame so active IDs and held controls survive capacity deferral.
             std::ignore = drawWorldModal_();
 
-            if (not m_world.m_modal) {
+            if (not m_world.modal()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_(present_chunks));
             }
 
@@ -4541,11 +4505,9 @@ namespace demo {
             m_presentation.resetSamples();
             m_session.m_service.stopControls();
 
-            m_world.m_workshop_game_particles.reset();
             m_defer_close.store(false, std::memory_order_release);
 
-            const auto result = m_session.settleDeviceWork(
-                m_world.m_job.get(), [this] { return collectOwnedDeviceWait_(); });
+            const auto result = m_world.settleDeviceWork(m_session, [this] { return collectOwnedDeviceWait_(); });
             m_owned_device_settled = result.m_disposition == GpuQuiescence::kIdleProven;
             return result;
         }
@@ -4563,12 +4525,7 @@ namespace demo {
 
             // Retain all CPU presentation/header owners while outstanding
             // device controls and frames establish their real completion.
-            if (m_world.m_job) {
-                m_world.m_job->cancel();
-            }
-            if (m_world.m_workshop) {
-                m_world.m_workshop->cancel();
-            }
+            m_world.cancelJobs();
 
             const auto quiescence_error = prepareGpuTeardown_();
             if (gpuTeardownDisposition() == GpuQuiescence::kUnknown) {

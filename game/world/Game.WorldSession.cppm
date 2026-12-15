@@ -17,6 +17,7 @@ import game.colony.worldgen_panel;
 import game.colony.worldgen_preview;
 import game.colony.content.authoring;
 import game.config;
+import game.ui;
 import std;
 
 export namespace pP::game {
@@ -200,12 +201,12 @@ namespace pP::game {
         };
 
         game::SessionWorldTransition m_transition{};
+        std::unique_ptr<colony::WorldJob> m_job{};
+        colony::WorldJobView m_view{};
 
     public:
         game::SessionWorldFacts m_workshop_game_facts{};
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
-        std::unique_ptr<colony::WorldJob> m_job{};
-        colony::WorldJobView m_view{};
         u64 m_requested_seed{42u};
         Array<std::filesystem::path> m_worldgen_roots{};
         std::string m_worldgen_profile{"frontier"};
@@ -233,15 +234,14 @@ namespace pP::game {
         float m_workshop_game_plane_height{};
         EGridDiagnosticMode m_workshop_displayed_mode{EGridDiagnosticMode::textured};
 
-        bool m_modal{true};
-        bool m_published{};
-        bool m_frame_presented{};
         bool m_workshop_edit_terrain{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
             m_workshop_closing{};
         bool m_workshop_focused{}, m_workshop_displayed{};
 
     private:
+        bool m_modal{true};
+        bool m_published{}, m_frame_presented{};
         bool m_workshop_restoring{}, m_cancel_requested{}, m_candidate_activated{};
 
         [[nodiscard]] bool uploadSettled() const noexcept {
@@ -249,8 +249,30 @@ namespace pP::game {
         }
 
     public:
+        void startJobs(ParallelScheduler &chunks, const ITimerClock &clock);
+        [[nodiscard]] bool hasJob() const noexcept {
+            return m_job != nullptr;
+        }
         [[nodiscard]] bool jobSettled() const noexcept {
             return m_job and not m_job->busy() and uploadSettled();
+        }
+        [[nodiscard]] bool modal() const noexcept {
+            return m_modal;
+        }
+        [[nodiscard]] bool visible() const noexcept {
+            return m_frame_presented;
+        }
+        [[nodiscard]] bool playable() const noexcept {
+            return m_frame_presented and not m_modal;
+        }
+        [[nodiscard]] u64 displayedGeneration(const colony::ColonyDriver &driver) const noexcept {
+            return playable() ? driver.worldGeneration() : 0u;
+        }
+        [[nodiscard]] bool admitted() const noexcept {
+            return m_published and not m_modal;
+        }
+        [[nodiscard]] colony::EWorldJobStage stage() const noexcept {
+            return m_view.m_stage;
         }
         [[nodiscard]] bool canSelectView() const noexcept {
             return canSelectSessionWorldView(m_transition);
@@ -261,23 +283,18 @@ namespace pP::game {
         [[nodiscard]] bool residentPublished() const noexcept {
             return m_published and m_candidate_activated;
         }
-        [[nodiscard]] bool candidateReady() const noexcept {
-            return m_upload.ready() or m_candidate_activated;
-        }
-        [[nodiscard]] u32 stagedChunks() const noexcept {
-            return m_upload.stagedChunks();
+        [[nodiscard]] ui::WorldProgressView progress(bool closing, bool deferring_grid) const;
+        [[nodiscard]] bool matchesJob(u64 id) const noexcept {
+            return m_job and m_job->view().m_id == id;
         }
         [[nodiscard]] bool acceptResult(const GridWorldResult &result) noexcept {
             return m_upload.acceptResult(result);
         }
+        [[nodiscard]] GpuQuiescenceResult settleDeviceWork(
+            GameSession &session, std23::function_ref<std::error_code()> pump);
+        void cancelJobs() noexcept;
         [[nodiscard]] std::error_code shutdown();
-        [[nodiscard]] bool awaitingStartupRetry() const noexcept {
-            return m_modal and
-                   not m_workshop_open and
-                   m_transition.m_phase == ESessionWorldPhase::restored and
-                   not m_transition.m_previous.m_ready and
-                   jobSettled();
-        }
+        [[nodiscard]] std::error_code disposeDriver(GameSession &session);
         [[nodiscard]] bool activationPending() const noexcept;
         [[nodiscard]] bool returningFromWorkshop() const noexcept {
             return m_workshop_open and m_transition.m_returning;
