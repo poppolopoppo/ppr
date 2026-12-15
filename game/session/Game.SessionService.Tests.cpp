@@ -900,6 +900,29 @@ namespace pP::game::tests::detail {
     // world activation admission and reversible cancellation
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (world_transition_cancel_before_preparation_restores_the_retained_pause) {
+        colony::MatterRuntime runtime;
+        colony::ColonyDriver current;
+        for (const bool paused: {false, true}) {
+            SessionWorldTransition transition{};
+            transition.m_previous.m_paused = paused;
+            transition.m_phase = ESessionWorldPhase::detaching;
+            current.setPaused(true);
+
+            auto step = advanceSessionWorldTransition(
+                transition, &current, nullptr, runtime, {.m_cancel = true, .m_renderer_idle = true});
+            PPR_TEST_ASSERT(step and *step == ESessionWorldStep::release_candidate);
+            PPR_TEST_ASSERT(current.paused() and not runtime.requestPending());
+
+            step = advanceSessionWorldTransition(transition, &current, nullptr, runtime, {});
+            PPR_TEST_ASSERT(step and *step == ESessionWorldStep::restore and current.paused() == paused);
+
+            current.setPaused(not paused);
+            step = advanceSessionWorldTransition(transition, &current, nullptr, runtime, {});
+            PPR_TEST_ASSERT(step and *step == ESessionWorldStep::wait and current.paused() != paused);
+        }
+    };
+
     PPR_UNIT_TEST (world_transition_admission_freezes_selection_and_cancellation_cannot_roll_back) {
         colony::MatterRuntime runtime;
         SessionWorldTransition queued{};
@@ -1844,6 +1867,7 @@ namespace pP::game::tests {
             detail::retained_workshop_selection_follows_bundle_authority,
             detail::playable_capture_waits_for_first_present_ack_and_closed_progress,
             detail::retained_presentation_matches_current_activation_without_consuming_staging,
+            detail::world_transition_cancel_before_preparation_restores_the_retained_pause,
             detail::world_transition_admission_freezes_selection_and_cancellation_cannot_roll_back,
             detail::pending_owner_extracts_acknowledgments_and_close_without_mutation_overtaking,
             detail::lane_pump_defers_owned_ack_and_ordered_controls_until_next_service,

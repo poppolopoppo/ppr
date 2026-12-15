@@ -186,6 +186,25 @@ namespace pP::game {
         return transition.m_phase == ESessionWorldPhase::resuming and not transition.m_returning;
     }
 
+    namespace {
+        Expected<ESessionWorldStep> awaitPresentation(
+            SessionWorldTransition &transition, colony::ColonyDriver &driver, const GridWorldIdentity world,
+            const ESessionWorldStep step) {
+            driver.bindParticlePresentation(world);
+            const auto view = driver.particleView();
+            const auto boundary = driver.presentationBoundary();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                WorldSessionLog,
+                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+
+            transition.m_expected = GridParticlePresentationIdentity{
+                world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
+            transition.m_expected_boundary = boundary;
+            transition.m_phase = ESessionWorldPhase::awaiting_presentation;
+            return step;
+        }
+    }
+
     Expected<ESessionWorldStep> advanceSessionWorldTransition(
         SessionWorldTransition &transition, colony::ColonyDriver *const current, colony::ColonyDriver *const candidate,
         colony::MatterRuntime &runtime, const SessionWorldTransitionInput &input) {
@@ -199,22 +218,27 @@ namespace pP::game {
             WorldSessionLog,
             not runtime.quarantined() ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
 
-        if (transition.m_phase == Phase::detaching) {
-            if (current and current->matterAttached()) {
-                current->setPaused(true);
-                const auto detached = current->advanceDetachMatter();
-                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, detached);
-                if (not *detached) {
-                    return Step::wait;
-                }
-            }
-
-            transition.m_phase = Phase::preparing;
-        }
-
-        // Cancellation remains reversible only before activation admission.
+        // A graphics rejection can arrive while the old snapshot prefix is
+        // still pending. Both paths must finish detaching the same owner.
+        const bool detaching = transition.m_phase == Phase::detaching;
         if (input.m_cancel and (transition.m_phase == Phase::preparing or transition.m_phase == Phase::prepared)) {
             transition.m_phase = Phase::cancelling;
+        }
+
+        if ((detaching or transition.m_phase == Phase::cancelling) and current and current->matterAttached()) {
+            if (detaching) {
+                current->setPaused(true);
+            }
+
+            const auto detached = current->advanceDetachMatter();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, detached);
+            if (not *detached) {
+                return Step::wait;
+            }
+        }
+
+        if (detaching) {
+            transition.m_phase = input.m_cancel ? Phase::cancelling : Phase::preparing;
         }
 
         if (transition.m_phase == Phase::preparing) {
@@ -271,31 +295,10 @@ namespace pP::game {
                 transition.m_error = attached.error();
             }
 
-            candidate->bindParticlePresentation(input.m_world);
-            const auto view = candidate->particleView();
-            const auto boundary = candidate->presentationBoundary();
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                WorldSessionLog,
-                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-
-            transition.m_expected = GridParticlePresentationIdentity{
-                input.m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
-            transition.m_expected_boundary = boundary;
-            transition.m_phase = Phase::awaiting_presentation;
-            return Step::publish;
+            return awaitPresentation(transition, *candidate, input.m_world, Step::publish);
         }
 
         if (transition.m_phase == Phase::cancelling) {
-            // A graphics rejection can arrive while the old snapshot prefix is
-            // still pending. Finish that owner before cancellation/resumption.
-            if (current and current->matterAttached()) {
-                const auto detached = current->advanceDetachMatter();
-                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, detached);
-                if (not *detached) {
-                    return Step::wait;
-                }
-            }
-
             if (candidate) {
                 const auto detached = candidate->advanceDetachMatter();
                 if (not detached) {
@@ -341,19 +344,7 @@ namespace pP::game {
                 WorldSessionLog, current ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
             current->setPaused(true);
-            current->clearPlayerCommand();
-            current->bindParticlePresentation(input.m_world);
-            const auto view = current->particleView();
-            const auto boundary = current->presentationBoundary();
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                WorldSessionLog,
-                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-
-            transition.m_expected = GridParticlePresentationIdentity{
-                input.m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
-            transition.m_expected_boundary = boundary;
-            transition.m_phase = Phase::awaiting_presentation;
-            return Step::render_return;
+            return awaitPresentation(transition, *current, input.m_world, Step::render_return);
         }
 
         if (transition.m_phase == Phase::awaiting_presentation and
@@ -386,16 +377,13 @@ namespace pP::game {
 
     [[nodiscard]] bool WorldSession::replacementCommitted() const noexcept {
         using Phase = game::ESessionWorldPhase;
-        return m_transition.m_phase == Phase::activating or
-               m_transition.m_phase == Phase::attaching or
+        return not canSelectSessionWorldView(m_transition) or
                m_transition.m_phase == Phase::awaiting_presentation or
                m_transition.m_phase == Phase::complete;
     }
 
     [[nodiscard]] bool WorldSession::activationPending() const noexcept {
-        return m_upload.activationPending() or
-               (not m_preview_job and (m_transition.m_phase == game::ESessionWorldPhase::activating or
-                                          m_transition.m_phase == game::ESessionWorldPhase::attaching));
+        return m_upload.activationPending() or (not m_preview_job and not canSelectSessionWorldView(m_transition));
     }
 
     [[nodiscard]] bool WorldSession::awaitingWorkshopPicture() const noexcept {

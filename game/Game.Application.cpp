@@ -316,9 +316,8 @@ namespace demo {
         [[nodiscard]] std::error_code requestWorld_(
             const u64 seed, colony::WorldJob::Prepare prepare = {}, std::optional<u32> world_edge = {}) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_world.m_upload.pending() and not m_world.m_upload.cancelling()
-                          ? std::error_code{}
-                          : std::make_error_code(std::errc::device_or_resource_busy));
+                Demo,
+                m_world.uploadSettled() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
             if (not prepare and m_world.m_authored_game_source) {
                 prepare = authoredGamePrepare_(m_world.m_authored_game_source);
                 world_edge = m_world.m_authored_game_source->m_snapshot.m_parameters.m_world_edge;
@@ -358,11 +357,6 @@ namespace demo {
 
         void restoreWorldFacts_(const game::SessionWorldFacts &facts) {
             m_world.restoreFacts(facts);
-
-            if (m_session.driver()) {
-                m_session.driver()->bindParticlePresentation(facts.m_world);
-                m_session.driver()->setPaused(facts.m_paused);
-            }
 
             m_simulation.suspend();
             m_tools.clearControlInput();
@@ -518,8 +512,7 @@ namespace demo {
                                     (m_world.m_cancel_requested or
                                         m_close_requested.load(std::memory_order_acquire) or
                                         m_world.m_transition.m_phase == game::ESessionWorldPhase::cancelling or
-                                        m_world.m_job->view().m_state == colony::EWorldJobState::failed or
-                                        m_world.m_job->view().m_state == colony::EWorldJobState::cancelled);
+                                        m_world.m_job->view().unsuccessful());
             if (cancelling) {
                 m_world.m_cancel_requested = true;
                 m_world.m_preview_pending.reset();
@@ -677,7 +670,7 @@ namespace demo {
             m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared, allow_preparation);
             PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
 
-            if (not m_world.m_job->busy() and not m_world.m_upload.pending() and not m_world.m_upload.cancelling()) {
+            if (m_world.jobSettled()) {
                 if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_open) {
                     if (m_session.driver()) {
                         cancelToolGesture_();
@@ -691,10 +684,7 @@ namespace demo {
                         m_defer_close.store(false, std::memory_order_release);
                         requestExit();
                     }
-                } else if (m_world.m_published and
-                           m_world.m_frame_presented and
-                           view.m_state != colony::EWorldJobState::failed and
-                           view.m_state != colony::EWorldJobState::cancelled) {
+                } else if (m_world.m_published and m_world.m_frame_presented and not view.unsuccessful()) {
                     m_world.m_modal = false;
                     if (m_world.m_preview_job) {
                         m_session.driver()->setPaused(m_world.m_pause_before_job);
@@ -704,8 +694,7 @@ namespace demo {
                 } else if (not checkpoint_job and
                            m_session.driver() and
                            view.m_id != m_world.m_consumed_terminal_job and
-                           (view.m_state == colony::EWorldJobState::failed or
-                               view.m_state == colony::EWorldJobState::cancelled) and
+                           view.unsuccessful() and
                            (m_world.m_preview_job or
                                m_world.m_transition.m_phase == game::ESessionWorldPhase::restored)) {
                     m_world.m_consumed_terminal_job = view.m_id;
@@ -737,10 +726,6 @@ namespace demo {
                                      m_world.m_job->view().m_id == m_world.m_checkpoint_job_id
                                  ? m_world.m_job->view()
                                  : m_world.m_view;
-            const bool terminal = not m_world.m_upload.pending() and
-                                  not m_world.m_upload.cancelling() and
-                                  (job.m_state == colony::EWorldJobState::failed or
-                                      job.m_state == colony::EWorldJobState::cancelled);
             const game::ui::WorldProgressView view{
                 .m_job = job,
                 .m_diagnostic = job.m_error and m_world.m_job ? m_world.m_job->diagnosticText() : std::string_view{},
@@ -749,7 +734,7 @@ namespace demo {
                 .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
                 .m_open = open,
                 .m_closing = closing,
-                .m_terminal = terminal,
+                .m_terminal = m_world.uploadSettled() and job.unsuccessful(),
                 .m_published = m_world.m_published,
                 .m_activation_pending = m_world.activationPending(),
                 .m_candidate_ready = m_world.m_upload.ready() or m_world.m_candidate_activated};
@@ -3224,6 +3209,7 @@ namespace demo {
                 m_world.m_transition.m_phase = game::ESessionWorldPhase::resuming;
                 if (not m_world.m_workshop_restoring) {
                     restoreWorldFacts_(m_world.m_workshop_game_facts);
+                    m_session.driver()->bindParticlePresentation(m_world.identity());
                 }
 
                 m_session.driver()->setPaused(true);
@@ -3372,12 +3358,9 @@ namespace demo {
                     m_world.m_workshop_open = false;
                     m_world.clearWorkshopPictures();
                     m_world.m_workshop_displayed = false;
-                } else if (not m_world.m_job->busy() and
-                           not m_world.m_upload.pending() and
-                           not m_world.m_upload.cancelling()) {
+                } else if (m_world.jobSettled()) {
                     const auto job = m_world.m_job->view();
-                    if (job.m_state == colony::EWorldJobState::failed or
-                        job.m_state == colony::EWorldJobState::cancelled) {
+                    if (job.unsuccessful()) {
                         m_world.m_workshop_error = job.m_error
                                                        ? job.m_error.message() +
                                                              "\n" +

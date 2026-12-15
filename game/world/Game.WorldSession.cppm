@@ -276,6 +276,12 @@ namespace pP::game {
         bool m_workshop_focused{}, m_workshop_displayed{};
 
         [[nodiscard]] bool replacementCommitted() const noexcept;
+        [[nodiscard]] bool uploadSettled() const noexcept {
+            return not m_upload.pending() and not m_upload.cancelling();
+        }
+        [[nodiscard]] bool jobSettled() const noexcept {
+            return not m_job->busy() and uploadSettled();
+        }
         [[nodiscard]] bool activationPending() const noexcept;
         [[nodiscard]] bool awaitingWorkshopPicture() const noexcept;
         [[nodiscard]] GridWorldIdentity identity(u64 job) const noexcept {

@@ -42,6 +42,10 @@ export namespace pP::colony {
         u32 m_completed{};
         u32 m_total{}; // Zero denotes an indeterminate stage.
         std::error_code m_error{};
+
+        [[nodiscard]] bool unsuccessful() const noexcept {
+            return m_state == EWorldJobState::failed or m_state == EWorldJobState::cancelled;
+        }
     };
 
 }
