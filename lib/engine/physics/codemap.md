@@ -3,14 +3,11 @@
 ## Responsibility
 
 `engine.physics` is the renderer-independent Box2D integration boundary. It owns
-three partitions (re-exported by the `Physics.cppm` umbrella, which holds no API
+two partitions (re-exported by the `Physics.cppm` umbrella, which holds no API
 of its own): `:scene` owns the disposable world, the entity-keyed body/sensor
 runtime, and the opaque serial-keyed static-body chain API that terrain
 colliders build on; `:chunk_colliders` turns packed dual cases into Box2D
-chains with synchronous, interest-scoped block refreshes;
-`:coupling` publishes sorted sensor and contact events, body states, and
-observed awake transitions through caller-owned buffers, and reserves two
-explicitly unsupported force/velocity seams. `engine.physics` and `engine.sim`
+chains with synchronous, interest-scoped block refreshes. `engine.physics` and `engine.sim`
 are siblings and neither imports the other; the sim-side pointer-free
 `BodyState`/`BodyDefinition` vocabulary (`Sim.Footprint.cppm`) mirrors the
 physics structs only in part: `BodyState` alone is field-identical
@@ -110,28 +107,6 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
     refresh; a failure after mutation starts prevents publication and stepping
     by the caller. `chainCount`, `blockChain`, and `blockChainHandle` inspect
     materialised blocks.
-- `:coupling` (`Physics.Coupling.cppm` / `Physics.Coupling.cpp`) —
-  "coupling" here means the per-tick publish of physics state into
-  caller-owned simulation buffers; it owns no bodies, no chains, and no
-  memory beyond one previous-awake snapshot (`m_previous`).
-  - `publishUpdates` takes caller-supplied sorted entity handles plus
-    caller-owned `states` / `sensors` / `wakes` / `contacts` spans and counts.
-    Handles must be strictly ascending by nonzero entity (else
-    `invalid_argument`); `handles` and `states` must match in size and `wakes`
-    must hold at least `handles` entries (else `no_buffer_space`). It reads
-    each body state and awake flag, diffs awake against `m_previous` to emit
-    `WakeRecord` transitions, drains and canonically sorts sensor events (by
-    sensor entity, visitor entity, kind, then begin/end), and drains contacts
-    only when the contact destination is nonempty. Nothing is committed until
-    every read and drain succeeds, so a failure leaves `m_previous` and all
-    counts untouched. The canonical body/wake order and the drain-once contact
-    semantics are what make twin-driver determinism comparisons meaningful.
-  - Two reserved seams are declared but not wired: `applyBoundedForce`
-    (bounded particle forces and torque) and `sampleBoundaryVelocity`
-    (boundary velocity sampling) both return `function_not_supported`.
-  - Only `engine.tests.sim` exercises `Coupling` today (the
-    `ladder_door_vent_sensor_begin_end_are_published` test); the game driver
-    mirrors body states itself and does not use this partition.
 
 ## Dependencies
 
@@ -142,7 +117,7 @@ holds by construction: Box2D headers (`box2d/box2d.h`) and every `b2*` id
 (`b2WorldId`, `b2BodyId`, `b2ShapeId`, `b2ChainId`) appear only in
 `Physics.Scene.cpp`, behind the file-local `Scene::Runtime`. No exported
 partition mentions Box2D — `:scene` exposes only engine-core scalars, `std`
-spans, `std::expected`, and `std::error_code`; `:chunk_colliders` imports `:scene`, `engine.core`, and `std`, while `:coupling` imports `:scene` + `std` only (`Physics.Coupling.cppm:5-6`). Box2D types must
+spans, `std::expected`, and `std::error_code`; `:chunk_colliders` imports `:scene`, `engine.core`, and `std`. Box2D types must
 never leak past this module boundary.
 
 Consumers link PRIVATE, mirroring each other: `engine.tests.sim` links
@@ -153,7 +128,7 @@ demo links it PRIVATE under the Slice 4 grant (`game/CMakeLists.txt`:
 engine.physics"). The game owner is `game/colony/ColonyDriver`, which holds a
 driver-local `physics::Scene m_scene` plus `physics::ChunkColliders
 m_colliders` (`ColonyDriver.cppm`), initializes the world with sleep disabled
-and the fixed 1/60-tick 4-substep desc, and never touches `Coupling`.
+and the fixed 1/60-tick 4-substep desc.
 World-unit convention is identity, not a conversion: one physics world unit
 covers one cell (`ColonyDriver.cpp`, `wakeBodiesNearEdit`), so the driver's
 `mirrorDefinition` copies `sim::BodyState` pose/velocity verbatim into

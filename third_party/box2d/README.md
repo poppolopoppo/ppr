@@ -37,8 +37,6 @@ The preserved file is the installed vcpkg notice (`share/box2d/copyright`).
     control, and the serial-keyed static-body chain API.
   - `:chunk_colliders` builds caller-owned terrain chains with indexed,
     diffed, budget-bounded rebuilds.
-  - `:coupling` publishes sorted events and body states into caller buffers;
-    the two reserved force/velocity seams return `function_not_supported`.
 - On the Windows `x64-windows` triplet Box2D ships as a runtime DLL staged
   beside PPR executables, so binary redistribution carries its notice.
 - Dependency direction is load-bearing: `engine.physics` links PRIVATE

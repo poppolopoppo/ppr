@@ -14,7 +14,7 @@ Eleven production modules form an acyclic graph, not a linear chain. These engin
 | [image](image/codemap.md) | CPU image assets and named texture processing | core, math, asset |
 | [mesh](mesh/codemap.md) | CPU static mesh assets | core, math |
 | [sim](sim/codemap.md) | Chunk grid, ECS, footprint vocabulary, fixed timestep, snapshots, worldgen descriptors and lowering | core, math, asset |
-| [physics](physics/codemap.md) | Scene, chunk colliders, coupling; private Box2D | core, math |
+| [physics](physics/codemap.md) | Scene, particle impulses and chunk colliders; private Box2D | core, math |
 | [matter](matter/codemap.md) | Direct pinned PB-MPM GPU solver: split hot/cold device rows, checked transfers, asynchronous working batches, explicit publication | core, math, shader, rhi |
 | [app](app/codemap.md) | Lifecycle, platform, input/player, camera, UI, renderer | core, math, shader, rhi, image, mesh |
 

@@ -877,8 +877,8 @@ namespace pP::tests::detail {
 
         PPR_UNIT_TEST (ladder_door_vent_sensor_begin_end_are_published) {
             physics::Scene scene;
-            physics::Coupling coupling;
             PPR_TEST_ASSERT(not scene.initialize({0.0f, 0.0f, 1.0f / 60.0f, 4u, true}));
+
             const std::array<u64, 4> entities{11u, 12u, 13u, 99u};
             std::array<physics::BodyDefinition, 4> definitions{};
 
@@ -889,12 +889,14 @@ namespace pP::tests::detail {
                 definitions[i].m_half_height = 0.1f;
                 definitions[i].m_mask_bits = 0u;
             }
+
             definitions[3].m_motion = physics::EMotion::dynamic;
             definitions[3].m_x = -2.0f;
             definitions[3].m_velocity_x = 4.0f;
             definitions[3].m_half_width = 0.2f;
             definitions[3].m_half_height = 0.2f;
             definitions[3].m_enable_sleep = false;
+
             std::array<physics::BodyHandle, 4> handles{};
             PPR_TEST_ASSERT(not scene.createBodies(entities, definitions, handles));
 
@@ -905,25 +907,26 @@ namespace pP::tests::detail {
                 sensor.m_kind = i + 1u;
                 PPR_TEST_ASSERT(not scene.attachSensor(handles[i], sensor));
             }
+
             std::array<std::array<bool, 2>, 3> observed{};
 
             for (u32 tick = 0u; tick < 125u; ++tick) {
                 PPR_TEST_ASSERT(not scene.step());
-                std::array<physics::BodyState, 4> states{};
+
                 std::array<physics::SensorEvent, 16> sensors{};
-                std::array<physics::Coupling::WakeRecord, 4> wakes{};
                 std::size_t sensor_count{};
-                std::size_t wake_count{};
-                std::size_t contact_count{};
-                PPR_TEST_ASSERT(not coupling.publishUpdates(
-                    scene, handles, states, sensors, sensor_count, wakes, wake_count, {}, contact_count));
+                PPR_TEST_ASSERT(not scene.drainSensorEvents(sensors, sensor_count));
+                PPR_TEST_ASSERT(sensor_count <= sensors.size());
+
                 for (std::size_t index = 0u; index < sensor_count; ++index) {
                     const physics::SensorEvent &event = sensors[index];
                     PPR_TEST_ASSERT(event.m_visitor_entity == 99u);
+                    PPR_TEST_ASSERT(event.m_kind >= 1u and event.m_kind <= observed.size());
                     PPR_TEST_ASSERT(event.m_sensor_entity == entities[event.m_kind - 1u]);
                     observed[event.m_kind - 1u][event.m_begin ? 0u : 1u] = true;
                 }
             }
+
             for (const auto &kind: observed) {
                 PPR_TEST_ASSERT(kind[0] and kind[1]);
             }

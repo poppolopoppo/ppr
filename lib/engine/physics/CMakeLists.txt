@@ -8,11 +8,9 @@ target_sources(engine.physics
       Physics.cppm
       Physics.Scene.cppm
       Physics.ChunkColliders.cppm
-      Physics.Coupling.cppm
   PRIVATE
       Physics.Scene.cpp
       Physics.ChunkColliders.cpp
-      Physics.Coupling.cpp
 )
 
 setup_ppr_project(engine.physics
