@@ -361,8 +361,10 @@ namespace pP::game {
         return returningFromWorkshop() and m_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
     }
 
-    SessionWorldFacts WorldSession::facts(const bool ready, const bool paused) const noexcept {
-        return {identity(), m_published, m_candidate_activated, m_frame_presented, ready, paused};
+    SessionWorldFacts WorldSession::facts(const GameSession &session) const noexcept {
+        return {
+            identity(), m_published, m_candidate_activated, m_frame_presented, session.driverReady(),
+            session.driver() and session.driver()->paused()};
     }
 
     std::error_code WorldSession::settlePresentation(
@@ -416,15 +418,26 @@ namespace pP::game {
         m_frame_presented = false;
     }
 
-    void WorldSession::beginPreview(const SessionWorldFacts previous, const Preview preview) {
+    std::error_code WorldSession::requestPreview(GameSession &session, const Preview preview) {
+        const auto previous = facts(session);
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldSessionLog, session.preview(*m_job, preview.m_mode, preview.m_minimum, preview.m_maximum));
+
         beginCandidate(previous.m_world.m_world_generation);
         m_transition.m_previous = previous;
         m_preview_job = preview;
+        return {};
+    }
+
+    std::error_code WorldSession::requestCheckpoint(GameSession &session, colony::WorldCheckpointSlot slot) {
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, session.checkpoint(*m_job, std::move(slot)));
+        m_modal = true;
+        return {};
     }
 
     std::error_code WorldSession::requestReplacement(
-        const u64 seed, colony::ColonyDriver *const current, const bool ready, const u64 reservation_epoch,
-        const ITimerClock &clock, colony::WorldJob::Prepare recover) {
+        const u64 seed, GameSession &session, const u64 reservation_epoch, const ITimerClock &clock,
+        colony::WorldJob::Prepare recover) {
         if (not uploadSettled() or (recover and m_pending_authored_game_source)) {
             PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, std::errc::device_or_resource_busy);
         }
@@ -446,6 +459,7 @@ namespace pP::game {
         }
         PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, colony::validateRenderedWorldEdge(edge));
 
+        auto *const current = session.driver();
         const auto generation = current ? current->worldGeneration() + 1u : 1u;
         PPR_RETURN_ERROR_ON_FAIL(
             WorldSessionLog,
@@ -453,7 +467,7 @@ namespace pP::game {
                 {.m_seed = seed, .m_agent_count = 1u, .m_world_generation = generation, .m_world_edge = edge},
                 std::move(prepare)));
 
-        const auto previous = facts(ready, current and current->paused());
+        const auto previous = facts(session);
         beginCandidate(generation);
         m_workshop_game_particles.reset();
         m_requested_seed = seed;
@@ -577,8 +591,9 @@ namespace pP::game {
         }
     }
 
-    WorldSession::CandidateFinish WorldSession::finishCandidate(const colony::WorldJobView &view) {
-        if (not m_modal) {
+    WorldSession::CandidateFinish WorldSession::finishCandidate(
+        const colony::WorldJobView &view, GameSession &session) {
+        if (not m_modal or (not session.driver() and not m_workshop_open)) {
             return CandidateFinish::none;
         }
 
@@ -604,6 +619,7 @@ namespace pP::game {
 
         m_modal = false;
         if (std::exchange(m_preview_job, std::nullopt)) {
+            session.restoreCapturePause();
             return CandidateFinish::preview;
         }
 
@@ -642,14 +658,14 @@ namespace pP::game {
         return cancelling;
     }
 
-    Expected<WorldSession::CandidateTurn> WorldSession::advanceCandidate(
-        const bool closing, GameSession &session, const std23::function_ref<void()> restore_capture) {
+    Expected<WorldSession::CandidateTurn> WorldSession::advanceCandidate(const bool closing, GameSession &session) {
         // Checkpoint retirement has no candidate bundle or renderer rollback.
         if (m_job->checkpointJob()) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_job->update(true));
             const auto view = m_job->view();
             if (view.m_state == colony::EWorldJobState::prepared) {
-                restore_capture();
+                session.restoreCapture(*m_job);
+                session.restoreCapturePause();
                 m_modal = false;
                 return CandidateTurn{.m_job = view, .m_capture = CaptureStep::checkpoint_complete};
             }
@@ -665,7 +681,7 @@ namespace pP::game {
             // Staging stays prepared across upload retries, but the driver
             // returns to the session on the first prepared turn only.
             if (not session.driver()) {
-                restore_capture();
+                session.restoreCapture(*m_job);
             }
 
             if (view.m_error) {
@@ -827,7 +843,7 @@ namespace pP::game {
                                  ? std::error_code{}
                                  : std::make_error_code(std::errc::state_not_recoverable));
 
-        const auto previous = facts(session.driverReady(), driver and driver->paused());
+        const auto previous = facts(session);
         const bool capture = driver and not m_documents.exiting();
         if (capture) {
             PPR_RETURN_ERROR_ON_FAIL(

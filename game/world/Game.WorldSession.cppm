@@ -6,6 +6,7 @@ import engine.core;
 import engine.app;
 import engine.sim;
 import game.colony.driver;
+import game.colony.checkpoint;
 import game.colony.matter;
 import :world_job;
 import :session_service;
@@ -288,12 +289,12 @@ namespace pP::game {
         [[nodiscard]] GridWorldIdentity identity() const noexcept {
             return identity(m_view.m_id);
         }
-        [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
         [[nodiscard]] std::error_code settlePresentation(
             const RenderFrameResult &frame, u64 reservation_epoch, GameSession &session);
-        void beginPreview(SessionWorldFacts previous, Preview preview);
+        [[nodiscard]] std::error_code requestPreview(GameSession &session, Preview preview);
+        [[nodiscard]] std::error_code requestCheckpoint(GameSession &session, colony::WorldCheckpointSlot slot);
         [[nodiscard]] std::error_code requestReplacement(
-            u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
+            u64 seed, GameSession &session, u64 reservation_epoch, const ITimerClock &clock,
             colony::WorldJob::Prepare recover);
 
         enum class CaptureStep : u8 {
@@ -317,10 +318,8 @@ namespace pP::game {
             retained
         };
         /// A resident game or the Workshop can consume a settled candidate.
-        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view);
-        /// restore_capture synchronously takes the frozen driver before staging can be discarded.
-        [[nodiscard]] Expected<CandidateTurn> advanceCandidate(
-            bool closing, GameSession &session, std23::function_ref<void()> restore_capture);
+        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view, GameSession &session);
+        [[nodiscard]] Expected<CandidateTurn> advanceCandidate(bool closing, GameSession &session);
         void queueCandidate(bool prepared);
         [[nodiscard]] std::error_code submitCommand(bool closing, GameSession &session, WorldUpload::Submit send);
 
@@ -380,6 +379,7 @@ namespace pP::game {
         [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
             bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
+        [[nodiscard]] SessionWorldFacts facts(const GameSession &session) const noexcept;
         void beginCandidate(u64 generation);
         [[nodiscard]] bool replacementCommitted() const noexcept;
         void restoreFacts(const SessionWorldFacts &facts) noexcept;

@@ -148,14 +148,12 @@ namespace demo {
             m_tools.clearControlInput();
             cancelToolGesture_();
 
-            const auto previous = currentWorldFacts_();
-            const game::WorldSession::Preview preview{
-                mode, m_tools.m_ui_state.m_temperature_min_k, m_tools.m_ui_state.m_temperature_max_k};
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_session.preview(*m_world.m_job, preview.m_mode, preview.m_minimum, preview.m_maximum));
+                Demo,
+                m_world.requestPreview(
+                    m_session, {mode, m_tools.m_ui_state.m_temperature_min_k, m_tools.m_ui_state.m_temperature_max_k}));
 
-            m_world.beginPreview(previous, preview);
-            m_presentation.deferGridAcks(previous.m_world.m_world_generation);
+            m_presentation.deferGridAcks(m_world.identity().m_world_generation);
             return {};
         }
 
@@ -192,10 +190,9 @@ namespace demo {
             clearToolGesture_();
 
             const auto generation = m_session.driver()->worldGeneration();
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, std::move(*slot)));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.requestCheckpoint(m_session, std::move(*slot)));
 
             m_presentation.deferGridAcks(generation);
-            m_world.m_modal = true;
             return {};
         }
 
@@ -297,18 +294,13 @@ namespace demo {
         [[nodiscard]] std::error_code requestWorld_(const u64 seed, colony::WorldJob::Prepare recover = {}) {
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_world.requestReplacement(
-                          seed, m_session.driver(), m_session.driverReady(), reservationEpoch_(), *m_observation_clock,
-                          std::move(recover)));
+                          seed, m_session, reservationEpoch_(), *m_observation_clock, std::move(recover)));
 
             m_tools.clearControlInput();
             cancelToolGesture_();
             m_tools.clearAgentSelection();
             m_tools.m_ui_state.m_pinned.reset();
             return {};
-        }
-
-        [[nodiscard]] game::SessionWorldFacts currentWorldFacts_() const noexcept {
-            return m_world.facts(m_session.driverReady(), m_session.driver() and m_session.driver()->paused());
         }
 
 
@@ -406,23 +398,19 @@ namespace demo {
                 [this](const auto &command) { return submitGridWorld(command); });
         }
 
-        void resumeCapturedWorld_() {
-            m_session.restoreCapture(*m_world.m_job);
-            m_simulation.suspend();
-
-            m_presentation.resumeGridAcks(*m_session.driver());
-            m_tools.clearControlInput();
-        }
-
         [[nodiscard]] std::error_code advanceWorldJob_() {
-            const auto turn = m_world.advanceCandidate(
-                m_close_requested.load(std::memory_order_acquire), m_session, [this] { resumeCapturedWorld_(); });
+            const auto turn = m_world.advanceCandidate(m_close_requested.load(std::memory_order_acquire), m_session);
             PPR_RETURN_ERROR_ON_FAIL(Demo, turn);
+
+            if (m_session.driver() and m_presentation.deferringGridAcks()) {
+                m_simulation.suspend();
+                m_presentation.resumeGridAcks(*m_session.driver());
+                m_tools.clearControlInput();
+            }
 
             const auto &view = turn->m_job;
             using Capture = game::WorldSession::CaptureStep;
             if (turn->m_capture == Capture::checkpoint_complete) {
-                m_session.restoreCapturePause();
                 if (view.m_error) {
                     m_tools.m_notices.notice("World save was not confirmed.", view.m_error);
                 } else {
@@ -485,45 +473,42 @@ namespace demo {
             m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared);
             PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
 
-            if (m_world.jobSettled()) {
-                if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_open) {
-                    if (m_session.driver()) {
-                        cancelToolGesture_();
-                        m_tools.clearAgentSelection();
-                        const auto disposed = m_session.advanceDisposal(*m_world.m_job);
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, disposed);
-                        if (not *disposed) {
-                            return {};
-                        }
-                    } else {
-                        m_defer_close.store(false, std::memory_order_release);
-                        requestExit();
-                    }
-                } else if (m_session.driver() or m_world.m_workshop_open) {
-                    using Finish = game::WorldSession::CandidateFinish;
-                    const auto finish = m_world.finishCandidate(view);
-                    if (finish == Finish::none) {
-                        return {};
-                    }
+            if (not m_world.jobSettled()) {
+                return {};
+            }
 
-                    if (finish == Finish::preview) {
-                        m_session.restoreCapturePause();
-                        if (not view.unsuccessful()) {
-                            m_tools.clearControlInput();
-                            return {};
-                        }
-
-                        m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
-                        m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_preview.m_minimum;
-                        m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_preview.m_maximum;
-                    }
-
-                    if (view.m_error == std::errc::operation_canceled) {
-                        m_tools.setStatus("World preparation cancelled; current world retained.");
-                    } else if (view.m_error) {
-                        m_tools.m_notices.notice("World generation failed; current world retained", view.m_error);
-                    }
+            if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_open) {
+                if (m_session.driver()) {
+                    cancelToolGesture_();
+                    m_tools.clearAgentSelection();
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.advanceDisposal(*m_world.m_job));
+                } else {
+                    m_defer_close.store(false, std::memory_order_release);
+                    requestExit();
                 }
+                return {};
+            }
+
+            using Finish = game::WorldSession::CandidateFinish;
+            const auto finish = m_world.finishCandidate(view, m_session);
+            if (finish == Finish::none) {
+                return {};
+            }
+            if (finish == Finish::preview) {
+                if (not view.unsuccessful()) {
+                    m_tools.clearControlInput();
+                    return {};
+                }
+
+                m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
+                m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_preview.m_minimum;
+                m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_preview.m_maximum;
+            }
+
+            if (view.m_error == std::errc::operation_canceled) {
+                m_tools.setStatus("World preparation cancelled; current world retained.");
+            } else if (view.m_error) {
+                m_tools.m_notices.notice("World generation failed; current world retained", view.m_error);
             }
             return {};
         }
