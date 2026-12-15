@@ -331,13 +331,15 @@ namespace pP::game {
         void cancelCandidate() noexcept;
         enum class CandidateFinish : u8 {
             none,
+            close,
             preview,
             retained
         };
-        /// A resident game or the Workshop can consume a settled candidate.
-        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view, GameSession &session);
         [[nodiscard]] Expected<CandidateTurn> advanceCandidate(bool closing, GameSession &session);
-        void queueCandidate(bool prepared);
+        /// After publication effects, submit outstanding work and resolve close before modal settlement.
+        [[nodiscard]] Expected<CandidateFinish> finishCandidate(
+            const colony::WorldJobView &view, GameSession &session, const std::atomic<bool> &closing,
+            WorldUpload::Submit send);
         [[nodiscard]] std::error_code submitCommand(bool closing, GameSession &session, WorldUpload::Submit send);
 
         // ------------------------------------------------------------------
@@ -401,6 +403,7 @@ namespace pP::game {
         [[nodiscard]] bool replacementCommitted() const noexcept;
         void restoreFacts(const SessionWorldFacts &facts) noexcept;
         [[nodiscard]] std::error_code settleCandidate();
+        void queueCandidate(bool prepared);
         [[nodiscard]] Expected<bool> pollCandidate(bool closing);
         [[nodiscard]] Expected<ESessionWorldStep> advanceReplacement(
             u64 job, bool cancelling, colony::ColonyDriver *current, colony::MatterRuntime &runtime);

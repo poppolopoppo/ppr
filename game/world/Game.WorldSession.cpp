@@ -677,8 +677,21 @@ namespace pP::game {
         }
     }
 
-    WorldSession::CandidateFinish WorldSession::finishCandidate(
-        const colony::WorldJobView &view, GameSession &session) {
+    Expected<WorldSession::CandidateFinish> WorldSession::finishCandidate(
+        const colony::WorldJobView &view, GameSession &session, const std::atomic<bool> &closing,
+        const WorldUpload::Submit send) {
+        queueCandidate(view.m_state == colony::EWorldJobState::prepared);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldSessionLog, submitCommand(closing.load(std::memory_order_acquire), session, send));
+
+        if (not jobSettled()) {
+            return CandidateFinish::none;
+        }
+        // Submission can pump events. A newly latched close takes precedence over resuming play.
+        if (closing.load(std::memory_order_acquire) and not m_workshop_open) {
+            return CandidateFinish::close;
+        }
+
         if (not m_modal or (not session.driver() and not m_workshop_open)) {
             return CandidateFinish::none;
         }

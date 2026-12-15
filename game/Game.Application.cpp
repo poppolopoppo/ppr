@@ -354,12 +354,6 @@ namespace demo {
         // owned world command admission
         // ------------------------------------------------------------------
 
-        [[nodiscard]] std::error_code submitWorldCommand_() {
-            return m_world.submitCommand(
-                m_close_requested.load(std::memory_order_acquire), m_session,
-                [this](const auto &command) { return submitGridWorld(command); });
-        }
-
         [[nodiscard]] std::error_code advanceWorldJob_() {
             const auto turn = m_world.advanceCandidate(m_close_requested.load(std::memory_order_acquire), m_session);
             PPR_RETURN_ERROR_ON_FAIL(Demo, turn);
@@ -432,14 +426,15 @@ namespace demo {
                 m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
             }
 
-            m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
+            using Finish = game::WorldSession::CandidateFinish;
+            const auto finish = m_world.finishCandidate(
+                view, m_session, m_close_requested, [this](const auto &command) { return submitGridWorld(command); });
+            PPR_RETURN_ERROR_ON_FAIL(Demo, finish);
 
-            if (not m_world.jobSettled()) {
+            if (*finish == Finish::none) {
                 return {};
             }
-
-            if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_open) {
+            if (*finish == Finish::close) {
                 if (m_session.driver()) {
                     cancelToolGesture_();
                     m_tools.clearAgentSelection();
@@ -451,12 +446,7 @@ namespace demo {
                 return {};
             }
 
-            using Finish = game::WorldSession::CandidateFinish;
-            const auto finish = m_world.finishCandidate(view, m_session);
-            if (finish == Finish::none) {
-                return {};
-            }
-            if (finish == Finish::preview) {
+            if (*finish == Finish::preview) {
                 if (not view.unsuccessful()) {
                     m_tools.clearControlInput();
                     return {};
@@ -2728,7 +2718,9 @@ namespace demo {
 
             using Step = game::WorldSession::WorkshopStep;
             if (*step == Step::submit) {
-                return submitWorldCommand_();
+                return m_world.submitCommand(
+                    m_close_requested.load(std::memory_order_acquire), m_session,
+                    [this](const auto &command) { return submitGridWorld(command); });
             }
             if (*step == Step::finish) {
                 return finishWorkshop_();
