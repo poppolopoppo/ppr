@@ -355,7 +355,7 @@ namespace demo {
 
             if (m_session.driver() and not boundary) {
                 FrameOffer offer{NoWorldScreen{ENoWorldReason::loading}};
-                if (const auto writer = m_session.m_matter_runtime.worldWriterTicket()) {
+                if (const auto writer = m_session.worldWriterTicket()) {
                     const auto world = m_session.driver()->matterStalled()
                                            ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
                                            : sealedWorldOffer(*writer);
@@ -407,7 +407,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code submitWorldCommand_() {
             return m_world.submitCommand(
-                m_close_requested.load(std::memory_order_acquire), m_session.driver(), m_session.m_matter_runtime,
+                m_close_requested.load(std::memory_order_acquire), m_session,
                 [this](const auto &command) { return submitGridWorld(command); });
         }
 
@@ -421,8 +421,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code advanceWorldJob_() {
             const auto turn = m_world.advanceCandidate(
-                m_close_requested.load(std::memory_order_acquire), m_session.driver(), m_session.m_matter_runtime,
-                [this] { resumeCapturedWorld_(); });
+                m_close_requested.load(std::memory_order_acquire), m_session, [this] { resumeCapturedWorld_(); });
             PPR_RETURN_ERROR_ON_FAIL(Demo, turn);
 
             const auto &view = turn->m_job;
@@ -2986,7 +2985,7 @@ namespace demo {
             }
 
             const auto action = m_world.advanceWorkshopReturn(
-                m_session.driver(), m_session.m_matter_runtime, m_close_requested.load(std::memory_order_acquire),
+                m_session, m_close_requested.load(std::memory_order_acquire),
                 [this] { return restoreWorkshopCamera_(); });
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
             if (*action == game::WorldSession::WorkshopReturn::wait) {
@@ -4183,8 +4182,7 @@ namespace demo {
                 m_automation.m_acceptance.observe(result);
             }
 
-            m_tools.m_notices.retainError(m_world.settlePresentation(
-                result, reservationEpoch_(), m_session.driver(), m_session.m_matter_runtime));
+            m_tools.m_notices.retainError(m_world.settlePresentation(result, reservationEpoch_(), m_session));
 
             if (m_diagnostics.m_worldgen_report and m_world.m_frame_presented) {
                 m_diagnostics.observeWorld(m_observation_clock->now());
@@ -4491,7 +4489,7 @@ namespace demo {
             const auto boundary = m_session.driver()->presentationBoundary();
             const bool reuse = canReuseScene_(*driver);
             if (not boundary) {
-                const auto writer = m_session.m_matter_runtime.worldWriterTicket();
+                const auto writer = m_session.worldWriterTicket();
                 auto &grid = gridStageForProvisioning();
                 if (not writer or
                     not driver->physicsPending() or

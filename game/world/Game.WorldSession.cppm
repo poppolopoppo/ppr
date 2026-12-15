@@ -271,8 +271,7 @@ namespace pP::game {
         }
         [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
         [[nodiscard]] std::error_code settlePresentation(
-            const RenderFrameResult &frame, u64 reservation_epoch, colony::ColonyDriver *current,
-            colony::MatterRuntime &runtime);
+            const RenderFrameResult &frame, u64 reservation_epoch, GameSession &session);
         void beginPreview(SessionWorldFacts previous, Preview preview);
         [[nodiscard]] std::error_code requestReplacement(
             u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
@@ -302,11 +301,9 @@ namespace pP::game {
         [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view);
         /// restore_capture synchronously takes the frozen driver before staging can be discarded.
         [[nodiscard]] Expected<CandidateTurn> advanceCandidate(
-            bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime,
-            std23::function_ref<void()> restore_capture);
+            bool closing, GameSession &session, std23::function_ref<void()> restore_capture);
         void queueCandidate(bool prepared);
-        [[nodiscard]] std::error_code submitCommand(
-            bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime, WorldUpload::Submit send);
+        [[nodiscard]] std::error_code submitCommand(bool closing, GameSession &session, WorldUpload::Submit send);
 
         // ------------------------------------------------------------------
         // Workshop preview publication and game picture restoration
@@ -346,8 +343,7 @@ namespace pP::game {
             edit
         };
         [[nodiscard]] Expected<WorkshopReturn> advanceWorkshopReturn(
-            colony::ColonyDriver *current, colony::MatterRuntime &runtime, bool closing,
-            std23::function_ref<std::error_code()> restore_camera);
+            GameSession &session, bool closing, std23::function_ref<std::error_code()> restore_camera);
 
     private:
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};

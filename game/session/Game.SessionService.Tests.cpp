@@ -215,9 +215,11 @@ namespace pP::game::tests::detail {
     // Runtime startup and terminal collection
     // ------------------------------------------------------------------
 
-    void startInlineRuntime(GameSession &session, const bool cancel) {
+    colony::MatterRuntime &startInlineRuntime(GameSession &session, const bool cancel) {
         // An inline drain uses the same completion protocol without a device.
+        colony::MatterRuntime *owner{};
         PPR_TEST_ASSERT(not session.startRuntime([&](colony::MatterRuntime &runtime) {
+            owner = &runtime;
             auto request = runtime.beginDrain();
             PPR_TEST_ASSERT(request.has_value());
             if (cancel) {
@@ -225,6 +227,15 @@ namespace pP::game::tests::detail {
             }
             return request;
         }));
+        PPR_TEST_ASSERT(owner);
+        return *owner;
+    }
+
+    colony::MatterRuntime &readyInlineRuntime(GameSession &session) {
+        auto &runtime = startInlineRuntime(session, false);
+        const auto ready = session.advanceRuntime();
+        PPR_TEST_ASSERT(ready and *ready and not session.runtimePending());
+        return runtime;
     }
 
     PPR_UNIT_TEST (session_startup_collects_once_and_leaves_later_requests_to_their_owner) {
@@ -235,25 +246,24 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(session.startRuntime(reject) == std::errc::not_connected);
 
         for (const bool cancel: {true, false}) {
-            startInlineRuntime(session, cancel);
+            auto &runtime = startInlineRuntime(session, cancel);
             PPR_TEST_ASSERT(session.startRuntime(reject) == std::errc::device_or_resource_busy);
 
-            const auto ready = session.advanceRuntime();
+            const auto initialized = session.advanceRuntime();
+            PPR_TEST_ASSERT(not session.runtimePending());
             if (cancel) {
-                PPR_TEST_ASSERT(not ready and ready.error() == std::errc::operation_canceled);
-            } else {
-                PPR_TEST_ASSERT(ready and *ready);
+                PPR_TEST_ASSERT(not initialized and initialized.error() == std::errc::operation_canceled);
+                continue;
             }
-            PPR_TEST_ASSERT(not session.m_matter_runtime.requestPending());
-        }
+            PPR_TEST_ASSERT(initialized and *initialized);
 
-        auto &runtime = session.m_matter_runtime;
-        const auto later = runtime.beginDrain();
-        PPR_TEST_ASSERT(later.has_value());
-        const auto ready = session.advanceRuntime();
-        PPR_TEST_ASSERT(ready and *ready and runtime.requestPending());
-        const auto completion = runtime.advance(*later);
-        PPR_TEST_ASSERT(completion and *completion and (**completion).m_execution.m_ran);
+            const auto later = runtime.beginDrain();
+            PPR_TEST_ASSERT(later.has_value());
+            const auto ready = session.advanceRuntime();
+            PPR_TEST_ASSERT(ready and *ready and runtime.requestPending());
+            const auto completion = runtime.advance(*later);
+            PPR_TEST_ASSERT(completion and *completion and (**completion).m_execution.m_ran);
+        }
     };
 
     PPR_UNIT_TEST (session_shutdown_requires_execution_of_the_outstanding_request) {
@@ -263,7 +273,7 @@ namespace pP::game::tests::detail {
 
             const auto result = session.settleDeviceWork(
                 nullptr, [] { return std::make_error_code(std::errc::operation_not_permitted); });
-            PPR_TEST_ASSERT(not session.m_matter_runtime.requestPending());
+            PPR_TEST_ASSERT(not session.runtimePending());
             if (cancel) {
                 PPR_TEST_ASSERT(result.m_disposition == GpuQuiescence::kUnknown);
                 PPR_TEST_ASSERT(result.m_error == std::errc::operation_canceled);
@@ -280,7 +290,7 @@ namespace pP::game::tests::detail {
         deliveries.emplace_back(SessionWorldAction{11u, ui::EWorldAction::cancel});
         session.retain(std::move(deliveries));
 
-        auto &runtime = session.m_matter_runtime;
+        auto &runtime = readyInlineRuntime(session);
         std::optional<colony::MatterRequest> request;
         const auto apply = [&](const SessionDelivery &) -> std::error_code {
             auto drain = runtime.beginDrain();
@@ -1104,7 +1114,7 @@ namespace pP::game::tests::detail {
         retained.emplace_back(GridWorldResult{.m_sequence = 3u});
         session.retain(std::move(retained));
 
-        auto &runtime = session.m_matter_runtime;
+        auto &runtime = readyInlineRuntime(session);
         auto drain = runtime.beginDrain();
         PPR_TEST_ASSERT(drain.has_value());
 

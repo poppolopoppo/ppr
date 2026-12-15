@@ -166,15 +166,17 @@ export namespace pP::game {
     // ------------------------------------------------------------------
 
     class GameSession {
+        friend struct WorldSession;
+
         std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
         Array<SessionDelivery> m_retained_deliveries{}, m_frame_acknowledgments{};
         std::size_t m_delivery_cursor{};
         std::optional<colony::MatterRequest> m_startup{};
+        colony::MatterRuntime m_matter_runtime{};
 
         [[nodiscard]] std::error_code capture_(std23::function_ref<std::error_code()> admit);
 
     public:
-        colony::MatterRuntime m_matter_runtime{};
         game::SessionService m_service{};
 
         /// The host supplies device dependencies synchronously. Only the session
@@ -274,6 +276,9 @@ export namespace pP::game {
         [[nodiscard]] Expected<bool> advanceCaptureResume();
         [[nodiscard]] bool runtimePending() const noexcept {
             return m_resume_matter or m_matter_runtime.requestPending();
+        }
+        [[nodiscard]] auto worldWriterTicket() const noexcept {
+            return m_matter_runtime.worldWriterTicket();
         }
         [[nodiscard]] std::error_code preview(
             colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);

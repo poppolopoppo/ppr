@@ -366,8 +366,7 @@ namespace pP::game {
     }
 
     std::error_code WorldSession::settlePresentation(
-        const RenderFrameResult &frame, const u64 reservation_epoch, colony::ColonyDriver *const current,
-        colony::MatterRuntime &runtime) {
+        const RenderFrameResult &frame, const u64 reservation_epoch, GameSession &session) {
         if (not frame.m_presented or
             frame.m_error or
             frame.m_dropped or
@@ -377,9 +376,10 @@ namespace pP::game {
             return {};
         }
 
+        auto *const current = session.driver();
         if (m_transition.m_phase == ESessionWorldPhase::awaiting_presentation) {
             const auto step = advanceSessionWorldTransition(
-                m_transition, current, nullptr, runtime, {.m_frame = &frame});
+                m_transition, current, nullptr, session.m_matter_runtime, {.m_frame = &frame});
             PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, step);
             if (*step == ESessionWorldStep::finish) {
                 m_frame_presented = true;
@@ -643,8 +643,7 @@ namespace pP::game {
     }
 
     Expected<WorldSession::CandidateTurn> WorldSession::advanceCandidate(
-        const bool closing, colony::ColonyDriver *const current, colony::MatterRuntime &runtime,
-        const std23::function_ref<void()> restore_capture) {
+        const bool closing, GameSession &session, const std23::function_ref<void()> restore_capture) {
         // Checkpoint retirement has no candidate bundle or renderer rollback.
         if (m_job->checkpointJob()) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_job->update(true));
@@ -665,7 +664,7 @@ namespace pP::game {
         if (m_preview_job and view.m_state == colony::EWorldJobState::prepared) {
             // Staging stays prepared across upload retries, but the driver
             // returns to the session on the first prepared turn only.
-            if (not current) {
+            if (not session.driver()) {
                 restore_capture();
             }
 
@@ -699,7 +698,7 @@ namespace pP::game {
             return CandidateTurn{view};
         }
 
-        const auto step = advanceReplacement(view.m_id, *cancelling, current, runtime);
+        const auto step = advanceReplacement(view.m_id, *cancelling, session.driver(), session.m_matter_runtime);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, step);
         return CandidateTurn{view, *step};
     }
@@ -762,8 +761,7 @@ namespace pP::game {
     }
 
     std::error_code WorldSession::submitCommand(
-        const bool closing, colony::ColonyDriver *const current, colony::MatterRuntime &runtime,
-        const WorldUpload::Submit send) {
+        const bool closing, GameSession &session, const WorldUpload::Submit send) {
         const bool replacement = not m_preview_job and not m_staged.m_frame;
         if (replacement and
             m_upload.pending(EGridWorldCommand::activate) and
@@ -784,7 +782,8 @@ namespace pP::game {
         m_workshop_game_particles.reset();
         if (replacement) {
             const auto step = advanceSessionWorldTransition(
-                m_transition, current, m_job->preparedDriver(), runtime, {.m_activation_admitted = true});
+                m_transition, session.driver(), m_job->preparedDriver(), session.m_matter_runtime,
+                {.m_activation_admitted = true});
             PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, step);
         }
 
@@ -1003,11 +1002,11 @@ namespace pP::game {
     }
 
     Expected<WorldSession::WorkshopReturn> WorldSession::advanceWorkshopReturn(
-        colony::ColonyDriver *const current, colony::MatterRuntime &runtime, const bool closing,
-        const std23::function_ref<std::error_code()> restore_camera) {
+        GameSession &session, const bool closing, const std23::function_ref<std::error_code()> restore_camera) {
+        auto *const current = session.driver();
         if (current and m_transition.m_phase != ESessionWorldPhase::complete) {
             const auto step = advanceSessionWorldTransition(
-                m_transition, current, nullptr, runtime, {.m_world = identity()});
+                m_transition, current, nullptr, session.m_matter_runtime, {.m_world = identity()});
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, step);
             if (*step == ESessionWorldStep::render_return) {
                 m_published = true;
