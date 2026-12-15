@@ -2629,14 +2629,13 @@ namespace demo {
                 return {};
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_diagnostics.pollProfileSdkOperation(renderLane()));
-            admitProfileSdkOperation_();
+            auto result = m_diagnostics.advanceSdk(renderLane());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, result);
 
             using Operation = game::EProfileCaptureSdkOperation;
-            if (m_diagnostics.m_profile_sdk_completed_operation) {
-                const Operation operation = *m_diagnostics.m_profile_sdk_completed_operation;
-                const std::error_code error = m_diagnostics.m_profile_sdk_result;
-                m_diagnostics.m_profile_sdk_completed_operation.reset();
+            if (*result) {
+                const auto operation = (**result).m_operation;
+                const auto error = (**result).m_error;
                 if (error and error != std::errc::not_connected) {
                     PPR_LOG(
                         Demo, warning, "acceptance trace SDK operation failed",
@@ -2655,12 +2654,12 @@ namespace demo {
                 }
             }
 
-            if (m_diagnostics.m_profile_sdk_requested or m_diagnostics.m_profile_sdk_inflight) {
+            if (m_diagnostics.sdkPending()) {
                 return {};
             }
 
             if (*m_automation.m_acceptance_trace != Operation::start_trace or m_automation.m_acceptance.stationary()) {
-                m_diagnostics.m_profile_sdk_requested = m_automation.m_acceptance_trace;
+                requestProfileSdk_(*m_automation.m_acceptance_trace);
             }
             return {};
         }
@@ -2674,10 +2673,17 @@ namespace demo {
                 m_diagnostics.m_profile_backend_noted = true;
                 m_diagnostics.m_profile_capture->noteBackend(profileCaptureBackend_(), now);
             }
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_diagnostics.pollProfileSdkOperation(renderLane()));
-            admitProfileSdkOperation_();
+            auto result = m_diagnostics.advanceSdk(renderLane());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, result);
 
-            const game::ProfileCaptureObservation observation = buildProfileCaptureObservation_();
+            auto observation = buildProfileCaptureObservation_();
+            if (*result) {
+                observation.m_sdk_operation_completed = true;
+                observation.m_sdk_operation = (**result).m_operation;
+                observation.m_sdk_operation_error = (**result).m_error;
+                observation.m_sdk_status = std::move((**result).m_status);
+            }
+
             auto action = m_diagnostics.m_profile_capture->advance(observation, now);
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
             if (action and action->has_value()) {
@@ -2728,14 +2734,6 @@ namespace demo {
 
             observation.m_settings = profileCaptureSettings_();
 
-            if (m_diagnostics.m_profile_sdk_completed_operation) {
-                observation.m_sdk_operation_completed = true;
-                observation.m_sdk_operation = *m_diagnostics.m_profile_sdk_completed_operation;
-                observation.m_sdk_operation_error = m_diagnostics.m_profile_sdk_result;
-                observation.m_sdk_status = m_diagnostics.m_profile_sdk_status;
-                m_diagnostics.m_profile_sdk_completed_operation.reset();
-            }
-
             observation.m_close_requested = m_close_requested.load(std::memory_order_acquire);
             observation.m_shutdown_error = m_tools.m_input_error;
             return observation;
@@ -2771,66 +2769,11 @@ namespace demo {
             return settings;
         }
 
-        /// Admits the driver's requested vendor operation on the render lane.
-        /// Rejection is retried on a later turn; the driver is never blocked
-        /// waiting for lane capacity.
-        void admitProfileSdkOperation_() {
-            if (not m_diagnostics.m_profile_sdk_requested or
-                m_diagnostics.m_profile_sdk_inflight or
-                not m_diagnostics.m_profile_sdk) {
-                return;
-            }
-
-            const game::EProfileCaptureSdkOperation operation = *m_diagnostics.m_profile_sdk_requested;
-            auto work = std::make_unique<RenderLaneOperation>([this, operation]() -> std::error_code {
-                rhi::ICommandQueue *const queue = getRenderer().graphicsQueue();
-                if (queue == nullptr) {
-                    return std::make_error_code(std::errc::not_connected);
-                }
-
-                switch (operation) {
-                    case game::EProfileCaptureSdkOperation::initialize:
-                        return m_diagnostics.m_profile_sdk->initialize();
-                    case game::EProfileCaptureSdkOperation::activate:
-                        return m_diagnostics.m_profile_sdk->activate(
-                            rhi::getNativeQueueObject(*queue), profileCaptureBackend_());
-                    case game::EProfileCaptureSdkOperation::start_trace:
-                        return m_diagnostics.m_profile_sdk->startTrace();
-                    case game::EProfileCaptureSdkOperation::poll: {
-                        game::ProfileCaptureSdkStatus status{};
-                        const std::error_code result = m_diagnostics.m_profile_sdk->poll(status);
-                        m_diagnostics.m_profile_sdk_status = std::move(status);
-                        return result;
-                    }
-                    case game::EProfileCaptureSdkOperation::none:
-                        return std::make_error_code(std::errc::invalid_argument);
-                }
-                return {};
-            });
-
-            RenderLane *const lane = renderLane();
-            if (lane == nullptr) {
-                m_diagnostics.m_profile_sdk_requested.reset();
-                m_diagnostics.m_profile_sdk_result = std::make_error_code(std::errc::not_connected);
-                m_diagnostics.m_profile_sdk_completed_operation = operation;
-                return;
-            }
-
-            auto ticket = lane->tryBeginOperation(work);
-            if (not ticket) {
-                if (ticket.error() == std::errc::device_or_resource_busy) {
-                    return;
-                }
-
-                m_diagnostics.m_profile_sdk_requested.reset();
-                m_diagnostics.m_profile_sdk_result = ticket.error();
-                m_diagnostics.m_profile_sdk_completed_operation = operation;
-                return;
-            }
-
-            m_diagnostics.m_profile_sdk_ticket = *ticket;
-            m_diagnostics.m_profile_sdk_inflight = operation;
-            m_diagnostics.m_profile_sdk_requested.reset();
+        void requestProfileSdk_(const game::EProfileCaptureSdkOperation operation) {
+            const auto backend = operation == game::EProfileCaptureSdkOperation::activate
+                                     ? profileCaptureBackend_()
+                                     : game::EProfileCaptureBackend::unsupported;
+            m_diagnostics.requestSdk(operation, getRenderer(), backend);
         }
 
 
@@ -2840,8 +2783,8 @@ namespace demo {
                     std::ignore = pauseProfileCaptureBeforeTick_();
                     break;
                 case game::EProfileCaptureActionKind::sdk_operation:
-                    m_diagnostics.m_profile_sdk_requested = action.m_operation;
-                    admitProfileSdkOperation_();
+                    requestProfileSdk_(action.m_operation);
+                    m_diagnostics.admitSdk(renderLane());
                     break;
                 case game::EProfileCaptureActionKind::quit:
                     // Ordinary graceful application quit, the same path used by
@@ -4507,9 +4450,16 @@ namespace demo {
 
             m_defer_close.store(false, std::memory_order_release);
 
+            std::error_code first{};
+            PPR_RETAIN_ERROR_ON_FAIL(Demo, first, m_diagnostics.settleSdk(renderLane()));
+            if (m_diagnostics.sdkPending()) {
+                return {.m_disposition = GpuQuiescence::kUnknown, .m_error = first};
+            }
+
             const auto result = m_world.settleDeviceWork(m_session, [this] { return collectOwnedDeviceWait_(); });
+            PPR_RETAIN_ERROR_ON_FAIL(Demo, first, result.m_error);
             m_owned_device_settled = result.m_disposition == GpuQuiescence::kIdleProven;
-            return result;
+            return {.m_disposition = result.m_disposition, .m_error = first};
         }
 
         [[nodiscard]] std::error_code shutdown() override {

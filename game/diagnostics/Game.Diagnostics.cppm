@@ -164,12 +164,6 @@ namespace pP::game {
         std::unique_ptr<game::ProfileCapture> m_profile_capture{};
         std::unique_ptr<game::IProfileCaptureSdk> m_profile_sdk{};
         std::filesystem::path m_profile_output{};
-        std::optional<RenderLaneOperationTicket> m_profile_sdk_ticket{};
-        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_requested{};
-        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_inflight{};
-        std::optional<game::EProfileCaptureSdkOperation> m_profile_sdk_completed_operation{};
-        game::ProfileCaptureSdkStatus m_profile_sdk_status{};
-        std::error_code m_profile_sdk_result{};
         game::ProfileFrames m_profile_frames{};
         u64 m_profile_last_tick{};
         float m_main_ms_last{0.0f};
@@ -181,9 +175,26 @@ namespace pP::game {
         mutable std::atomic<bool> m_capture_deferred{};
         bool m_inspection_capture_requested{};
 
-        [[nodiscard]] std::error_code pollProfileSdkOperation(RenderLane *const lane);
+        struct SdkResult {
+            ProfileCaptureSdkStatus m_status{};
+            std::error_code m_error{};
+            EProfileCaptureSdkOperation m_operation{EProfileCaptureSdkOperation::none};
+        };
+
+        void requestSdk(EProfileCaptureSdkOperation operation, Renderer &renderer, EProfileCaptureBackend backend);
+        void admitSdk(RenderLane *lane);
+        [[nodiscard]] Expected<std::optional<SdkResult>> advanceSdk(RenderLane *lane);
+        /// A still-pending ticket after settlement means callback access is unproven.
+        [[nodiscard]] std::error_code settleSdk(RenderLane *lane);
+        [[nodiscard]] bool sdkPending() const noexcept {
+            return m_sdk_result.m_operation != EProfileCaptureSdkOperation::none;
+        }
 
     private:
+        SdkResult m_sdk_result{};
+        std::unique_ptr<RenderLaneOperation> m_sdk_work{};
+        std::optional<RenderLaneOperationTicket> m_sdk_ticket{};
+
         struct WorldgenPhaseObservation {
             u64 m_updates{}, m_presentations{};
             TimeSpan m_max_update_gap{}, m_max_update_work{}, m_max_presentation_gap{};

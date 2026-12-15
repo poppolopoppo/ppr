@@ -3,6 +3,7 @@ module;
 
 module game.application;
 import :diagnostics;
+import engine.rhi;
 import std;
 
 namespace pP::game {
@@ -730,36 +731,104 @@ namespace pP::game {
     }
 
     // ------------------------------------------------------------------
-    // Profile operation completion
+    // Profile SDK admission and completion
     // ------------------------------------------------------------------
 
-    [[nodiscard]] std::error_code GameDiagnostics::pollProfileSdkOperation(RenderLane *const lane) {
-        if (not m_profile_sdk_ticket or not m_profile_sdk_inflight) {
-            return {};
+    void GameDiagnostics::requestSdk(
+        const EProfileCaptureSdkOperation operation, Renderer &renderer, const EProfileCaptureBackend backend) {
+        using Operation = EProfileCaptureSdkOperation;
+        PPR_ASSERT(m_profile_sdk and not sdkPending() and operation != Operation::none);
+
+        m_sdk_result.m_operation = operation;
+        m_sdk_work = std::make_unique<RenderLaneOperation>([this, &renderer, operation, backend]() -> std::error_code {
+            auto *const queue = renderer.graphicsQueue();
+            if (not queue) {
+                return std::make_error_code(std::errc::not_connected);
+            }
+
+            switch (operation) {
+                case Operation::initialize: return m_profile_sdk->initialize();
+                case Operation::activate: return m_profile_sdk->activate(rhi::getNativeQueueObject(*queue), backend);
+                case Operation::start_trace: return m_profile_sdk->startTrace();
+                case Operation::poll: return m_profile_sdk->poll(m_sdk_result.m_status);
+                case Operation::none: return std::make_error_code(std::errc::invalid_argument);
+            }
+            std::unreachable();
+        });
+    }
+
+    void GameDiagnostics::admitSdk(RenderLane *const lane) {
+        if (not m_sdk_work) {
+            return;
         }
 
-        auto completion = lane->takeOperation(*m_profile_sdk_ticket);
-        if (not completion) {
-            m_profile_sdk_ticket.reset();
-            m_profile_sdk_inflight.reset();
-            return completion.error();
+        auto ticket = lane ? lane->tryBeginOperation(m_sdk_work)
+                           : Expected<RenderLaneOperationTicket>{
+                                 std::unexpected{std::make_error_code(std::errc::not_connected)}};
+        if (ticket) {
+            m_sdk_ticket = std::move(*ticket);
+        } else if (ticket.error() != std::errc::device_or_resource_busy) {
+            m_sdk_work.reset();
+            m_sdk_result.m_error = ticket.error();
+        }
+    }
+
+    Expected<std::optional<GameDiagnostics::SdkResult>> GameDiagnostics::advanceSdk(RenderLane *const lane) {
+        if (not sdkPending()) {
+            return std::nullopt;
         }
 
-        if (not *completion) {
-            return {};
+        if (m_sdk_ticket) {
+            const auto completion = lane->takeOperation(*m_sdk_ticket);
+            if (not completion) {
+                return std::unexpected{completion.error()};
+            }
+            if (not *completion) {
+                return std::nullopt;
+            }
+
+            m_sdk_ticket.reset();
+            const auto &done = **completion;
+            m_sdk_result.m_error = done.m_operation_error;
+            if (not m_sdk_result.m_error) {
+                m_sdk_result.m_error = done.m_ran ? done.m_transport_error
+                                                  : std::make_error_code(std::errc::operation_canceled);
+            }
+        } else {
+            admitSdk(lane);
+            if (m_sdk_work or m_sdk_ticket) {
+                return std::nullopt;
+            }
         }
 
-        m_profile_sdk_result = (**completion).m_operation_error;
-        if (not (**completion).m_ran and not m_profile_sdk_result) {
-            m_profile_sdk_result = std::make_error_code(std::errc::operation_canceled);
-        }
-        if ((**completion).m_transport_error and not m_profile_sdk_result) {
-            m_profile_sdk_result = (**completion).m_transport_error;
+        return std::exchange(m_sdk_result, {});
+    }
+
+    std::error_code GameDiagnostics::settleSdk(RenderLane *const lane) {
+        m_sdk_work.reset();
+        if (not m_sdk_ticket) {
+            return std::exchange(m_sdk_result, {}).m_error;
         }
 
-        m_profile_sdk_completed_operation = m_profile_sdk_inflight;
-        m_profile_sdk_ticket.reset();
-        m_profile_sdk_inflight.reset();
-        return {};
+        // Even a completed operation occupies the only lane slot until collected.
+        if (not lane) {
+            return std::make_error_code(std::errc::not_connected);
+        }
+        const auto cancelled = lane->cancelOperation(*m_sdk_ticket);
+        if (not cancelled) {
+            return cancelled.error();
+        }
+
+        const auto done = lane->waitOperation(*m_sdk_ticket);
+        if (not done) {
+            return done.error();
+        }
+
+        m_sdk_ticket.reset();
+        m_sdk_result = {};
+        if (*cancelled == ERenderLaneCancelDisposition::cancelled_before_run) {
+            return done->m_transport_error;
+        }
+        return done->m_operation_error ? done->m_operation_error : done->m_transport_error;
     }
 }
