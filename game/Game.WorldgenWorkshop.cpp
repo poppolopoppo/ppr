@@ -177,7 +177,6 @@ namespace pP::colony {
         std::unique_ptr<GridStagedFrame> m_stage{};
         std::string m_diagnostic_text{};
         std::error_code m_error{};
-        bool m_capture_pending{}, m_ready{};
     };
 
     // ------------------------------------------------------------------
@@ -458,125 +457,133 @@ namespace pP::colony {
     // nonblocking preparation and publication
     // ------------------------------------------------------------------
 
+    bool WorldgenWorkshop::matches_(const State &state) const {
+        if (not m_session or
+            not state.m_request.m_snapshot or
+            state.m_request.m_id != m_latest_request or
+            state.m_request.m_snapshot->m_revision != m_session->revision() or
+            not state.m_request.m_snapshot->m_source.sameMounts(m_session->draftSource())) {
+            return false;
+        }
+
+        if (m_live_enabled and m_live_spec and state.m_preview) {
+            // Validation resolved the requested profile to its qualified key.
+            const std::string_view qualified = state.m_request.m_spec.m_profile;
+            const std::string_view requested = m_live_spec->m_profile;
+            const bool world_matches = requested.find(':') != std::string_view::npos
+                                           ? requested == qualified
+                                           : m_session->draftSource().m_packs.size() == 1u and
+                                                 requested == qualified.substr(qualified.find(':') + 1u);
+
+            return world_matches and
+                   m_live_spec->m_seed == state.m_request.m_spec.m_seed and
+                   m_live_spec->m_biome == state.m_request.m_spec.m_biome and
+                   m_live_spec->m_origin == state.m_request.m_spec.m_origin and
+                   m_live_spec->m_mode == state.m_request.m_spec.m_mode and
+                   m_live_mode == state.m_request.m_mode;
+        }
+
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // image consumption and capture admission
+    // ------------------------------------------------------------------
+
+    void WorldgenWorkshop::advanceCapture_() {
+        const auto &state = m_running;
+        auto &error = state->m_error;
+        const bool current = not m_closing and matches_(*state);
+        if (m_images) {
+            if (not current) {
+                m_images->cancel();
+            }
+
+            if (not m_images->poll()) {
+                return;
+            }
+
+            auto images = std::move(*m_images);
+            m_images.reset();
+
+            try {
+                auto ready = images.take(state->m_diagnostics);
+                if (not ready) {
+                    error = ready.error();
+                } else if (not current) {
+                    error = std::make_error_code(std::errc::operation_canceled);
+                } else {
+                    error = state->m_preview->attachPresentation(
+                        std::move(*ready), asset::RequestGeneration{state->m_request.m_id});
+                }
+
+                state->m_diagnostic_text = state->m_diagnostics.format();
+            } catch (const std::bad_alloc &) {
+                error = std::make_error_code(std::errc::state_not_recoverable);
+                throw;
+            } catch (const std::system_error &exception) {
+                error = exception.code();
+            } catch (...) {
+                error = std::make_error_code(std::errc::state_not_recoverable);
+            }
+        }
+
+        if (error) {
+            return;
+        }
+        if (not current) {
+            error = std::make_error_code(std::errc::operation_canceled);
+            return;
+        }
+
+        // A full queue leaves the attached preview with this owner for retry.
+        auto task = m_pool.schedule(
+            [state](const IContext &) -> std::error_code {
+                const hal::ProfileScope scope{"Workshop.CaptureReadyPreview"};
+                auto stage = captureWorldgenPreviewPresentation(
+                    *state->m_preview, state->m_request.m_mode, state->m_request.m_id, *state->m_context);
+                PPR_RETURN_ERROR_ON_FAIL(Workshop, stage);
+
+                state->m_stage = std::make_unique<GridStagedFrame>(std::move(*stage));
+                return {};
+            },
+            std::nullopt, ParallelScheduler::drop_if_full);
+        if (task) {
+            m_task = std::move(*task);
+        } else if (task.error() != make_error_code(RawChannel::error_full)) {
+            error = task.error();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // request settlement and dispatch
+    // ------------------------------------------------------------------
+
+    bool WorldgenWorkshop::ready_() {
+        // Only inspect worker output after collecting its future. Between workers
+        // the main lane owns either the image request or an attached preview.
+        if (not m_task.valid() and not m_running->m_error) {
+            if (not m_images and not (m_running->m_preview and m_running->m_preview->m_presentation)) {
+                return true; // Image admission threw after collection; retry settlement.
+            }
+
+            advanceCapture_();
+        }
+
+        return m_task.valid() ? m_task.wait_for(std::chrono::seconds{0}) == std::future_status::ready
+                              : static_cast<bool>(m_running->m_error);
+    }
+
     std::error_code WorldgenWorkshop::update() {
         PPR_RETURN_ERROR_ON_FAIL(
             Workshop, m_pool.isWorkerThread() or parallel::backgroundPool().isWorkerThread()
                           ? std::make_error_code(std::errc::resource_deadlock_would_occur)
                           : std::error_code{});
 
-        const auto matches = [&](const State &state) {
-            if (not m_session or
-                not state.m_request.m_snapshot or
-                state.m_request.m_id != m_latest_request or
-                state.m_request.m_snapshot->m_revision != m_session->revision() or
-                not state.m_request.m_snapshot->m_source.sameMounts(m_session->draftSource())) {
-                return false;
-            }
-
-            if (m_live_enabled and m_live_spec and state.m_preview) {
-                // Owning copy: worlds() is a span view, so a string_view would
-                // dangle against -Wdangling-gsl analysis at this boundary.
-                const std::string qualified{state.m_preview->m_catalog->worlds().front().m_key};
-                const std::string_view requested = m_live_spec->m_profile;
-                const bool world_matches = requested.find(':') != std::string_view::npos
-                                               ? requested == qualified
-                                               : m_session->draftSource().m_packs.size() == 1u and
-                                                     requested == qualified.substr(qualified.find(':') + 1u);
-
-                return world_matches and
-                       m_live_spec->m_seed == state.m_request.m_spec.m_seed and
-                       m_live_spec->m_biome == state.m_request.m_spec.m_biome and
-                       m_live_spec->m_origin == state.m_request.m_spec.m_origin and
-                       m_live_spec->m_mode == state.m_request.m_spec.m_mode and
-                       m_live_mode == state.m_request.m_mode;
-            }
-
-            return true;
-        };
-
-        if (m_running and m_images) {
-            if (m_closing or not matches(*m_running)) {
-                m_images->cancel();
-            }
-
-            if (m_images->poll()) {
-                auto images = std::move(*m_images);
-                m_images.reset();
-
-                // Consumption may throw, including while merging diagnostics.
-                // A consumed request must already be terminal in that case.
-                m_running->m_ready = true;
-                try {
-                    auto ready = images.take(m_running->m_diagnostics);
-                    if (not ready) {
-                        m_running->m_error = ready.error();
-                    } else if (m_closing or not matches(*m_running)) {
-                        m_running->m_error = std::make_error_code(std::errc::operation_canceled);
-                    } else {
-                        const auto attached = m_running->m_preview->attachPresentation(
-                            std::move(*ready), asset::RequestGeneration{m_running->m_request.m_id});
-                        if (attached) {
-                            m_running->m_error = attached;
-                        } else {
-                            m_running->m_capture_pending = true;
-                            m_running->m_ready = false;
-                        }
-                    }
-
-                    m_running->m_diagnostic_text = m_running->m_diagnostics.format();
-                } catch (const std::bad_alloc &) {
-                    m_running->m_error = std::make_error_code(std::errc::state_not_recoverable);
-                    m_running->m_capture_pending = false;
-                    m_running->m_ready = true;
-                    throw;
-                } catch (const std::system_error &exception) {
-                    m_running->m_error = exception.code();
-                    m_running->m_capture_pending = false;
-                    m_running->m_ready = true;
-                } catch (...) {
-                    m_running->m_error = std::make_error_code(std::errc::state_not_recoverable);
-                    m_running->m_capture_pending = false;
-                    m_running->m_ready = true;
-                }
-            }
-        }
-
-        if (m_running and m_running->m_capture_pending) {
-            if (m_closing or not matches(*m_running)) {
-                m_running->m_error = std::make_error_code(std::errc::operation_canceled);
-                m_running->m_ready = true;
-                m_running->m_capture_pending = false;
-            } else {
-                const auto state = m_running;
-
-                auto task = m_pool.schedule(
-                    [state](const IContext &) -> std::error_code {
-                        const hal::ProfileScope scope{"Workshop.CaptureReadyPreview"};
-                        auto stage = captureWorldgenPreviewPresentation(
-                            *state->m_preview, state->m_request.m_mode, state->m_request.m_id, *state->m_context);
-                        PPR_RETURN_ERROR_ON_FAIL(Workshop, stage);
-
-                        state->m_stage = std::make_unique<GridStagedFrame>(std::move(*stage));
-                        return {};
-                    },
-                    std::nullopt, ParallelScheduler::drop_if_full);
-                if (task) {
-                    m_task = std::move(*task);
-                    m_running->m_capture_pending = false;
-                } else if (task.error() != make_error_code(RawChannel::error_full)) {
-                    m_running->m_error = task.error();
-                    m_running->m_ready = true;
-                    m_running->m_capture_pending = false;
-                }
-            }
-        }
-
-        if (m_running and (m_running->m_ready or (m_task.valid() and m_task.wait_for(std::chrono::seconds{0}) ==
-                                                                         std::future_status::ready))) {
+        if (m_running and ready_()) {
             const auto state = m_running;
             auto error = state->m_error;
             if (m_task.valid()) {
-                state->m_ready = true;
                 try {
                     error = m_task.get();
                 } catch (const std::bad_alloc &) {
@@ -592,7 +599,7 @@ namespace pP::colony {
             // Numerical workers never create or wait for image requests. This
             // external owner admits/polls images before dispatching CPU capture.
             if (not error and state->m_preview and not state->m_preview->m_presentation) {
-                if (m_closing or not matches(*state)) {
+                if (m_closing or not matches_(*state)) {
                     error = std::make_error_code(std::errc::operation_canceled);
                 } else {
                     auto images = ContentPresentationRequest::start(
@@ -602,7 +609,6 @@ namespace pP::colony {
                                                                      : nullptr);
                     if (images) {
                         m_images.emplace(std::move(*images));
-                        state->m_ready = false;
                         return {};
                     }
 
@@ -697,8 +703,7 @@ namespace pP::colony {
                     if (m_session and state->m_catalog and state->m_request.m_snapshot) {
                         (void) m_session->acceptValidation(state->m_request.m_snapshot->m_revision, state->m_catalog);
                     }
-                    const bool matching = matches(*state);
-                    if (state->m_preview and matching) {
+                    if (state->m_preview and matches_(*state)) {
                         if (state->m_world) {
                             m_world_cache = state->m_world;
                         }

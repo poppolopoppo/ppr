@@ -99,5 +99,8 @@ export namespace pP::colony {
         // admission:
         [[nodiscard]] std::error_code queue_(Request request);
         [[nodiscard]] bool explicitOperationPending_() const noexcept;
+        [[nodiscard]] bool matches_(const State &state) const;
+        void advanceCapture_();
+        [[nodiscard]] bool ready_();
     };
 }
