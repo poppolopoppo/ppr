@@ -436,6 +436,35 @@ export namespace pP {
         // INSIDE the quiescence wait still needs an external supervisor.
         [[noreturn]] void failStopOnUnknownGpuTeardown_(std::error_code quiescence_error) noexcept;
 
+        // Only for releases after quiescence. Never return to dependent
+        // destruction without proof that the owner lane ran the operation.
+        void releaseOnRenderLane_(std::error_code &first, auto release) noexcept {
+            try {
+                auto operation = std::make_unique<RenderLaneOperation>(std::move(release));
+                const auto ticket = m_render_lane->tryBeginOperation(operation);
+                if (not ticket) {
+                    failStopOnUnknownGpuTeardown_(ticket.error());
+                }
+
+                const auto completion = m_render_lane->waitOperation(*ticket);
+                if (not completion) {
+                    failStopOnUnknownGpuTeardown_(completion.error());
+                }
+
+                // Retain silently: error.message() can throw during teardown.
+                const auto error = completion->m_operation_error ? completion->m_operation_error
+                                                                 : completion->m_transport_error;
+                if (not completion->m_ran) {
+                    failStopOnUnknownGpuTeardown_(error);
+                }
+                if (not first) {
+                    first = error;
+                }
+            } catch (...) {
+                failStopOnUnknownGpuTeardown_(std::make_error_code(std::errc::state_not_recoverable));
+            }
+        }
+
         [[nodiscard]] u64 getFrameIndex() const noexcept {
             return m_frame_index;
         }

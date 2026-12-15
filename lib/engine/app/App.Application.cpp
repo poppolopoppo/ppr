@@ -2036,38 +2036,7 @@ namespace pP {
             // only under a safe disposition), then the lane stops and joins
             // while the platform still pumps, before RHI/services die below.
             if (renderLaneOwnsRenderer_()) {
-                std::error_code renderer_err{};
-                bool renderer_acknowledged = false;
-                try {
-                    auto operation_owner = std::make_unique<RenderLaneOperation>([this]() -> std::error_code {
-                        PPR_ASSERT(m_renderer != nullptr);
-                        return m_renderer->shutdown();
-                    });
-
-                    auto operation_ticket = m_render_lane->tryBeginOperation(operation_owner);
-
-                    const auto operation_completion = operation_ticket ? m_render_lane->waitOperation(*operation_ticket)
-                                                                       : Expected<RenderLaneOperationCompletion>{
-                                                                             std::unexpected{operation_ticket.error()}};
-
-                    renderer_acknowledged = operation_completion and operation_completion->m_ran;
-                    renderer_err = operation_completion ? (operation_completion->m_operation_error
-                                                                  ? operation_completion->m_operation_error
-                                                                  : operation_completion->m_transport_error)
-                                                        : operation_completion.error();
-                } catch (...) {
-                    renderer_err = std::make_error_code(std::errc::state_not_recoverable);
-                }
-                // Unacknowledged completion releases nothing: the lane may
-                // still run the shutdown concurrently, so fail-stop before
-                // the release below. Silent retain — diagnostics wait until
-                // the disposition authorizes release.
-                if (not renderer_acknowledged) {
-                    failStopOnUnknownGpuTeardown_(renderer_err);
-                }
-                if (renderer_err and not first_err) {
-                    first_err = renderer_err;
-                }
+                releaseOnRenderLane_(first_err, [this] { return m_renderer->shutdown(); });
             } else {
                 PPR_RETAIN_ERROR_ON_FAIL(App, first_err, m_renderer->shutdown());
             }

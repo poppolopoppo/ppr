@@ -633,78 +633,37 @@ namespace pP {
             m_grid_stage = GridPass::GridStagedFrame{};
             m_triangle_stage = TrianglePass::TriangleStagedFrame{};
 
-            std::error_code lane_sync_err{};
-            // Acknowledged completion (the lane ran the release) is the
-            // only permission to treat its result as an operation error;
-            // a handoff failure means the releases may still be pending.
-            bool lane_acknowledged = false;
-            try {
-                auto operation_owner = std::make_unique<RenderLaneOperation>(
-                    [this, device_loss_confirmed]() -> std::error_code {
-                        std::error_code lane_err{};
-                        invalidateReleasedScene_();
-                        if (device_loss_confirmed) {
-                            PPR_LOG(Editor, warning, "shutdown idle wait failed, confirming device loss", {});
-                            getRenderer().notifyDeviceLost();
-                            if (m_grid_pass) {
-                                PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->notifyDeviceLost());
-                            }
-                            if (m_post_process) {
-                                PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->notifyDeviceLost());
-                            }
-                            if (m_reconstruction) {
-                                PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->notifyDeviceLost());
-                            }
-                            // Triangle device-loss notification runs on main
-                            // below: its GpuCaches captured the initializing
-                            // main thread and reject other threads.
-                        }
+            releaseOnRenderLane_(first_err, [this, device_loss_confirmed]() -> std::error_code {
+                std::error_code lane_err{};
+                invalidateReleasedScene_();
 
-                        if (m_grid_pass) {
-                            PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->shutdown());
-                        }
-                        if (m_post_process) {
-                            PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->shutdown());
-                        }
-                        if (m_reconstruction) {
-                            PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->shutdown());
-                        }
-                        // Triangle shutdown runs on main below, before the
-                        // resets and the base shutdown's renderer/RHI release.
-                        return lane_err;
-                    });
+                if (device_loss_confirmed) {
+                    PPR_LOG(Editor, warning, "shutdown idle wait failed, confirming device loss", {});
+                    getRenderer().notifyDeviceLost();
+                    if (m_grid_pass) {
+                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->notifyDeviceLost());
+                    }
+                    if (m_post_process) {
+                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->notifyDeviceLost());
+                    }
+                    if (m_reconstruction) {
+                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->notifyDeviceLost());
+                    }
+                }
 
-                auto operation_ticket = renderLane()->tryBeginOperation(operation_owner);
+                // Triangle notifications and shutdown retain main-thread cache affinity.
+                if (m_grid_pass) {
+                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->shutdown());
+                }
+                if (m_post_process) {
+                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->shutdown());
+                }
+                if (m_reconstruction) {
+                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->shutdown());
+                }
+                return lane_err;
+            });
 
-                const auto operation_completion = operation_ticket ? renderLane()->waitOperation(*operation_ticket)
-                                                                   : Expected<RenderLaneOperationCompletion>{
-                                                                         std::unexpected{operation_ticket.error()}};
-
-                lane_acknowledged = operation_completion and operation_completion->m_ran;
-                lane_sync_err = operation_completion ? (operation_completion->m_operation_error
-                                                               ? operation_completion->m_operation_error
-                                                               : operation_completion->m_transport_error)
-                                                     : operation_completion.error();
-            } catch (...) {
-                lane_sync_err = std::make_error_code(std::errc::state_not_recoverable);
-            }
-            // UNKNOWN retain-and-fail-stop, log-free and BEFORE any
-            // PPR_RETAIN_ERROR_ON_FAIL(message()-allocating) diagnostic and
-            // BEFORE dependent destruction: an incomplete lane handoff (or
-            // a lane whose terminal error latched without a confirmed
-            // removal behind it) means the lane may still hold borrowed
-            // captures — never reset passes/scene/services behind live work.
-            // Process-level fail-stop, as in Application::shutdown's UNKNOWN
-            // route. Owners are retained (no reset runs) for the OS.
-            if (not lane_acknowledged) {
-                failStopOnUnknownGpuTeardown_(lane_sync_err);
-            }
-            // Completed handoff: the release operation's error follows
-            // normal propagation (retained silently — a throwing
-            // message() must never escape shutdown).
-            if (lane_sync_err and not first_err) {
-                first_err = lane_sync_err;
-            }
             // A sticky lane terminal is missing proof ONLY when no
             // acknowledged removal stands behind it. After a completed
             // RemovalConfirmed handoff the same latch is the proof itself —
@@ -816,41 +775,11 @@ namespace pP {
             // migrates frontend destruction to the worker.
             PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, shutdownImGuiFrontendDetachedOnMain(*m_ui_service));
             if (renderLaneOwnsRenderer_()) {
-                std::error_code ui_err{};
-                bool ui_acknowledged = false;
-                try {
-                    auto operation_owner = std::make_unique<RenderLaneOperation>(
-                        [this]() -> std::error_code { return releaseImGuiGpuResourcesOnOwnerLane(*m_ui_service); });
-
-                    auto operation_ticket = renderLane()->tryBeginOperation(operation_owner);
-
-                    const auto operation_completion = operation_ticket ? renderLane()->waitOperation(*operation_ticket)
-                                                                       : Expected<RenderLaneOperationCompletion>{
-                                                                             std::unexpected{operation_ticket.error()}};
-
-                    ui_acknowledged = operation_completion and operation_completion->m_ran;
-                    ui_err = operation_completion
-                                 ? (operation_completion->m_operation_error ? operation_completion->m_operation_error
-                                                                            : operation_completion->m_transport_error)
-                                 : operation_completion.error();
-                } catch (...) {
-                    ui_err = std::make_error_code(std::errc::state_not_recoverable);
-                }
-                // Incomplete handoff → retain the owner (no reset below) and
-                // fail-stop; a completed release's error propagates.
-                // Dependent destruction (context destroy + reset below)
-                // runs only after this acknowledgement.
-                if (not ui_acknowledged) {
-                    failStopOnUnknownGpuTeardown_(ui_err);
-                }
-                if (ui_err and not first_err) {
-                    first_err = ui_err;
-                }
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, shutdownImGuiFrontendContextOnMain(*m_ui_service));
+                releaseOnRenderLane_(first_err, [this] { return releaseImGuiGpuResourcesOnOwnerLane(*m_ui_service); });
             } else {
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, releaseImGuiGpuResourcesOnOwnerLane(*m_ui_service));
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, shutdownImGuiFrontendContextOnMain(*m_ui_service));
             }
+            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, shutdownImGuiFrontendContextOnMain(*m_ui_service));
             m_ui_service.reset();
         }
         noteTeardownStage_("ui");
@@ -910,49 +839,18 @@ namespace pP {
             // runs there (by handle — the live Window is never touched off
             // main); inline it runs here directly.
             if (not device_loss_confirmed) {
+                const auto release_surface = [this, handle = main_window->m_handle]() -> std::error_code {
+                    // A live window need not have presented yet.
+                    if (getRenderer().surfaceGenerationFor(handle) == kSurfaceGenerationNone) {
+                        return {};
+                    }
+                    return getRenderer().destroyWindowSurface(handle);
+                };
+
                 if (renderLaneOwnsRenderer_()) {
-                    const WindowHandle doomed_handle = main_window->m_handle;
-                    std::error_code surface_err{};
-                    bool surface_acknowledged = false;
-                    try {
-                        auto operation_owner = std::make_unique<RenderLaneOperation>(
-                            [this, doomed_handle]() -> std::error_code {
-                                // A live window need not have presented yet;
-                                // the Renderer creates its surface lazily.
-                                if (getRenderer().surfaceGenerationFor(doomed_handle) == kSurfaceGenerationNone) {
-                                    return {};
-                                }
-
-                                return getRenderer().destroyWindowSurface(doomed_handle);
-                            });
-
-                        auto operation_ticket = renderLane()->tryBeginOperation(operation_owner);
-
-                        const auto operation_completion = operation_ticket
-                                                              ? renderLane()->waitOperation(*operation_ticket)
-                                                              : Expected<RenderLaneOperationCompletion>{
-                                                                    std::unexpected{operation_ticket.error()}};
-
-                        surface_acknowledged = operation_completion and operation_completion->m_ran;
-                        surface_err = operation_completion ? (operation_completion->m_operation_error
-                                                                     ? operation_completion->m_operation_error
-                                                                     : operation_completion->m_transport_error)
-                                                           : operation_completion.error();
-                    } catch (...) {
-                        surface_err = std::make_error_code(std::errc::state_not_recoverable);
-                    }
-                    // Incomplete handoff → retain the window/renderer (no
-                    // destroyWindow/reset below) and fail-stop BEFORE the
-                    // window destruction; a completed release's error
-                    // propagates normally.
-                    if (not surface_acknowledged) {
-                        failStopOnUnknownGpuTeardown_(surface_err);
-                    }
-                    if (surface_err and not first_err) {
-                        first_err = surface_err;
-                    }
-                } else if (getRenderer().surfaceGenerationFor(main_window->m_handle) != kSurfaceGenerationNone) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, getRenderer().destroyWindowSurface(*main_window));
+                    releaseOnRenderLane_(first_err, release_surface);
+                } else {
+                    PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, release_surface());
                 }
             }
         }
