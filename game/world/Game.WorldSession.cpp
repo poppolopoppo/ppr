@@ -568,7 +568,11 @@ namespace pP::game {
 
     void WorldSession::cancelCandidate() noexcept {
         if (m_preview_job) {
-            m_job->cancel();
+            // A queued control can outlive the button that issued it. Once
+            // admitted, activation must settle before staging can be retired.
+            if (not m_upload.activationPending()) {
+                m_job->cancel();
+            }
         } else {
             m_cancel_requested = true;
         }
