@@ -421,32 +421,25 @@ namespace demo {
             m_tools.clearControlInput();
         }
 
-        [[nodiscard]] std::error_code advanceWorldJob_(const bool allow_preparation = true) {
-            const bool checkpoint_job = m_world.m_job->checkpointJob();
-            if (checkpoint_job and m_world.m_job->busy()) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true));
-
-                const auto captured = m_world.m_job->view();
-                if (m_presentation.deferringGridAcks() and captured.m_state == colony::EWorldJobState::prepared) {
-                    resumeCapturedWorld_();
-                    m_session.restoreCapturePause();
-                    m_world.m_modal = false;
-                    if (captured.m_error) {
-                        m_tools.m_notices.notice("World save was not confirmed.", captured.m_error);
-                    } else {
-                        m_tools.setStatus("World saved.");
-                    }
-                }
-
-                return {};
-            }
-
+        [[nodiscard]] std::error_code advanceWorldJob_() {
             const auto turn = m_world.advanceCandidate(
                 m_close_requested.load(std::memory_order_acquire), m_session.driver(), m_session.m_matter_runtime,
                 [this] { resumeCapturedWorld_(); });
             PPR_RETURN_ERROR_ON_FAIL(Demo, turn);
 
             const auto &view = turn->m_job;
+            using Capture = game::WorldSession::CaptureStep;
+            if (turn->m_capture == Capture::checkpoint_complete) {
+                m_session.restoreCapturePause();
+                if (view.m_error) {
+                    m_tools.m_notices.notice("World save was not confirmed.", view.m_error);
+                } else {
+                    m_tools.setStatus("World saved.");
+                }
+
+                return {};
+            }
+
             if (turn->m_step == game::ESessionWorldStep::restore) {
                 m_simulation.suspend();
                 m_tools.clearControlInput();
@@ -500,11 +493,11 @@ namespace demo {
                 if (edit_terrain) {
                     selectTool_(m_tools.m_ui_state.m_terrain_tool);
                 }
-            } else if (turn->m_preview_published) {
+            } else if (turn->m_capture == Capture::preview_published) {
                 m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
             }
 
-            m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared, allow_preparation);
+            m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared);
             PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
 
             if (m_world.jobSettled()) {

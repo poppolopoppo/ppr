@@ -277,12 +277,18 @@ namespace pP::game {
             u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
             colony::WorldJob::Prepare recover);
 
+        enum class CaptureStep : u8 {
+            none,
+            checkpoint_complete,
+            preview_published
+        };
+
         /// Job progress before transition side effects, paired with the immediate
         /// host action. Rollback may already have restored a different visible job.
         struct CandidateTurn {
             colony::WorldJobView m_job{};
             ESessionWorldStep m_step{};
-            bool m_preview_published{};
+            CaptureStep m_capture{};
         };
 
         void cancelCandidate() noexcept;
@@ -293,11 +299,11 @@ namespace pP::game {
         };
         /// Called with the active driver after both worker and upload settlement.
         [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view) noexcept;
-        /// restore_preview synchronously takes the frozen driver before staging can be discarded.
+        /// restore_capture synchronously takes the frozen driver before staging can be discarded.
         [[nodiscard]] Expected<CandidateTurn> advanceCandidate(
             bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime,
-            std23::function_ref<void()> restore_preview);
-        void queueCandidate(bool prepared, bool allow_preparation);
+            std23::function_ref<void()> restore_capture);
+        void queueCandidate(bool prepared);
         [[nodiscard]] std::error_code submitCommand(
             bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime, WorldUpload::Submit send);
 

@@ -580,7 +580,7 @@ namespace pP::game {
     }
 
     WorldSession::CandidateFinish WorldSession::finishCandidate(const colony::WorldJobView &view) noexcept {
-        if (not m_modal or m_job->checkpointJob()) {
+        if (not m_modal) {
             return CandidateFinish::none;
         }
 
@@ -640,7 +640,20 @@ namespace pP::game {
 
     Expected<WorldSession::CandidateTurn> WorldSession::advanceCandidate(
         const bool closing, colony::ColonyDriver *const current, colony::MatterRuntime &runtime,
-        const std23::function_ref<void()> restore_preview) {
+        const std23::function_ref<void()> restore_capture) {
+        // Checkpoint retirement has no candidate bundle or renderer rollback.
+        if (m_job->checkpointJob()) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_job->update(true));
+            const auto view = m_job->view();
+            if (view.m_state == colony::EWorldJobState::prepared) {
+                restore_capture();
+                m_modal = false;
+                return CandidateTurn{.m_job = view, .m_capture = CaptureStep::checkpoint_complete};
+            }
+
+            return CandidateTurn{view};
+        }
+
         const auto cancelling = pollCandidate(closing);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, cancelling);
 
@@ -649,7 +662,7 @@ namespace pP::game {
             // Staging stays prepared across upload retries, but the driver
             // returns to the session on the first prepared turn only.
             if (not current) {
-                restore_preview();
+                restore_capture();
             }
 
             if (view.m_error) {
@@ -659,9 +672,7 @@ namespace pP::game {
         }
 
         // A retired job must not overwrite the identity restored by rollback.
-        if (not m_job->checkpointJob() and
-            not m_transition.m_returning and
-            m_transition.m_phase != ESessionWorldPhase::restored) {
+        if (not m_transition.m_returning and m_transition.m_phase != ESessionWorldPhase::restored) {
             m_view = view;
             if (view.m_state == colony::EWorldJobState::prepared and
                 view.m_stage == colony::EWorldJobStage::publishing and
@@ -678,7 +689,7 @@ namespace pP::game {
                 m_committed_preview = *m_preview_job;
                 m_job->retire({});
                 m_published = true;
-                return CandidateTurn{.m_job = view, .m_preview_published = true};
+                return CandidateTurn{.m_job = view, .m_capture = CaptureStep::preview_published};
             }
 
             return CandidateTurn{view};
@@ -719,7 +730,7 @@ namespace pP::game {
         return *step;
     }
 
-    void WorldSession::queueCandidate(const bool prepared, const bool allow_preparation) {
+    void WorldSession::queueCandidate(const bool prepared) {
         if (not prepared and not m_published and not activationPending()) {
             m_upload.cancelPending();
         }
@@ -733,7 +744,6 @@ namespace pP::game {
         if (not m_upload.cancelling() and
             prepared and
             not m_candidate_activated and
-            allow_preparation and
             not m_cancel_requested and
             phase != ESessionWorldPhase::cancelling and
             phase != ESessionWorldPhase::resuming) {
