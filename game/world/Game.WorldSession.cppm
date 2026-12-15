@@ -222,7 +222,6 @@ namespace pP::game {
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
         game::WorkshopDocuments m_documents{m_workshop_ui};
-        std::filesystem::path m_workshop_root{};
         std::unique_ptr<GridStagedFrame> m_workshop_restore{};
         std::shared_ptr<const colony::WorldgenPreviewResult> m_workshop_displayed_preview{};
         std::filesystem::path m_workshop_displayed_root{};

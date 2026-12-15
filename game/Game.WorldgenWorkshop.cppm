@@ -59,8 +59,6 @@ export namespace pP::colony {
 
         // operations:
         [[nodiscard]] std::error_code open(
-            std::filesystem::path root, std::optional<u64> discard_revision = std::nullopt);
-        [[nodiscard]] std::error_code open(
             std::span<const std::filesystem::path> roots, std::optional<u64> discard_revision = std::nullopt);
         [[nodiscard]] std::error_code setWorldEdge(u32 world_edge);
         [[nodiscard]] std::error_code validate();

@@ -2474,13 +2474,7 @@ namespace demo {
             enableGridObservations(m_diagnostics.m_worldgen_report);
             enableFrameAdmissionObservations(m_diagnostics.m_worldgen_report);
             m_world.m_workshop_startup = settings.m_command == game::EGameCommand::worldgen_workshop;
-            m_world.m_workshop_root = m_world.m_worldgen_roots.empty()
-                                          ? hal::process::currentExecutablePath().parent_path() / "worldgen" / "default"
-                                          : m_world.m_worldgen_roots.front();
-            m_world.m_documents.setRoot(m_world.m_workshop_root);
-            std::snprintf(
-                m_world.m_workshop_ui.m_root.data(), m_world.m_workshop_ui.m_root.size(), "%s",
-                m_world.m_workshop_root.string().c_str());
+            m_world.m_documents.setRoot(m_world.m_worldgen_roots.front());
             std::snprintf(
                 m_world.m_workshop_ui.m_profile.data(), m_world.m_workshop_ui.m_profile.size(), "%s",
                 settings.m_worldgen_profile.c_str());
@@ -3001,17 +2995,12 @@ namespace demo {
             m_world.m_workshop_focused = false;
             m_world.m_workshop_displayed = false;
             m_world.m_modal = true;
-            if (not m_world.m_workshop->session() and not m_world.m_workshop_root.empty()) {
-                const std::filesystem::path requested_root = m_world.m_worldgen_roots.empty()
-                                                                 ? m_world.m_workshop_root
-                                                                 : m_world.m_worldgen_roots.front();
-                const auto error = m_world.m_worldgen_roots.empty()
-                                       ? m_world.m_workshop->open(m_world.m_workshop_root)
-                                       : m_world.m_workshop->open(m_world.m_worldgen_roots);
+            if (not m_world.m_workshop->session()) {
+                const auto error = m_world.m_workshop->open(m_world.m_worldgen_roots);
                 if (error) {
                     m_world.m_workshop_error = error.message();
                 } else {
-                    m_world.m_documents.beginLoad(*m_world.m_workshop, requested_root);
+                    m_world.m_documents.beginLoad(*m_world.m_workshop, m_world.m_worldgen_roots.front());
                 }
             }
             return {};
@@ -3066,13 +3055,9 @@ namespace demo {
 
         [[nodiscard]] std::error_code requestWorkshopGame_(config::Diagnostics &diagnostics) {
             const auto *const session = m_world.m_workshop->session();
-            const std::filesystem::path typed_root{m_world.m_workshop_ui.m_root.data()};
-            const bool loaded_source_selected = not m_world.m_documents.loadedRoot().empty() and
-                                                typed_root.lexically_normal().string() ==
-                                                    m_world.m_documents.loadedRoot();
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, session and
-                              loaded_source_selected and
+                              m_world.m_documents.loadedSourceSelected() and
                               not m_world.m_workshop_capturing and
                               not m_world.m_workshop->busy() and
                               m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::none and
@@ -3118,8 +3103,7 @@ namespace demo {
                 return "Load a pack first.";
             }
 
-            if (std::filesystem::path{m_world.m_workshop_ui.m_root.data()}.lexically_normal().string() !=
-                m_world.m_documents.loadedRoot()) {
+            if (not m_world.m_documents.loadedSourceSelected()) {
                 return "Load the selected source first.";
             }
 

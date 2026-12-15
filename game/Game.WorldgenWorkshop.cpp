@@ -280,11 +280,6 @@ namespace pP::colony {
         return {};
     }
 
-    std::error_code WorldgenWorkshop::open(std::filesystem::path root, const std::optional<u64> discard_revision) {
-        const std::filesystem::path roots[] = {std::move(root)};
-        return open(roots, discard_revision);
-    }
-
     std::error_code WorldgenWorkshop::open(
         const std::span<const std::filesystem::path> roots, const std::optional<u64> discard_revision) {
         PPR_RETURN_ERROR_ON_FAIL(

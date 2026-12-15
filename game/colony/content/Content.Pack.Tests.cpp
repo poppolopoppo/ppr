@@ -2039,6 +2039,41 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(not clock.m_generation_entered);
     };
 
+    PPR_UNIT_TEST (workshop_open_and_reload_preserve_edits_to_the_selected_path) {
+        Fixture fixture;
+        ParallelScheduler pool{"Document roots", 1u, static_cast<std::size_t>(hal::page_granularity)};
+        WorldgenWorkshop workshop{pool, ITimerClock::steady()};
+        WorldgenPanelState panel{};
+        WorkshopDocuments documents{panel};
+        const auto settle = [&] {
+            while (workshop.busy()) {
+                PPR_TEST_ASSERT(not workshop.update());
+                std::this_thread::yield();
+            }
+
+            PPR_TEST_ASSERT(not documents.settle(workshop));
+            PPR_TEST_ASSERT(not documents.loading() and not documents.pending());
+        };
+
+        PPR_TEST_ASSERT(documents.open(workshop) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(not documents.pending() and not documents.loading());
+
+        documents.setRoot(fixture.m_root);
+        PPR_TEST_ASSERT(documents.loadedSourceSelected());
+        PPR_TEST_ASSERT(not documents.open(workshop) and documents.loading());
+        panel.m_root.front() = '\0';
+        settle();
+        PPR_TEST_ASSERT(workshop.session() and not documents.loadedSourceSelected());
+        const auto epoch = workshop.session()->sourceEpoch();
+
+        PPR_TEST_ASSERT(not documents.reload(workshop) and documents.loading());
+        settle();
+        PPR_TEST_ASSERT(workshop.session() and workshop.session()->sourceEpoch() != epoch);
+        PPR_TEST_ASSERT(documents.loadedRoot() == fixture.m_root.lexically_normal().string());
+        PPR_TEST_ASSERT(panel.m_root.front() == '\0' and not documents.loadedSourceSelected());
+        PPR_TEST_ASSERT(not workshop.shutdown());
+    };
+
     PPR_UNIT_TEST (workshop_queued_requests_preserve_newer_drafts_and_require_current_discard_authority) {
         struct Clock final : ITimerClock {
             TimePoint m_now{};
@@ -2059,13 +2094,15 @@ namespace pP::game::tests::detail::pack {
             }
         };
 
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root / "missing"));
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root));
+        const std::filesystem::path missing[]{fixture.m_root / "missing"};
+        const std::filesystem::path roots[]{fixture.m_root};
+        PPR_TEST_ASSERT(not workshop.open(missing));
+        PPR_TEST_ASSERT(not workshop.open(roots));
         PPR_TEST_ASSERT(workshop.busy() and workshop.session() == nullptr);
         workshop.cancel();
         PPR_TEST_ASSERT(not workshop.busy());
         PPR_TEST_ASSERT(not workshop.update() and workshop.session() == nullptr);
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root));
+        PPR_TEST_ASSERT(not workshop.open(roots));
         settle();
         auto *const session = workshop.session();
         PPR_TEST_ASSERT(session != nullptr and not session->dirty());
@@ -2121,7 +2158,7 @@ namespace pP::game::tests::detail::pack {
             descriptor(session->draftSource(), fixture.m_root / "hearth.toml").m_bytes ==
             descriptor(newer.m_source, fixture.m_root / "hearth.toml").m_bytes);
 
-        PPR_TEST_ASSERT(workshop.open(fixture.m_root) == std::errc::operation_not_permitted);
+        PPR_TEST_ASSERT(workshop.open(roots) == std::errc::operation_not_permitted);
         PPR_TEST_ASSERT(session->undo().value());
         PPR_TEST_ASSERT(
             descriptor(session->draftSource(), fixture.m_root / "hearth.toml").m_bytes ==
@@ -2129,7 +2166,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(session->redo().value());
 
         const auto discard = session->revision();
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root, discard));
+        PPR_TEST_ASSERT(not workshop.open(roots, discard));
         PPR_TEST_ASSERT(not session->editBiome(
             "hearth", "definition.temperature.base_k", config::FileValue::floating(303.0), diagnostics));
         const auto after_authorization = session->revision();
@@ -2137,7 +2174,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(workshop.session() == session and session->revision() == after_authorization);
         PPR_TEST_ASSERT(session->dirty() and session->canUndo());
 
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root, session->revision()));
+        PPR_TEST_ASSERT(not workshop.open(roots, session->revision()));
         settle();
         auto *const reopened = workshop.session();
         PPR_TEST_ASSERT(reopened != nullptr and not reopened->dirty());
@@ -2236,7 +2273,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(reopened->undo().value());
         PPR_TEST_ASSERT(workshop.propertyDiagnostics().empty());
 
-        PPR_TEST_ASSERT(not workshop.open(fixture.m_root, reopened->revision()));
+        PPR_TEST_ASSERT(not workshop.open(roots, reopened->revision()));
         settle();
         auto *const reloaded = workshop.session();
         PPR_TEST_ASSERT(reloaded and reloaded->sourceEpoch() != opened_epoch);
@@ -2298,6 +2335,7 @@ namespace pP::game::tests {
             detail::pack::manifest_failure_retains_orphan_ledger_and_newer_x_and_y_intent,
             detail::pack::saved_delete_undo_restores_exact_arbitrary_path_and_reappearance_conflicts,
             detail::pack::obsolete_orphan_cleanup_blocks_fresh_growth_but_desired_orphans_are_reusable,
+            detail::pack::workshop_open_and_reload_preserve_edits_to_the_selected_path,
             detail::pack::workshop_queued_requests_preserve_newer_drafts_and_require_current_discard_authority,
             detail::pack::authored_start_attaches_the_requested_presentation_to_the_playable_world,
             detail::pack::authored_start_uses_owned_draft_and_restoration_proofs_before_generation_cancellation,

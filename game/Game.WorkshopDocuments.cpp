@@ -61,19 +61,13 @@ namespace pP::game {
             not session or not session->dirty() or session->revision() == m_workshop_transition_revision
                 ? std::error_code{}
                 : std::make_error_code(std::errc::operation_not_permitted));
-        if (m_workshop_transition == WorkshopTransition::open) {
-            const std::filesystem::path requested_root =
-                m_workshop_transition_root.empty()
-                    ? (m_workshop_transition_roots.empty()      ? std::filesystem::path{m_workshop_ui.m_root.data()}
-                          : m_workshop_loaded_root_text.empty() ? m_workshop_transition_roots.front()
-                                                                : std::filesystem::path{m_workshop_loaded_root_text})
-                    : m_workshop_transition_root;
-            const auto error = m_workshop_transition_roots.empty()
-                                   ? workshop.open(m_workshop_transition_root, m_workshop_transition_revision)
-                                   : workshop.open(m_workshop_transition_roots, m_workshop_transition_revision);
-            PPR_RETURN_ERROR_ON_FAIL(WorkshopDocumentsLog, error);
+        if (m_workshop_transition == WorkshopTransition::open or m_workshop_transition == WorkshopTransition::reload) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorkshopDocumentsLog, workshop.open(m_workshop_transition_roots, m_workshop_transition_revision));
 
-            beginLoad(workshop, requested_root);
+            // Reload preserves the selected root even if mount order differs.
+            const bool reload = m_workshop_transition == WorkshopTransition::reload and not loadedRoot().empty();
+            beginLoad(workshop, reload ? std::filesystem::path{loadedRoot()} : m_workshop_transition_roots.front());
         } else if (m_workshop_transition == WorkshopTransition::exit) {
             m_workshop_exit_authorized = true;
         }
@@ -82,48 +76,55 @@ namespace pP::game {
         return {};
     }
 
-    void WorkshopDocuments::beginLoad(colony::WorldgenWorkshop &workshop, std::filesystem::path requested_root) {
+    void WorkshopDocuments::setRoot(const std::filesystem::path &root) {
+        m_workshop_loaded_root_text = root.lexically_normal().string();
+        std::snprintf(
+            m_workshop_ui.m_root.data(), m_workshop_ui.m_root.size(), "%s", m_workshop_loaded_root_text.c_str());
+    }
+
+    bool WorkshopDocuments::loadedSourceSelected() const {
+        return not loadedRoot().empty() and
+               std::filesystem::path{m_workshop_ui.m_root.data()}.lexically_normal().string() == loadedRoot();
+    }
+
+    void WorkshopDocuments::beginLoad(colony::WorldgenWorkshop &workshop, const std::filesystem::path &requested_root) {
         const auto *const session = workshop.session();
         m_workshop_load_prior_epoch = session ? session->sourceEpoch() : colony::ContentSourceEpochToken{};
         m_workshop_pending_load_root = requested_root.lexically_normal();
-        m_workshop_load_pending = true;
     }
 
     void WorkshopDocuments::settleLoad_(colony::WorldgenWorkshop &workshop) {
-        if (not m_workshop_load_pending or workshop.busy()) {
+        if (not loading() or workshop.busy()) {
             return;
         }
 
         const auto *const session = workshop.session();
         if (session and session->sourceEpoch() != m_workshop_load_prior_epoch) {
-            m_workshop_loaded_root_text = m_workshop_pending_load_root.string();
             const std::filesystem::path typed_root{m_workshop_ui.m_root.data()};
             if (typed_root.lexically_normal() == m_workshop_pending_load_root) {
-                std::snprintf(
-                    m_workshop_ui.m_root.data(), m_workshop_ui.m_root.size(), "%s",
-                    m_workshop_loaded_root_text.c_str());
+                setRoot(m_workshop_pending_load_root);
+            } else {
+                m_workshop_loaded_root_text = m_workshop_pending_load_root.string();
             }
         }
 
         m_workshop_pending_load_root.clear();
         m_workshop_load_prior_epoch.reset();
-        m_workshop_load_pending = false;
     }
 
     std::error_code WorkshopDocuments::request_(
-        colony::WorldgenWorkshop &workshop, const WorkshopTransition transition, std::filesystem::path root,
-        Array<std::filesystem::path> roots) {
+        colony::WorldgenWorkshop &workshop, const WorkshopTransition transition, Array<std::filesystem::path> roots) {
         if (m_workshop_transition != WorkshopTransition::none) {
             return {};
         }
         // Reject invalid input before entering a transition that would keep
         // reopening the unsaved-edits modal on each attempted Open.
         PPR_RETURN_ERROR_ON_FAIL(
-            WorkshopDocumentsLog, transition != WorkshopTransition::open or not root.empty() or not roots.empty()
-                                      ? std::error_code{}
-                                      : std::make_error_code(std::errc::invalid_argument));
+            WorkshopDocumentsLog,
+            transition == WorkshopTransition::exit or (not roots.empty() and not roots.front().empty())
+                ? std::error_code{}
+                : std::make_error_code(std::errc::invalid_argument));
         m_workshop_transition = transition;
-        m_workshop_transition_root = std::move(root);
         m_workshop_transition_roots = std::move(roots);
         auto *const session = workshop.session();
         m_workshop_transition_revision = session ? session->revision() : 0u;
@@ -210,7 +211,7 @@ namespace pP::game {
             roots.push_back(pack.m_root);
         }
 
-        return request_(workshop, WorkshopTransition::open, {}, std::move(roots));
+        return request_(workshop, WorkshopTransition::reload, std::move(roots));
     }
 
     std::error_code WorkshopDocuments::resolve(colony::WorldgenWorkshop &workshop, const ui::EUnsavedAction action) {
