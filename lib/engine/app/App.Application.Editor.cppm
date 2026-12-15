@@ -424,6 +424,7 @@ export namespace pP {
         DetachedUiDrawData m_discarded_ui{};
         DetachedUiCapacity m_ui_capacity{16'384u, 32'768u, 512u, 0u};
         bool m_ui_capacity_pending{true};
+        bool m_ui_registered{};
         bool m_client_frame_deferred{};
 
         // Startup-boundary service captures for the lane executor (resolved
@@ -494,6 +495,5 @@ export namespace pP {
         // initialize() assigns it before subscribing a view of it, and
         // shutdown() resets the handle before member destruction.
         std23::move_only_function<std::error_code(const IInputDevice &)> m_on_device_disconnected{};
-        bool m_input_latch_initialized{false};
     };
 }

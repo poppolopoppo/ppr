@@ -185,7 +185,7 @@ namespace pP {
 
         m_main_input_context = std::make_unique<WindowInputContext>(input_service);
 
-        m_input_background_latch = std::make_unique<InputBackgroundLatch>(
+        auto input_latch = std::make_unique<InputBackgroundLatch>(
             static_cast<int>(EInputListenerPriority::ui), safe_ptr{&m_player->getListener()},
             static_cast<int>(EInputListenerPriority::player), static_cast<int>(EInputListenerPriority::detector));
 
@@ -310,12 +310,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             Editor, m_ui_service->initialize(
                         *m_main_input_context, *rhi_service, *shader_service, font_sources,
-                        m_input_background_latch->m_foreground_priority));
+                        input_latch->m_foreground_priority));
 
         PPR_RETURN_ERROR_ON_FAIL(
-            Editor,
-            m_input_background_latch->initialize(m_main_input_context->m_context, m_ui_service->getInputListener()));
-        m_input_latch_initialized = true;
+            Editor, input_latch->initialize(m_main_input_context->m_context, m_ui_service->getInputListener()));
+        m_input_background_latch = std::move(input_latch);
 
         IWindowService &window_service = *getPlatform().getWindowService();
 
@@ -327,6 +326,10 @@ namespace pP {
                             .m_window_size = int2{1280, 720},
                         },
                         &main_window));
+
+        // Record the window before fallible display setup so rollback can detach
+        // its listeners and destroy it even without a viewport or surface.
+        PPR_RETURN_ERROR_ON_FAIL(Editor, m_main_input_context->initialize(main_window));
 
         // There is no surface or admitted frame yet. Apply validated startup
         // window intent on the native thread; the first surface is created on
@@ -402,14 +405,13 @@ namespace pP {
         m_main_viewport = std::make_unique<WindowViewport>(main_window, ViewportLayout{});
         bindDisplaySurface_(main_window->m_handle);
 
-        PPR_RETURN_ERROR_ON_FAIL(Editor, m_main_input_context->initialize(main_window));
-
         std::ignore = window_service.setMainWindow(main_window);
 
         // Window-blur drag clear: focus loss releases background hold.
         main_window->m_when_focused.subscribe<&ApplicationEditor::onMainWindowFocused_>(this);
 
         getServices().insert_or_assign(safe_ptr(m_ui_service));
+        m_ui_registered = true;
 
         // P2 lane executor install (startup boundary): the worker consumes
         // owned packets + detached UI through this hook. Services resolve
@@ -791,18 +793,17 @@ namespace pP {
         }
 
         if (m_input_background_latch) {
-            if (m_input_latch_initialized) {
-                PPR_RETAIN_ERROR_ON_FAIL(
-                    Editor, first_err, m_input_background_latch->shutdown(m_main_input_context->m_context));
-                m_input_latch_initialized = false;
-            }
+            PPR_RETAIN_ERROR_ON_FAIL(
+                Editor, first_err, m_input_background_latch->shutdown(m_main_input_context->m_context));
             m_input_background_latch.reset();
         }
 
         if (m_ui_service) {
-            ServicesStore &app_services = getServices();
-            if (not app_services.erase(*m_ui_service)) {
-                PPR_LOG(Editor, warning, "ui service was not registered");
+            if (m_ui_registered) {
+                if (not getServices().erase(*m_ui_service)) {
+                    PPR_LOG(Editor, warning, "ui service was not registered");
+                }
+                m_ui_registered = false;
             }
 
             // Frontend/GPU split (client-owned frontend stays on main):
@@ -886,7 +887,9 @@ namespace pP {
         if (m_main_input_context) {
             main_window = m_main_input_context->m_window;
 
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_main_input_context->shutdown());
+            if (main_window) {
+                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_main_input_context->shutdown());
+            }
 
             m_main_input_context->m_context.clearInputListeners();
         }
