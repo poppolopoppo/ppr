@@ -10,6 +10,15 @@ import game.colony.content.authoring;
 import game.colony.worldgen_preview;
 import std;
 
+namespace pP::colony {
+    // ------------------------------------------------------------------
+    // resolved preview identity
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] bool matchesPreviewRegion(
+        const WorldgenPreviewSpec &requested, const WorldgenPreviewSpec &resolved, std::size_t pack_count) noexcept;
+}
+
 export namespace pP::colony {
     // ------------------------------------------------------------------
     // owned authored game preparation

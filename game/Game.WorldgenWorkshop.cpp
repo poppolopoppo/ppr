@@ -457,6 +457,23 @@ namespace pP::colony {
     // nonblocking preparation and publication
     // ------------------------------------------------------------------
 
+    bool matchesPreviewRegion(
+        const WorldgenPreviewSpec &requested, const WorldgenPreviewSpec &resolved,
+        const std::size_t pack_count) noexcept {
+        if (requested.m_seed != resolved.m_seed or
+            requested.m_origin != resolved.m_origin or
+            requested.m_mode != resolved.m_mode) {
+            return false;
+        }
+
+        const std::string_view qualified = resolved.m_profile;
+        if (requested.m_profile.find(':') != std::string::npos) {
+            return requested.m_profile == qualified;
+        }
+
+        return pack_count == 1u and requested.m_profile == qualified.substr(qualified.find(':') + 1u);
+    }
+
     bool WorldgenWorkshop::matches_(const State &state) const {
         if (not m_session or
             not state.m_request.m_snapshot or
@@ -467,20 +484,9 @@ namespace pP::colony {
         }
 
         if (m_live_enabled and m_live_spec and state.m_preview) {
-            // Validation resolved the requested profile to its qualified key.
-            const std::string_view qualified = state.m_request.m_spec.m_profile;
-            const std::string_view requested = m_live_spec->m_profile;
-            const bool world_matches = requested.find(':') != std::string_view::npos
-                                           ? requested == qualified
-                                           : m_session->draftSource().m_packs.size() == 1u and
-                                                 requested == qualified.substr(qualified.find(':') + 1u);
-
-            return world_matches and
-                   m_live_spec->m_seed == state.m_request.m_spec.m_seed and
+            return m_live_mode == state.m_request.m_mode and
                    m_live_spec->m_biome == state.m_request.m_spec.m_biome and
-                   m_live_spec->m_origin == state.m_request.m_spec.m_origin and
-                   m_live_spec->m_mode == state.m_request.m_spec.m_mode and
-                   m_live_mode == state.m_request.m_mode;
+                   matchesPreviewRegion(*m_live_spec, state.m_request.m_spec, m_session->draftSource().m_packs.size());
         }
 
         return true;

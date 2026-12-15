@@ -3,6 +3,7 @@ module;
 
 module game.application;
 import :workshop_documents;
+import :worldgen_workshop;
 import game.colony.content;
 import game.ui.model;
 import std;
@@ -35,18 +36,9 @@ namespace pP::game {
             preview.m_catalog->selectedRecipe()->m_recipe.m_world_edge != m_workshop_ui.m_world_edge) {
             return false;
         }
-        const auto desired = previewSpec();
-        const std::string_view qualified = preview.m_spec.m_profile;
-        const std::string_view requested = desired.m_profile;
-        const bool world_matches = requested.find(':') != std::string_view::npos
-                                       ? requested == qualified
-                                       : session->draftSource().m_packs.size() == 1u and
-                                             requested == qualified.substr(qualified.find(':') + 1u);
 
-        if (not world_matches or
-            preview.m_spec.m_seed != desired.m_seed or
-            preview.m_spec.m_origin != desired.m_origin or
-            preview.m_spec.m_mode != desired.m_mode or
+        const auto desired = previewSpec();
+        if (not colony::matchesPreviewRegion(desired, preview.m_spec, session->draftSource().m_packs.size()) or
             (desired.m_mode == colony::EWorldgenPreviewMode::biome_sample and
                 preview.m_spec.m_biome != desired.m_biome)) {
             return false;
@@ -57,8 +49,7 @@ namespace pP::game {
         if (not session->validatedCatalog()) {
             return false;
         }
-        return preview.m_catalog and
-               preview.m_catalog->contentFingerprint() and
+        return preview.m_catalog->contentFingerprint() and
                preview.m_catalog->descriptorOwner() and
                session->draftSource().sameMounts(preview.m_catalog->descriptorOwner()->packs());
     }
