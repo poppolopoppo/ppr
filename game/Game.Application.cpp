@@ -514,8 +514,6 @@ namespace demo {
                 }
             }
 
-            bool edit_terrain = false;
-
             // Snapshot/detach the old joint state before preparing a candidate.
             // Its active Runtime owner stays intact until graphics activation
             // acknowledges and the new attachment actually publishes.
@@ -545,30 +543,13 @@ namespace demo {
                 } else if (*step == game::ESessionWorldStep::publish) {
                     m_session.publish(*m_world.m_job);
                     m_presentation.worldPublished();
-                    edit_terrain = m_world.driverPublished();
+                    const bool edit_terrain = m_world.driverPublished();
                     m_simulation.suspend();
 
                     // Ownership transfer is mandatory even when its successful
                     // operation also reports an independent transport failure.
                     PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_transition.m_error);
                     PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->setSpeed(m_simulation.m_initial_speed));
-                }
-            }
-
-            if (m_world.m_candidate_activated and
-                (m_world.m_preview_job or m_world.m_published) and
-                (not m_world.m_published or
-                    m_session.retiring() or
-                    (view.m_state == colony::EWorldJobState::prepared and not m_world.m_preview_job))) {
-                if (m_world.m_preview_job) {
-                    m_world.m_job->commitPublication();
-                    m_world.m_committed_preview_mode = m_tools.m_ui_state.m_preview_mode;
-                    m_world.m_committed_temperature_min_k = m_tools.m_ui_state.m_temperature_min_k;
-                    m_world.m_committed_temperature_max_k = m_tools.m_ui_state.m_temperature_max_k;
-                    m_world.m_job->retire({});
-                    m_world.m_published = true;
-                } else {
-                    auto &presentation = m_world.m_job->presentation();
 
                     if (const auto *const prepared = m_session.driver()->preparedWorld();
                         prepared and m_tools.m_pan_controller) {
@@ -589,6 +570,7 @@ namespace demo {
                         {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
                             {"content_fingerprint", m_world.identity().m_content_fingerprint}});
 
+                    const auto &presentation = m_world.m_job->presentation();
                     m_session.driver()->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
                     m_session.retire(*m_world.m_job);
 
@@ -610,6 +592,13 @@ namespace demo {
                         selectTool_(m_tools.m_ui_state.m_terrain_tool);
                     }
                 }
+            } else if (m_world.m_preview_job and m_world.m_candidate_activated and not m_world.m_published) {
+                m_world.m_job->commitPublication();
+                m_world.m_committed_preview_mode = m_tools.m_ui_state.m_preview_mode;
+                m_world.m_committed_temperature_min_k = m_tools.m_ui_state.m_temperature_min_k;
+                m_world.m_committed_temperature_max_k = m_tools.m_ui_state.m_temperature_max_k;
+                m_world.m_job->retire({});
+                m_world.m_published = true;
             }
 
             m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared, allow_preparation);

@@ -262,10 +262,6 @@ export namespace pP::game {
             return m_active and not m_disposing;
         }
 
-        [[nodiscard]] colony::ColonyDriver *retiring() const noexcept {
-            return m_retiring.get();
-        }
-
         void publish(colony::WorldJob &job);
         void retire(colony::WorldJob &job);
         [[nodiscard]] Expected<bool> advanceDisposal(colony::WorldJob &job);

@@ -177,7 +177,7 @@ namespace pP::game {
 
         std::error_code detach_error{};
         PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(driver()));
-        PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(retiring()));
+        PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(m_retiring.get()));
         if (job) {
             PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(job->captureDriverForTeardown()));
             PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(job->preparedDriver()));
