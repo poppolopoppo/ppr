@@ -6240,10 +6240,19 @@ namespace pP::tests::detail::MatterGpu {
         // Replacement must still allocate distinct mutable row/sparse storage.
         const auto initial_empty = fixture.m_solver.committedView();
         PPR_TEST_ASSERT(initial_empty and initial_empty->m_count == 0u);
+        PPR_TEST_ASSERT(initial_empty->m_epoch == 0u and initial_empty->m_live_epoch->load() == 0u);
+        PPR_TEST_ASSERT(not fixture.m_solver.busy());
+
+        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement({}, {}, 0u));
+        PPR_TEST_ASSERT(not fixture.m_solver.cancelPreparedReplacement());
+        const auto cancelled_empty = fixture.m_solver.committedView();
+        PPR_TEST_ASSERT(cancelled_empty and cancelled_empty->m_hot == initial_empty->m_hot);
+        PPR_TEST_ASSERT(cancelled_empty->m_cold == initial_empty->m_cold and initial_empty->m_live_epoch->load() == 0u);
 
         fixture.replace({});
         const auto replaced_empty = fixture.m_solver.committedView();
         PPR_TEST_ASSERT(replaced_empty and replaced_empty->m_count == 0u);
+        PPR_TEST_ASSERT(replaced_empty->m_epoch == 1u and initial_empty->m_live_epoch->load() == 1u);
         PPR_TEST_ASSERT(replaced_empty->m_hot != initial_empty->m_hot);
         PPR_TEST_ASSERT(replaced_empty->m_cold != initial_empty->m_cold);
 

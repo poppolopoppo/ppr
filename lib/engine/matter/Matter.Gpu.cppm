@@ -173,6 +173,7 @@ export namespace pP::matter {
         std::unique_ptr<State> m_state;
 
         enum class EStorageEdit : u8 {
+            bootstrap,
             replace,
             copy_append,
             resident_append,

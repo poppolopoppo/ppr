@@ -993,15 +993,12 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state->ensureBoundaries(0u));
 
         m_state = std::move(state);
-        // Create the same valid dummy resources used by the empty-world path.
-        if (const std::error_code error = prepareReplacement({}, {}, 0u)) {
+        // Only this fresh State can build without a sparse program donor.
+        if (const std::error_code error = prepareReplacement_(
+                {}, {}, 0u, {}, EStorageEdit::bootstrap, ETerrainUpdate::replace, {})) {
             m_state.reset();
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, error);
         }
-
-        publishReplacement();
-        m_state->m_accounting.m_epoch = 0u;
-        m_state->m_live_epoch->store(0u, std::memory_order_release);
 
         if (observation_clock) {
             auto timing = std::make_unique<TickTiming>();
@@ -1131,8 +1128,9 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                            ? std::error_code{}
                            : std::make_error_code(std::errc::invalid_argument));
 
-        const bool append = edit != EStorageEdit::replace;
+        const bool bootstrap = edit == EStorageEdit::bootstrap;
         const bool resident_append = edit == EStorageEdit::resident_append;
+        const bool append = resident_append or edit == EStorageEdit::copy_append;
         const u32 old_count = append ? state.m_profile.m_particle_count : 0u;
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, particles.size() <= std::numeric_limits<u32>::max() - old_count
@@ -1143,6 +1141,22 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                            ? std::error_code{}
                            : std::make_error_code(std::errc::value_too_large));
 
+        // Even a published empty inventory must have a complete donor.
+        // Reject a broken generation before allocating any candidate buffers.
+        const ParticleStorage &current = state.m_particles;
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, bootstrap or (current.m_committed_hot and
+                                        current.m_committed_cold and
+                                        current.m_working_hot and
+                                        current.m_working_cold and
+                                        current.m_shapes and
+                                        current.m_readback and
+                                        current.m_properties and
+                                        current.m_particle_count == state.m_profile.m_particle_count and
+                                        current.m_sparse.canAdmit(current.m_particle_count))
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::state_not_recoverable));
+
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, validateMaterialTable(properties.m_rows));
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, (properties.m_rows.empty() and properties.m_particle_rows.empty()) or
@@ -1152,7 +1166,7 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         if (append) {
             // A resident prefix keeps its indices. Definitions may only extend
             // that table; changing/reordering existing rows requires replacement.
-            const auto &old = state.m_particles.m_property_rows;
+            const auto &old = current.m_property_rows;
             PPR_RETURN_ERROR_ON_FAIL(
                 MatterGpu, properties.m_rows.size() >= old.size() and
                                    (old.empty() or std::memcmp(
@@ -1228,7 +1242,6 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
             }
         }
 
-        const ParticleStorage &current = state.m_particles;
         ParticleStorage replacement;
         replacement.m_property_rows.assign(properties.m_rows.begin(), properties.m_rows.end());
         if (resident_append and current.m_property_rows.size() == properties.m_rows.size()) {
@@ -1269,43 +1282,6 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         replacement.m_hot_bytes = row_capacity * sizeof(ParticleWrite);
         replacement.m_cold_bytes = row_capacity * sizeof(ParticleReadonly);
 
-        // Only initialize's wholly default owner is cold. A published empty
-        // generation has dummy row buffers and a complete sparse program donor.
-        const GpuEnvironment &environment = current.m_environment;
-        const bool bootstrap = not current.m_sparse.m_state and
-                               not current.m_committed_hot and
-                               not current.m_committed_cold and
-                               not current.m_working_hot and
-                               not current.m_working_cold and
-                               not current.m_shapes and
-                               not current.m_readback and
-                               not current.m_terrain_masks and
-                               not current.m_terrain_boundary_tiles and
-                               current.m_hot_bytes == 0u and
-                               current.m_cold_bytes == 0u and
-                               current.m_particle_count == 0u and
-                               current.m_shape_count == 0u and
-                               environment.m_terrain_width == 0u and
-                               environment.m_terrain_height == 0u and
-                               environment.m_body_count == 0u and
-                               environment.m_body_base == 0u and
-                               environment.m_terrain_origin_x == 0.0f and
-                               environment.m_terrain_origin_y == 0.0f and
-                               environment.m_has_terrain == 0u and
-                               environment.m_reserved == 0u;
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, bootstrap or (current.m_sparse.m_state and
-                                        current.m_committed_hot and
-                                        current.m_committed_cold and
-                                        current.m_working_hot and
-                                        current.m_working_cold and
-                                        current.m_shapes and
-                                        current.m_readback and
-                                        current.m_particle_count == state.m_profile.m_particle_count and
-                                        current.m_sparse.canAdmit(current.m_particle_count))
-                           ? std::error_code{}
-                           : std::make_error_code(std::errc::state_not_recoverable));
-
         const ITimerClock *const preparation_clock = state.m_timing ? state.m_timing->m_clock : nullptr;
         [[maybe_unused]] const TimePoint sparse_begin = preparation_clock ? preparation_clock->now() : TimePoint{};
         const u32 sparse_rows = resident_append ? static_cast<u32>(row_capacity) : replacement.m_particle_count;
@@ -1332,11 +1308,10 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                 {"error", sparse_error.message()}});
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, sparse_error);
 
-        replacement.m_shape_count = static_cast<u32>(shapes.size());
         if (preserve_terrain) {
-            replacement.m_environment = state.m_particles.m_environment;
-            replacement.m_terrain_masks = state.m_particles.m_terrain_masks;
-            replacement.m_terrain_boundary_tiles = state.m_particles.m_terrain_boundary_tiles;
+            replacement.m_environment = current.m_environment;
+            replacement.m_terrain_masks = current.m_terrain_masks;
+            replacement.m_terrain_boundary_tiles = current.m_terrain_boundary_tiles;
         } else {
             replacement.m_environment.m_terrain_width = terrain.m_width;
             replacement.m_environment.m_terrain_height = terrain.m_height;
@@ -1423,15 +1398,23 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         }
 
         if (append) {
-            replacement.m_shapes = state.m_particles.m_shapes;
-            replacement.m_shape_count = state.m_particles.m_shape_count;
+            replacement.m_shapes = current.m_shapes;
+            replacement.m_shape_count = current.m_shape_count;
         } else {
+            replacement.m_shape_count = static_cast<u32>(shapes.size());
             const GpuStaticShape empty_shape{};
             PPR_RETURN_ERROR_ON_FAIL(
                 MatterGpu,
                 createBuffer(
                     *state.m_device, std::max<u64>(1u, shapes.size()) * sizeof(GpuStaticShape), sizeof(GpuStaticShape),
                     shapes.empty() ? &empty_shape : shapes.data(), "PBMPM static shapes", replacement.m_shapes));
+        }
+
+        if (bootstrap) {
+            // The initial empty inventory starts at epoch zero. It has no
+            // predecessor to invalidate or externally staged edit to publish.
+            state.m_particles = std::move(replacement);
+            return {};
         }
 
         const u64 row_bytes = sizeof(ParticleWrite) + sizeof(ParticleReadonly);
@@ -1467,10 +1450,10 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         const u64 old_hot_bytes = static_cast<u64>(old_count) * sizeof(ParticleWrite);
         const u64 old_cold_bytes = static_cast<u64>(old_count) * sizeof(ParticleReadonly);
         if (not reuse_rows and old_hot_bytes != 0u) {
-            encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
-            encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
-            encoder->copyBuffer(hot_destination, 0u, state.m_particles.m_committed_hot, 0u, old_hot_bytes);
-            encoder->copyBuffer(cold_destination, 0u, state.m_particles.m_committed_cold, 0u, old_cold_bytes);
+            encoder->setBufferState(current.m_committed_hot, rhi::ResourceState::CopySource);
+            encoder->setBufferState(current.m_committed_cold, rhi::ResourceState::CopySource);
+            encoder->copyBuffer(hot_destination, 0u, current.m_committed_hot, 0u, old_hot_bytes);
+            encoder->copyBuffer(cold_destination, 0u, current.m_committed_cold, 0u, old_cold_bytes);
         }
 
         if (not particles.empty()) {

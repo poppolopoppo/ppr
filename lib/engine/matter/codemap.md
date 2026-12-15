@@ -82,9 +82,10 @@ terrain, Box2D, edit and checkpoint adapters. Drawing never advances this solver
   and environment constants, avoiding terrain reconstruction and upload.
 - Replacement sparse storage privately borrows the current solver generation
   only while copying its seven owning program/pipeline `ComPtr` pairs. The
-  same-device complete donor is mandatory after the wholly default bootstrap;
-  published empty generations are warm. Every candidate still allocates fresh
-  sparse buffers and encoding state, and roots remain dispatch-local. Standalone
+  same-device complete donor is mandatory after initialization. Only `initialize`
+  builds the first empty inventory directly at epoch zero. Published empty
+  generations are warm. In-place append can reuse admitted sparse storage;
+  otherwise candidates allocate fresh sparse buffers. Roots stay dispatch-local. Standalone
   `SparseGridStorage::initialize` remains cold. No cache/family or extra lifetime
   owner is introduced; cancel/drain/unknown-fate rules are unchanged. One sparse
   preparation record reports cold-created/reused pairs and source epoch/rows;
