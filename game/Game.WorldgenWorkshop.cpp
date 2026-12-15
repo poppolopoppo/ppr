@@ -160,6 +160,13 @@ namespace pP::colony {
         u32 m_world_edge{sim::kWorldEdge};
         EGridDiagnosticMode m_mode{};
         Kind m_kind{};
+
+        [[nodiscard]] bool matchesDraft(const ContentAuthoringSession *const session) const noexcept {
+            return session and
+                   m_snapshot and
+                   m_snapshot->m_revision == session->revision() and
+                   m_snapshot->m_source.sameMounts(session->draftSource());
+        }
     };
 
     struct WorldgenWorkshop::State {
@@ -474,22 +481,19 @@ namespace pP::colony {
         return pack_count == 1u and requested.m_profile == qualified.substr(qualified.find(':') + 1u);
     }
 
-    bool WorldgenWorkshop::matches_(const State &state) const {
-        if (not m_session or
-            not state.m_request.m_snapshot or
-            state.m_request.m_id != m_latest_request or
-            state.m_request.m_snapshot->m_revision != m_session->revision() or
-            not state.m_request.m_snapshot->m_source.sameMounts(m_session->draftSource())) {
-            return false;
-        }
+    bool WorldgenWorkshop::matchesSelection_(const Request &request) const noexcept {
+        return not m_live_enabled or
+               not m_live_spec or
+               (m_live_mode == request.m_mode and
+                   m_live_spec->m_biome == request.m_spec.m_biome and
+                   matchesPreviewRegion(*m_live_spec, request.m_spec, request.m_snapshot->m_source.m_packs.size()));
+    }
 
-        if (m_live_enabled and m_live_spec and state.m_preview) {
-            return m_live_mode == state.m_request.m_mode and
-                   m_live_spec->m_biome == state.m_request.m_spec.m_biome and
-                   matchesPreviewRegion(*m_live_spec, state.m_request.m_spec, m_session->draftSource().m_packs.size());
-        }
-
-        return true;
+    bool WorldgenWorkshop::canCapture_(const Request &request) const noexcept {
+        return not m_closing and
+               request.m_id == m_latest_request and
+               request.matchesDraft(m_session.get()) and
+               matchesSelection_(request);
     }
 
     // ------------------------------------------------------------------
@@ -499,7 +503,7 @@ namespace pP::colony {
     void WorldgenWorkshop::advanceCapture_() {
         const auto &state = m_running;
         auto &error = state->m_error;
-        const bool current = not m_closing and matches_(*state);
+        const bool current = canCapture_(state->m_request);
         if (m_images) {
             if (not current) {
                 m_images->cancel();
@@ -605,7 +609,7 @@ namespace pP::colony {
             // Numerical workers never create or wait for image requests. This
             // external owner admits/polls images before dispatching CPU capture.
             if (not error and state->m_preview and not state->m_preview->m_presentation) {
-                if (m_closing or not matches_(*state)) {
+                if (not canCapture_(state->m_request)) {
                     error = std::make_error_code(std::errc::operation_canceled);
                 } else {
                     auto images = ContentPresentationRequest::start(
@@ -627,48 +631,41 @@ namespace pP::colony {
 
             // An atomic replacement may have committed before cancellation.
             // Always advance its matching session baseline, preserving newer edits.
-            if (state->m_saved and m_session and state->m_saved->m_snapshot.m_root == m_session->root()) {
+            if (state->m_saved and m_session) {
                 (void) m_session->acceptSave(std::move(*state->m_saved));
             }
 
-            if (error == std::errc::operation_canceled and not m_replacement and not m_closing) {
+            const auto &request = state->m_request;
+            const bool latest = not m_closing and request.m_id == m_latest_request;
+            const bool cancelled = error == std::errc::operation_canceled;
+            if (latest) {
+                m_diagnostics = state->m_diagnostic_text;
+            }
+            if (cancelled and not m_closing and (latest or not m_replacement)) {
                 m_status = "Cancelled. Draft and last good preview retained.";
             }
 
-            if (state->m_request.m_id == m_latest_request and not m_closing) {
-                m_diagnostics = state->m_diagnostic_text;
-                const bool diagnostic_matches = m_session and
-                                                state->m_request.m_snapshot and
-                                                state->m_request.m_snapshot->m_root == m_session->root() and
-                                                state->m_request.m_snapshot->m_source.sameMounts(
-                                                    m_session->draftSource()) and
-                                                state->m_request.m_snapshot->m_revision == m_session->revision();
-                if (diagnostic_matches and
-                    error != std::errc::operation_canceled and
-                    state->m_request.m_kind != Request::Kind::export_preview) {
+            if (latest and not cancelled) {
+                // Save settlement can advance the revision even for a superseded snapshot.
+                const bool current_draft = request.matchesDraft(m_session.get());
+                if (current_draft and request.m_snapshot->m_root == m_session->root()) {
                     m_property_diagnostics = state->m_diagnostics;
                     m_diagnostic_root = m_session->root();
                     m_diagnostic_revision = m_session->revision();
-                }
 
-                // Operational and rejected-edit errors do not invalidate source.
-                // Only a completed catalog validation controls preview admission.
-                if (diagnostic_matches and
-                    error != std::errc::operation_canceled and
-                    (state->m_request.m_kind == Request::Kind::validate or
-                        state->m_request.m_kind == Request::Kind::preview)) {
-                    if (not state->m_catalog and state->m_diagnostics.hasErrors()) {
-                        m_invalid_draft_root = m_session->root();
-                        m_invalid_draft_revision = m_session->revision();
-                    } else if (state->m_catalog) {
-                        m_invalid_draft_root.clear();
-                        m_invalid_draft_revision = 0u;
+                    // Only a catalog validation can invalidate the draft.
+                    if (request.m_kind == Request::Kind::validate or request.m_kind == Request::Kind::preview) {
+                        if (state->m_catalog) {
+                            m_invalid_draft_root.clear();
+                            m_invalid_draft_revision = 0u;
+                        } else if (state->m_diagnostics.hasErrors()) {
+                            m_invalid_draft_root = m_session->root();
+                            m_invalid_draft_revision = m_session->revision();
+                        }
                     }
                 }
 
-                if (error == std::errc::operation_canceled) {
-                    m_status = "Cancelled. Draft and last good preview retained.";
-                } else if (error) {
+                if (error) {
                     constexpr std::string_view operations[]{
                         "Open pack", "Validate draft", "Generate preview", "Save pack", "Export preview"};
                     m_status = std::string{operations[static_cast<std::size_t>(state->m_request.m_kind)]} +
@@ -709,7 +706,7 @@ namespace pP::colony {
                     if (m_session and state->m_catalog and state->m_request.m_snapshot) {
                         (void) m_session->acceptValidation(state->m_request.m_snapshot->m_revision, state->m_catalog);
                     }
-                    if (state->m_preview and matches_(*state)) {
+                    if (state->m_preview and current_draft and matchesSelection_(request)) {
                         if (state->m_world) {
                             m_world_cache = state->m_world;
                         }
