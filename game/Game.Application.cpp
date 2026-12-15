@@ -37,7 +37,6 @@ import game.colony.sim_packet;
 import game.colony.translator;
 import game.colony.panel;
 import game.colony.asset_browser_panel;
-import game.colony.pathfinding;
 import game.colony.smoke;
 import game.config;
 import game.display;
@@ -3771,15 +3770,10 @@ namespace demo {
                 return {};
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_presentation.provision(
-                          *m_session.driver(), *boundary, liveTerrainMode_(), gridStageForProvisioning()));
-
-            const auto agents = m_session.driver()->agentSummaries().size();
-            provisionTriangleStage(
-                agents * (1u + colony::kMaxPathPts) +
-                2u * (m_session.driver()->grid().chunksPerEdge() + 1u) +
-                8u * sim::kChunkCount);
+            const auto capacity = m_presentation.provision(
+                *m_session.driver(), *boundary, liveTerrainMode_(), gridStageForProvisioning());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, capacity);
+            provisionTriangleStage(*capacity);
             return {};
         }
 
@@ -4364,7 +4358,7 @@ namespace demo {
                 Demo, replaceMainCameraController(std::move(camera_controller), ECameraProjection::perspective));
 
             initializeInput_();
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_presentation.m_actor_stage.upload(getTrianglePass()));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_presentation.uploadActors(getTrianglePass()));
 
             if (m_world.m_workshop_startup) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, openWorkshop_());
@@ -5004,14 +4998,12 @@ namespace demo {
             }
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
             if (captured) {
-                const auto debug_staged = m_presentation.m_actor_stage.stageActors(
-                    beginTriangleStage(), *m_session.driver(), m_presentation, present_chunks,
+                const bool staged = m_presentation.tryStageActors(
+                    beginTriangleStage(), *m_session.driver(),
                     m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f,
                     m_tools.m_show_grid, m_tools.m_show_highlight);
-                if (debug_staged == std::errc::no_buffer_space) {
+                if (not staged) {
                     deferClientFrame();
-                } else {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, debug_staged);
                 }
             }
 

@@ -182,6 +182,13 @@ namespace pP::game {
     // World-space actor and overlay staging
     // ------------------------------------------------------------------
 
+    std::size_t GameActors::capacity(const colony::ColonyDriver &driver) noexcept {
+        // Body and path, grid lines, then edit and wake borders for each chunk.
+        return driver.agentSummaries().size() * (1u + colony::kMaxPathPts) +
+               2u * (driver.grid().chunksPerEdge() + 1u) +
+               8u * sim::kChunkCount;
+    }
+
     std::error_code GameActors::upload(TrianglePass &pass) {
         // Explicit affinity-and-quiescence contract: this direct
         // upload (and the Editor's direct scene release) is legal
@@ -244,7 +251,7 @@ namespace pP::game {
         };
     }
 
-    std::error_code GameActors::submitChunkBorder_(
+    bool GameActors::submitChunkBorder_(
         TrianglePass::TriangleStagedFrame &stage, const sim::ChunkPos chunk, const float cell_metres, const u32 expand,
         const MaterialHandle material) {
 
@@ -266,64 +273,45 @@ namespace pP::game {
         };
 
         if (stage.m_instances.capacity() - stage.m_instances.size() < std::size(edges)) {
-            return std::make_error_code(std::errc::no_buffer_space);
+            return false;
         }
 
         for (const float4x4 &model: edges) {
             stage.m_instances.push_back(
                 TrianglePass::SubmittedInstance{.m_bag = m_quad_bag, .m_material = material, .m_model = model});
         }
-        return {};
+        return true;
     }
 
     /// One band (a single quad) through the shared bag and an existing
     /// material. Serves the grid overlay and the edit/wake chunk
     /// outlines that remain in the pass (no new GPU handles).
-    std::error_code GameActors::submitBand_(
+    bool GameActors::submitBand_(
         TrianglePass::TriangleStagedFrame &stage, const float cx, const float cy, const float sx, const float sy,
         const MaterialHandle material) {
         if (stage.m_instances.size() == stage.m_instances.capacity()) {
-            return std::make_error_code(std::errc::no_buffer_space);
+            return false;
         }
 
         stage.m_instances.push_back(
             TrianglePass::SubmittedInstance{
                 .m_bag = m_quad_bag, .m_material = material, .m_model = debugModel_(cx, cy, 0.0f, sx, sy)});
-        return {};
+        return true;
     }
 
-    std::error_code GameActors::stageActors(
+    bool GameActors::tryStage(
         TrianglePass::TriangleStagedFrame &stage, colony::ColonyDriver &driver, const GamePresentation &presentation,
         const std::span<const sim::ChunkPos> present_chunks, const float grid_scale, const bool show_grid,
         const bool show_highlight) {
-        // P2 pass-affinity: build the staged payload (owned snapshot of
-        // {bag, material, model}); the lane's triangle-pass replay
-        // CLEARS and re-submits all instances from it. This replaces the
-        // old pass.clearInstances()/submitInstance() loop that ran on
-        // main and raced the render lane's reads of the same pass state.
-
-        const float cell_metres = 1.0f / static_cast<float>(driver.cellsPerMetre());
         if (not m_debug_draw_ready) {
-            return {};
+            return true;
         }
 
-        // Slice 6 chunk grid overlay (V, off by default): one band
-        // straddling every chunk boundary across the live world, and it
-        // is submitted first so every body, path, and edit outline below
-        // draws on top of it. The weight is half the old marker band's
-        // while still coming from the same pixel-derived clamp, so the
-        // grid stays a quiet reference at
-        // every zoom (it never bloats close-in, never vanishes
-        // zoomed-out, and never outshines a marker), and
-        // cyan keeps it in the structural language shared by paths and
-        // markers. Where it meets an edited
-        // chunk's own outline (H) the two are the same line: that
-        // outline is the fixed 0.5-cell stroke, always the heavier of
-        // the pair, so the edit still reads as the marked one. The
-        // band helper and the shared quad bag/materials are reused -
-        // no new GPU handles.
-        if (show_grid) {
+        const float cell_metres = 1.0f / static_cast<float>(driver.cellsPerMetre());
 
+        // The lane replays owned instances in order. Keep thin grid bands
+        // behind bodies, paths and the heavier edit outlines at every zoom.
+        if (show_grid) {
             const float grid_band = std::max(std::clamp(grid_scale * 1.5f, 0.25f, 0.75f) * 0.5f, 0.10f);
             const float world_half = static_cast<float>(driver.grid().edge()) * cell_metres * 0.5f;
             const float stroke = grid_band * 0.5f;
@@ -332,20 +320,16 @@ namespace pP::game {
 
                 // Horizontal (y = at) and vertical (x = at) lines, each
                 // centred on the boundary and spanning the whole world.
-                if (const std::error_code error = submitBand_(
-                        stage, world_half, at, world_half, stroke, m_path_material)) {
-                    return error;
-                }
-                if (const std::error_code error = submitBand_(
-                        stage, at, world_half, stroke, world_half, m_path_material)) {
-                    return error;
+                if (not submitBand_(stage, world_half, at, world_half, stroke, m_path_material) or
+                    not submitBand_(stage, at, world_half, stroke, world_half, m_path_material)) {
+                    return false;
                 }
             }
         }
 
         for (const colony::AgentSummary &agent: driver.agentSummaries()) {
             if (stage.m_instances.size() == stage.m_instances.capacity()) {
-                return std::make_error_code(std::errc::no_buffer_space);
+                return false;
             }
 
             const auto body = presentation.pose(agent.m_key, agent.m_x, agent.m_y);
@@ -358,10 +342,6 @@ namespace pP::game {
                     .m_finish_y = agent.m_y - body.m_y});
         }
 
-        // Agent rings, hover/selection outlines, and the pointer
-        // preview now draw in the screen-space feedback overlay
-        // (drawFeedbackOverlay_); the pass keeps bodies, paths, the grid
-        // overlay, and the edit/wake outlines below.
         sim::Registry &registry = driver.registry();
         for (const auto &[entity, agent]: registry.view<colony::Agent>()) {
             const colony::PathComp *path = registry.get<colony::PathComp>(entity);
@@ -385,7 +365,7 @@ namespace pP::game {
                 const float length = std::sqrt(dx * dx + dy * dy);
                 if (length > 0.01f) {
                     if (stage.m_instances.size() == stage.m_instances.capacity()) {
-                        return std::make_error_code(std::errc::no_buffer_space);
+                        return false;
                     }
 
                     stage.m_instances.push_back(
@@ -403,27 +383,17 @@ namespace pP::game {
             }
         }
 
-        // Overlay phase: last-edit chunk outlines plus the wake extent. The
-        // quad bag and both materials are reused (no new GPU handles); the
-        // world-space instances encode with the same camera snapshot as the
-        // agent/path instances above in render(). Chunks come from the
-        // same capture as the terrain upload and edit receipt.
+        // Edit and wake outlines use the terrain capture's dirty manifest.
         if (show_highlight) {
             for (const sim::ChunkPos chunk: present_chunks) {
-                if (const std::error_code error = submitChunkBorder_(stage, chunk, cell_metres, 0u, m_path_material)) {
-                    return error;
-                }
-                if (const std::error_code error = submitChunkBorder_(
-                        stage, chunk, cell_metres, colony::kDigWakeCells, m_agent_material)) {
-                    return error;
+                if (not submitChunkBorder_(stage, chunk, cell_metres, 0u, m_path_material) or
+                    not submitChunkBorder_(stage, chunk, cell_metres, colony::kDigWakeCells, m_agent_material)) {
+                    return false;
                 }
             }
         }
 
-        // Pointer preview (dig/pinned outlines, footprint preview) now
-        // draws in the screen-space feedback overlay; the pass keeps the
-        // edit/wake outlines above.
-        return {};
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -436,13 +406,13 @@ namespace pP::game {
     // Live grid staging and upload retry
     // ------------------------------------------------------------------
 
-    std::error_code GamePresentation::provision(
+    Expected<std::size_t> GamePresentation::provision(
         const colony::ColonyDriver &driver, const WorldBoundary boundary, const colony::ETerrainPresentation terrain,
         GridStagedFrame &grid) {
         if (driver.contentCatalog() and not driver.matterAttached() and not driver.particleView()) {
             if (m_live_seed_boundary != boundary) {
                 auto seeds = m_particles.capture(driver);
-                PPR_RETURN_ERROR_ON_FAIL(SceneStage, seeds);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(SceneStage, seeds);
                 m_live_seeds = std::move(*seeds);
                 m_live_seed_boundary = boundary;
             }
@@ -452,7 +422,7 @@ namespace pP::game {
         }
 
         colony::provisionLiveGridStage(driver, m_present_full_refresh, terrain, m_live_seeds.size(), m_packet, grid);
-        return {};
+        return GameActors::capacity(driver);
     }
 
     Expected<std::span<const sim::ChunkPos>> GamePresentation::capture(
@@ -492,11 +462,24 @@ namespace pP::game {
         m_pending.reset();
     }
 
+    // ------------------------------------------------------------------
+    // Actor staging and joint publication
+    // ------------------------------------------------------------------
+
+    bool GamePresentation::tryStageActors(
+        TrianglePass::TriangleStagedFrame &stage, colony::ColonyDriver &driver, const float scale, const bool show_grid,
+        const bool show_highlight) {
+        return m_actor_stage.tryStage(
+            stage, driver, *this, m_packet.m_present_chunks, scale, show_grid, show_highlight);
+    }
+
     Expected<bool> GamePresentation::stageScene(
         colony::ColonyDriver &driver, GridStagedFrame &grid, const u64 frame, const WorldBoundary boundary,
         const TimePoint now, const colony::ETerrainPresentation terrain, const float scale, const bool show_grid,
         const bool show_highlight) {
-        auto &actors = beginActors();
+        m_pending.reset();
+        m_actors.m_instances.clear();
+
         colony::provisionLiveGridStage(driver, m_present_full_refresh, terrain, 0u, m_packet, grid);
         const auto captured = colony::captureLiveGridStage(
             frame, driver, m_present_full_refresh, terrain, std::nullopt, m_packet, grid);
@@ -513,16 +496,10 @@ namespace pP::game {
         sample(boundary, driver.tickCount(), driver.lastCoverageRevision(), now, delay, driver.agentSummaries());
         apply(*grid.m_gpu_particles);
 
-        actors.m_instances.reserve(
-            driver.agentSummaries().size() * (1u + colony::kMaxPathPts) +
-            2u * (driver.grid().chunksPerEdge() + 1u) +
-            8u * sim::kChunkCount);
-        const auto staged = m_actor_stage.stageActors(
-            actors, driver, *this, m_packet.m_present_chunks, scale, show_grid, show_highlight);
-        if (staged == std::errc::no_buffer_space) {
+        m_actors.m_instances.reserve(GameActors::capacity(driver));
+        if (not tryStageActors(m_actors, driver, scale, show_grid, show_highlight)) {
             return false;
         }
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SceneStage, staged);
 
         publish(boundary, frame);
         return true;
