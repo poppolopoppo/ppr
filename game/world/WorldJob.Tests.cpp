@@ -449,13 +449,20 @@ namespace pP::game::tests::detail::world_job {
         GameSession session;
         PPR_TEST_ASSERT(not session.driverReady());
 
-        PPR_TEST_ASSERT(not job.request({.m_world_generation = 1u}));
-        PPR_TEST_ASSERT(not job.update(true));
-        settle(job);
-        PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::prepared);
-        session.publish(job);
-        session.retire(job);
-        settle(job);
+        for (const u64 generation: {1u, 2u}) {
+            PPR_TEST_ASSERT(not job.request({.m_world_generation = generation}));
+            PPR_TEST_ASSERT(not job.update(true));
+            settle(job);
+
+            auto *const candidate = job.preparedDriver();
+            PPR_TEST_ASSERT(candidate and candidate != session.driver());
+            session.publish(job);
+            PPR_TEST_ASSERT(session.driver() == candidate and job.view().m_state == EWorldJobState::retiring);
+
+            job.cancel();
+            settle(job);
+            PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::succeeded and session.driver() == candidate);
+        }
 
         auto *const owner = session.driver();
         PPR_TEST_ASSERT(session.driverReady() and owner and owner->paused());

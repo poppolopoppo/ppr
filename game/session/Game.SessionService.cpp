@@ -51,15 +51,14 @@ namespace pP::game {
     // ------------------------------------------------------------------
 
     void GameSession::publish(colony::WorldJob &job) {
-        PPR_ASSERT(not m_retiring);
+        PPR_ASSERT(not m_active or not m_active->matterDeviceOwned());
         job.commitPublication();
-        m_retiring = std::move(m_active);
-        m_active = job.publish();
+        auto previous = std::exchange(m_active, job.publish());
         m_active->setPaused(true);
-    }
 
-    void GameSession::retire(colony::WorldJob &job) {
-        job.retire(std::move(m_retiring));
+        const auto &presentation = job.presentation();
+        m_active->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
+        job.retire(std::move(previous));
     }
 
     Expected<bool> GameSession::advanceDisposal(colony::WorldJob &job) {
@@ -183,7 +182,6 @@ namespace pP::game {
         };
 
         detach(driver());
-        detach(m_retiring.get());
         if (job) {
             detach(job->captureDriverForTeardown());
             detach(job->preparedDriver());
@@ -215,11 +213,6 @@ namespace pP::game {
         }
 
         return {.m_disposition = GpuQuiescence::kIdleProven, .m_error = first};
-    }
-
-    std::error_code GameSession::shutdownRetiring() {
-        auto retiring = std::move(m_retiring);
-        return retiring ? retiring->shutdown() : std::error_code{};
     }
 
     std::error_code GameSession::shutdownActive() {

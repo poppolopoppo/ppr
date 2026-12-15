@@ -964,7 +964,8 @@ namespace pP::game {
         return {};
     }
 
-    Expected<bool> WorldSession::driverPublished() {
+    Expected<bool> WorldSession::publishDriver(GameSession &session) {
+        session.publish(*m_job);
         m_published = true;
         m_committed_preview.m_mode = EGridDiagnosticMode::textured;
 

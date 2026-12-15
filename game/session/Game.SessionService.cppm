@@ -168,7 +168,7 @@ export namespace pP::game {
     class GameSession {
         friend struct WorldSession;
 
-        std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
+        std::unique_ptr<colony::ColonyDriver> m_active{};
         Array<SessionDelivery> m_retained_deliveries{}, m_frame_acknowledgments{};
         std::size_t m_delivery_cursor{};
         std::optional<colony::MatterRequest> m_startup{};
@@ -265,8 +265,9 @@ export namespace pP::game {
             return m_active and not m_disposing;
         }
 
+        /// After activation and attachment, exchange the detached owner for the
+        /// candidate and hand retirement to the job before returning.
         void publish(colony::WorldJob &job);
-        void retire(colony::WorldJob &job);
         [[nodiscard]] Expected<bool> advanceDisposal(colony::WorldJob &job);
         /// Workshop owns its own return transition. Ordinary preview retains
         /// staging until publication; checkpoint releases it immediately.
@@ -288,7 +289,6 @@ export namespace pP::game {
         /// Pump the host while outstanding callbacks still own driver and device storage.
         [[nodiscard]] GpuQuiescenceResult settleDeviceWork(
             colony::WorldJob *job, std23::function_ref<std::error_code()> pump);
-        [[nodiscard]] std::error_code shutdownRetiring();
         [[nodiscard]] std::error_code shutdownActive();
 
     private:

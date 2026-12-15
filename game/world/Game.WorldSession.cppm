@@ -353,7 +353,7 @@ namespace pP::game {
         [[nodiscard]] bool workshopProfileSelected() const;
         [[nodiscard]] std::error_code requestWorkshopGame(config::Diagnostics &diagnostics);
         /// Only a new driver transfer commits a draft. Rollback may also restore a published world.
-        [[nodiscard]] Expected<bool> driverPublished();
+        [[nodiscard]] Expected<bool> publishDriver(GameSession &session);
         void abandonWorkshopGame() noexcept;
         void beginWorkshopReturn(colony::ColonyDriver &driver, u64 reservation_epoch);
         enum class WorkshopReturn : u8 {

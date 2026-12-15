@@ -436,9 +436,8 @@ namespace demo {
                 m_simulation.suspend();
                 m_tools.clearControlInput();
             } else if (turn->m_step == game::ESessionWorldStep::publish) {
-                m_session.publish(*m_world.m_job);
+                const auto edit_terrain = m_world.publishDriver(m_session);
                 m_presentation.worldPublished();
-                const auto edit_terrain = m_world.driverPublished();
                 m_simulation.suspend();
 
                 PPR_RETURN_ERROR_ON_FAIL(Demo, edit_terrain);
@@ -462,10 +461,6 @@ namespace demo {
                     Demo, info, "new game published",
                     {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
                         {"content_fingerprint", m_world.identity().m_content_fingerprint}});
-
-                const auto &presentation = m_world.m_job->presentation();
-                m_session.driver()->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
-                m_session.retire(*m_world.m_job);
 
                 // A successful request starts a fresh session. Display settings
                 // belong to the application; gameplay tools and inspection do not.
@@ -4617,7 +4612,6 @@ namespace demo {
             m_presentation.releaseStaging();
 
             PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_world.shutdown());
-            PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_session.shutdownRetiring());
 
             try {
                 if (m_diagnostics.m_worldgen_report) {
