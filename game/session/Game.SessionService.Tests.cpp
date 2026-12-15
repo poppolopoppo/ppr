@@ -744,10 +744,9 @@ namespace pP::game::tests::detail {
     };
 
     PPR_UNIT_TEST (grid_consumption_matches_generation_and_defers_receipts_until_driver_return) {
-        colony::test_fixture::AuthoredFixture authored{false, 1024u};
+        colony::test_fixture::AuthoredFixture authored;
         colony::ColonyDriver driver;
-        PPR_TEST_ASSERT(
-            not authored.initialize(driver, {.m_seed = 42u, .m_world_generation = 7u, .m_world_edge = 1024u}));
+        PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_world_generation = 7u}));
         PPR_DEFER {
             PPR_TEST_ASSERT(not driver.shutdown());
         };
@@ -1843,12 +1842,12 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not prepareParticleWorld(authored, seed));
         PPR_TEST_ASSERT(seed.m_world.has_value());
 
-        constexpr colony::ColonyDriverDesc desc{
+        const colony::ColonyDriverDesc desc{
             .m_seed = 17u,
             .m_tick_hz = 60u,
             .m_agent_count = 1u,
             .m_world_generation = 31u,
-            .m_world_edge = sim::kWorldEdge};
+            .m_world_edge = seed.m_world->grid().edge()};
         sim::Registry registry;
         PPR_TEST_ASSERT(not colony::registerColonyComponents(registry));
         const auto snapshot = sim::captureFull(seed.m_world->grid(), registry, desc.m_seed);

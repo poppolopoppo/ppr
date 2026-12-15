@@ -18,7 +18,9 @@ namespace pP::colony::test_fixture {
             std::string m_namespace, m_world_key, m_manifest;
             std::shared_ptr<const ContentCatalog> m_catalog;
 
-            explicit AuthoredFixture(const bool with_lamp = false, const u32 world_edge = sim::kWorldEdge)
+            // Local behavior needs real generation and physics, but only the
+            // smallest supported map. Extent-sensitive tests choose their edge.
+            explicit AuthoredFixture(const bool with_lamp = false, const u32 world_edge = 1024u)
                 : m_namespace{"resident_fixture"}, m_world_key{"frontier"},
                   m_manifest{"schema_version = 1\npack_id = '" + m_namespace + "'\n"} {
                 static std::atomic<u32> ordinal{};
@@ -300,6 +302,7 @@ namespace pP::colony::test_fixture {
                     desc.m_seed, desc.m_world_generation, execution ? *execution : sim::GenerationExecution{});
                 PPR_RETURN_ERROR_ON_FAIL(AuthoredFixtureTests, world);
 
+                desc.m_world_edge = world->grid().edge();
                 PPR_RETURN_ERROR_ON_FAIL(AuthoredFixtureTests, driver.initPrepared(desc, std::move(*world), execution));
                 return {};
             }

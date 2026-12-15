@@ -500,7 +500,7 @@ namespace pP::tests::detail::MatterAdapter {
     // ------------------------------------------------------------------
 
     PPR_UNIT_TEST (dedicated_actual_domain_cold_reused_acknowledgment_and_completion_are_distinct) {
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
 
         auto shaders = IShaderService::get();
         auto rhi_service = IRhiService::get();
@@ -1137,7 +1137,7 @@ namespace pP::tests::detail::MatterAdapter {
     };
 
     PPR_UNIT_TEST (terminal_collection_rejection_discards_without_joint_publication) {
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
         auto shaders = IShaderService::get();
         auto rhi_service = IRhiService::get();
         colony::MatterRuntime runtime;
@@ -1251,7 +1251,7 @@ namespace pP::tests::detail::MatterAdapter {
     };
 
     PPR_UNIT_TEST (actual_domain_pending_pause_finishes_only_admitted_slice) {
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
 
         auto shaders = IShaderService::get();
         auto rhi_service = IRhiService::get();

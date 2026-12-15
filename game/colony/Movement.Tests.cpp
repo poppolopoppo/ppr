@@ -396,7 +396,7 @@ namespace pP::game::tests::detail::movement {
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         for (u32 x = 100u; x < 150u; ++x) {
             PPR_TEST_ASSERT(not driver.grid().setCell({x, 40u}, {1u, 293.0f}));
         }
@@ -462,7 +462,7 @@ namespace pP::game::tests::detail::movement {
 
         PPR_TEST_ASSERT(
             not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u, .m_world_generation = 81u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         PPR_TEST_ASSERT(not driver.grid().setCell({127u, 40u}, {1u, 293.0f}));
         PPR_TEST_ASSERT(not driver.restoreBodies());
         PPR_TEST_ASSERT(not driver.requestDig({127u, 40u}, 1u, 1u));
@@ -485,7 +485,7 @@ namespace pP::game::tests::detail::movement {
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         for (u32 x = 100u; x <= 102u; ++x) {
             PPR_TEST_ASSERT(not driver.grid().setCell({x, 40u}, {1u, 293.0f}));
         }
@@ -508,11 +508,11 @@ namespace pP::game::tests::detail::movement {
     };
 
     PPR_UNIT_TEST (moving_interest_materializes_new_terrain_without_edits_and_retires_old_owners) {
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         for (u32 x = 0u; x < 3072u; ++x) {
             PPR_TEST_ASSERT(not driver.grid().setCell({x, 120u}, {1u, 293.0f}));
         }
@@ -718,7 +718,7 @@ namespace pP::game::tests::detail::movement {
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         auto &registry = driver.registry();
         (void) addFixtureActor(registry);
         PPR_TEST_ASSERT(not driver.assignControl(std::nullopt));
@@ -822,7 +822,7 @@ namespace pP::game::tests::detail::movement {
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         auto &registry = driver.registry();
         (void) addFixtureActor(registry);
         PPR_TEST_ASSERT(not driver.assignControl(std::nullopt));
@@ -898,7 +898,7 @@ namespace pP::game::tests::detail::movement {
 
         ColonyDriver driver;
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 42u, .m_agent_count = 1u}));
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         for (u32 x = 120u; x < 210u; ++x) {
             PPR_TEST_ASSERT(not driver.grid().setCell({x, 120u}, {1u, 293.0f}));
         }
@@ -919,7 +919,7 @@ namespace pP::game::tests::detail::movement {
 
         PPR_TEST_ASSERT(registry.get<sim::BodyState>(actor)->m_y > 41.0f);
 
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         PPR_TEST_ASSERT(not driver.restoreBodies());
         for (u32 tick = 0u; tick < 60u; ++tick) {
             PPR_TEST_ASSERT(not driver.stepOne());
@@ -941,7 +941,7 @@ namespace pP::game::tests::detail::movement {
             PPR_TEST_ASSERT(not driver.shutdown());
         };
 
-        driver.grid() = sim::ChunkGrid{};
+        driver.grid() = sim::ChunkGrid{driver.grid().edge()};
         auto &registry = driver.registry();
         const auto inside = *driver.controlledEntity();
         const auto outside = addFixtureActor(registry);

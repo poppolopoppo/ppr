@@ -70,7 +70,7 @@ namespace pP::game::tests::detail::world_job {
     }
 
     PPR_UNIT_TEST (authored_fixture_replays_owned_terrain_and_marks_every_chunk_dirty) {
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
         auto first = authored.prepare(1234567u, 1u);
         auto second = authored.prepare(1234567u, 2u);
         PPR_TEST_ASSERT(first.has_value() and second.has_value());
@@ -552,7 +552,7 @@ namespace pP::game::tests::detail::world_job {
         std::latch entered{1};
         std::latch release{1};
         bool released = false;
-        colony::test_fixture::AuthoredFixture authored;
+        colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
         WorldJob job{
             chunks,
             [&](const ColonyDriverDesc &request, const sim::GenerationExecution &execution,

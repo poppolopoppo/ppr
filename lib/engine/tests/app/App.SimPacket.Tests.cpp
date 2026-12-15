@@ -285,7 +285,7 @@ namespace pP::tests::detail {
         // consumption (a live read would fail closed); only the captured
         // content reaches the pass.
         PPR_UNIT_TEST (capture_mutation_consume_uses_packet_content) {
-            colony::test_fixture::AuthoredFixture authored;
+            colony::test_fixture::AuthoredFixture authored{false, sim::kWorldEdge};
 
             colony::ColonyDriver driver{};
             PPR_TEST_ASSERT(not authored.initialize(driver, colony::ColonyDriverDesc{.m_seed = 1234567u}));
