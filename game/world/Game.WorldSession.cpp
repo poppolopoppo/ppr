@@ -414,8 +414,9 @@ namespace pP::game {
         m_frame_presented = false;
     }
 
-    void WorldSession::beginPreview(const u64 generation, const Preview preview) {
-        beginCandidate(generation);
+    void WorldSession::beginPreview(const SessionWorldFacts previous, const Preview preview) {
+        beginCandidate(previous.m_world.m_world_generation);
+        m_transition.m_previous = previous;
         m_preview_job = preview;
     }
 
@@ -578,17 +579,32 @@ namespace pP::game {
         }
     }
 
-    bool WorldSession::consumeFailure(const colony::WorldJobView &view) noexcept {
-        if (not view.unsuccessful() or
-            m_job->checkpointJob() or
-            view.m_id == m_consumed_terminal_job or
-            (not m_preview_job and m_transition.m_phase != ESessionWorldPhase::restored)) {
-            return false;
+    WorldSession::CandidateFinish WorldSession::finishCandidate(const colony::WorldJobView &view) noexcept {
+        if (not m_modal or m_job->checkpointJob()) {
+            return CandidateFinish::none;
         }
 
-        m_consumed_terminal_job = view.m_id;
-        m_cancel_requested = false;
-        return true;
+        if (view.unsuccessful()) {
+            if (m_preview_job) {
+                // The resident bundle never switched. Keep its identity through
+                // subsequent turns that still observe the failed job.
+                restoreFacts(m_transition.m_previous);
+                m_transition.m_phase = ESessionWorldPhase::restored;
+            } else if (m_transition.m_phase != ESessionWorldPhase::restored) {
+                return CandidateFinish::none;
+            }
+
+            m_cancel_requested = false;
+        } else if (not m_published or not m_frame_presented) {
+            return CandidateFinish::none;
+        }
+
+        m_modal = false;
+        if (std::exchange(m_preview_job, std::nullopt)) {
+            return CandidateFinish::preview;
+        }
+
+        return view.unsuccessful() ? CandidateFinish::retained : CandidateFinish::none;
     }
 
     Expected<bool> WorldSession::pollCandidate(const bool closing) {

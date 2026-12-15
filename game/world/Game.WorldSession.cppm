@@ -221,7 +221,6 @@ namespace pP::game {
             float m_maximum{400.0f};
         };
         Preview m_committed_preview{};
-        std::optional<Preview> m_preview_job{};
 
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
@@ -273,7 +272,7 @@ namespace pP::game {
         [[nodiscard]] std::error_code settlePresentation(
             const RenderFrameResult &frame, u64 reservation_epoch, colony::ColonyDriver *current,
             colony::MatterRuntime &runtime);
-        void beginPreview(u64 generation, Preview preview);
+        void beginPreview(SessionWorldFacts previous, Preview preview);
         [[nodiscard]] std::error_code requestReplacement(
             u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
             colony::WorldJob::Prepare recover);
@@ -287,7 +286,13 @@ namespace pP::game {
         };
 
         void cancelCandidate() noexcept;
-        [[nodiscard]] bool consumeFailure(const colony::WorldJobView &view) noexcept;
+        enum class CandidateFinish : u8 {
+            none,
+            preview,
+            retained
+        };
+        /// Called with the active driver after both worker and upload settlement.
+        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view) noexcept;
         /// restore_preview synchronously takes the frozen driver before staging can be discarded.
         [[nodiscard]] Expected<CandidateTurn> advanceCandidate(
             bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime,
@@ -332,7 +337,7 @@ namespace pP::game {
         u64 m_workshop_epoch{1ull << 63u};
         u64 m_candidate_generation{};
         u64 m_candidate_fingerprint{};
-        u64 m_consumed_terminal_job{};
+        std::optional<Preview> m_preview_job{};
 
         void beginCandidate(u64 generation);
         [[nodiscard]] bool replacementCommitted() const noexcept;

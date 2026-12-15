@@ -149,14 +149,14 @@ namespace demo {
             m_tools.clearControlInput();
             cancelToolGesture_();
 
-            const auto generation = m_session.driver()->worldGeneration();
+            const auto previous = currentWorldFacts_();
             const game::WorldSession::Preview preview{
                 mode, m_tools.m_ui_state.m_temperature_min_k, m_tools.m_ui_state.m_temperature_max_k};
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_session.preview(*m_world.m_job, preview.m_mode, preview.m_minimum, preview.m_maximum));
 
-            m_world.beginPreview(generation, preview);
-            m_presentation.deferGridAcks(generation);
+            m_world.beginPreview(previous, preview);
+            m_presentation.deferGridAcks(previous.m_world.m_world_generation);
             return {};
         }
 
@@ -521,23 +521,25 @@ namespace demo {
                         m_defer_close.store(false, std::memory_order_release);
                         requestExit();
                     }
-                } else if (m_world.m_published and m_world.m_frame_presented and not view.unsuccessful()) {
-                    m_world.m_modal = false;
-                    if (m_world.m_preview_job) {
-                        m_session.restoreCapturePause();
-                        m_tools.clearControlInput();
-                        m_world.m_preview_job.reset();
+                } else if (m_session.driver()) {
+                    using Finish = game::WorldSession::CandidateFinish;
+                    const auto finish = m_world.finishCandidate(view);
+                    if (finish == Finish::none) {
+                        return {};
                     }
-                } else if (m_session.driver() and m_world.consumeFailure(view)) {
-                    if (m_world.m_preview_job) {
+
+                    if (finish == Finish::preview) {
+                        m_session.restoreCapturePause();
+                        if (not view.unsuccessful()) {
+                            m_tools.clearControlInput();
+                            return {};
+                        }
+
                         m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
                         m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_preview.m_minimum;
                         m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_preview.m_maximum;
-                        m_session.restoreCapturePause();
                     }
 
-                    m_world.m_preview_job.reset();
-                    m_world.m_modal = false;
                     if (view.m_error == std::errc::operation_canceled) {
                         m_tools.setStatus("World preparation cancelled; current world retained.");
                     } else if (view.m_error) {
