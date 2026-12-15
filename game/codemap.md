@@ -65,10 +65,11 @@ selection. `--repro-ticks` stops at the requested joint release.
 drivers, matter runtime and delivery queues. It transfers exclusive driver
 ownership to `WorldJob` for preview, checkpoint and retirement.
 `WorldSession` in `world/Game.WorldSession.*` owns jobs, workshop restoration,
-transition policy, command admission and acknowledgment identity,
-the shared game/workshop upload sequence (`WorldUpload`), and the
-generation-scoped acknowledgments collected while the worker holds the
-driver (`CapturedWorldAcks`). `WorldJob::update` takes admission and
+candidate admission and transition policy. Its `WorldUpload` retains one command
+across busy retries, marks it waiting before dispatch and accepts one matching
+result by kind, sequence, job, generation and fingerprint. The sequence spans
+game and workshop uploads. `CapturedWorldAcks` collects generation-scoped
+acknowledgments while the worker holds the driver. `WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
 `GameDiagnostics` in `diagnostics/Game.Diagnostics.*` owns screenshots, profile capture
 and loading and live-frame observations. It

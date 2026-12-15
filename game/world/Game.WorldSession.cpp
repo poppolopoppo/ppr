@@ -42,20 +42,29 @@ namespace pP::game {
         command.m_final_batch = end == source.m_uploads.size();
     }
 
-    void WorldUpload::cancelPending(std::shared_ptr<const GridWorldCommand> &command, const bool admitted) noexcept {
+    void WorldUpload::cancelPending() noexcept {
         // A busy transport retains the exact batch but has not committed
         // activation. Only an admitted activation must run to completion.
-        if (command and command->m_kind != EGridWorldCommand::cancel) {
-            if (not admitted) {
-                command.reset();
-            } else if (command->m_kind == EGridWorldCommand::activate) {
-                return;
-            }
+        if (activationPending()) {
+            return;
         }
 
-        if (not idle()) {
+        if (not m_waiting and not pending(EGridWorldCommand::cancel)) {
+            m_command.reset();
+        }
+
+        if (m_phase != Phase::initial) {
             cancel();
         }
+    }
+
+    void WorldUpload::reset() noexcept {
+        // Sequence numbers span jobs, previews and workshop restoration.
+        m_command.reset();
+        m_result.reset();
+        m_cursor = 0u;
+        m_phase = Phase::initial;
+        m_waiting = false;
     }
 
     void WorldUpload::acknowledge(const GridWorldResult &result) noexcept {
@@ -384,9 +393,7 @@ namespace pP::game {
     }
 
     [[nodiscard]] bool WorldSession::activationPending() const noexcept {
-        return (m_world_command_waiting and
-                   m_world_command and
-                   m_world_command->m_kind == EGridWorldCommand::activate) or
+        return m_upload.activationPending() or
                (not m_preview_job and (m_transition.m_phase == game::ESessionWorldPhase::activating or
                                           m_transition.m_phase == game::ESessionWorldPhase::attaching));
     }
@@ -417,7 +424,7 @@ namespace pP::game {
         m_cancel_requested = false;
         m_candidate_generation = generation;
         m_candidate_fingerprint = 0u;
-        m_upload = {};
+        m_upload.reset();
         m_candidate_activated = false;
 
         m_modal = true;
@@ -448,64 +455,174 @@ namespace pP::game {
     // World command admission and asynchronous acknowledgment
     // ------------------------------------------------------------------
 
-    [[nodiscard]] std::error_code WorldSession::queueCommand(const EGridWorldCommand kind) {
-        PPR_ASSERT(not m_world_command);
-        PPR_ASSERT(m_world_sequence != std::numeric_limits<u64>::max());
-
-        auto command = std::make_shared<GridWorldCommand>();
-        command->m_kind = kind;
-        command->m_sequence = ++m_world_sequence;
-        command->m_job_id = m_view.m_id;
-        command->m_world_generation = m_candidate_generation;
-        command->m_content_fingerprint = m_candidate_fingerprint;
-
-        if (kind == EGridWorldCommand::begin) {
-            auto &source = m_staged.m_frame ? *m_staged.m_frame : m_job->presentation();
-            command->m_stage = colony::makeWorldCandidateHeader(
-                source, {command->m_job_id, command->m_world_generation, command->m_content_fingerprint});
-            command->m_final_batch = source.m_uploads.empty();
-        } else if (kind == EGridWorldCommand::append) {
-            auto &source = m_staged.m_frame ? *m_staged.m_frame : m_job->presentation();
-            m_upload.append(source, *command);
+    void WorldUpload::queue(const GridWorldIdentity world, GridStagedFrame *const source, const bool can_activate) {
+        if (pending() or (not source and not cancelling())) {
+            return;
         }
 
-        m_world_command = std::move(command);
-        return {};
+        const auto kind = next(source ? source->m_uploads.size() : 0u, can_activate);
+        if (not kind) {
+            return;
+        }
+
+        PPR_ASSERT(m_sequence != std::numeric_limits<u64>::max());
+        auto command = std::make_shared<GridWorldCommand>();
+        command->m_kind = *kind;
+        command->m_sequence = ++m_sequence;
+        command->m_job_id = world.m_job_id;
+        command->m_world_generation = world.m_world_generation;
+        command->m_content_fingerprint = world.m_content_fingerprint;
+
+        if (kind == EGridWorldCommand::begin) {
+            command->m_stage = colony::makeWorldCandidateHeader(*source, world);
+            command->m_final_batch = source->m_uploads.empty();
+        } else if (kind == EGridWorldCommand::append) {
+            append(*source, *command);
+        }
+
+        m_command = std::move(command);
     }
 
-    [[nodiscard]] std::error_code WorldSession::takeResult(std::optional<GridWorldResult> &settled) {
-        const auto result = *std::exchange(m_world_result, std::nullopt);
-        m_world_command_waiting = false;
+    Expected<bool> WorldUpload::submit(const Submit send) {
+        if (not m_command or m_waiting) {
+            return false;
+        }
+
+        // An inline renderer can deliver its result inside send.
+        m_waiting = true;
+        if (const auto error = send(m_command)) {
+            m_waiting = false;
+            if (error == std::errc::device_or_resource_busy) {
+                return false;
+            }
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, error);
+        }
+
+        return activationPending();
+    }
+
+    bool WorldUpload::acceptResult(const GridWorldResult &result) noexcept {
+        if (not m_waiting or
+            m_result or
+            not pending(result.m_kind) or
+            result.m_sequence != m_command->m_sequence or
+            result.m_job_id != m_command->m_job_id or
+            result.m_world_generation != m_command->m_world_generation or
+            result.m_content_fingerprint != m_command->m_content_fingerprint) {
+            return false;
+        }
+
+        m_result = result;
+        return true;
+    }
+
+    std::error_code WorldUpload::takeResult(std::optional<GridWorldResult> &settled) {
+        settled.reset();
+        if (not m_result) {
+            return {};
+        }
+
+        const auto result = *std::exchange(m_result, std::nullopt);
+        m_waiting = false;
         if (result.m_kind == EGridWorldCommand::begin and result.m_error == std::errc::device_or_resource_busy) {
             // Retirement deferred admission. Keep the exact header for retry.
             return {};
         }
 
-        m_world_command.reset();
+        m_command.reset();
         if (result.m_error) {
             if (result.m_kind == EGridWorldCommand::activate or result.m_kind == EGridWorldCommand::cancel) {
                 PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, result.m_error);
             }
-            m_upload.cancel();
+            cancel();
         } else {
-            m_upload.acknowledge(result);
+            acknowledge(result);
         }
 
         settled = result;
         return {};
     }
 
-    bool WorldSession::acceptResult(const GridWorldResult &result) noexcept {
-        if (m_world_command and
-            m_world_command_waiting and
-            result.m_sequence == m_world_command->m_sequence and
-            result.m_job_id == m_world_command->m_job_id and
-            result.m_world_generation == m_candidate_generation and
-            result.m_content_fingerprint == m_world_command->m_content_fingerprint) {
-            m_world_result = result;
-            return true;
+    // ------------------------------------------------------------------
+    // Candidate publication policy
+    // ------------------------------------------------------------------
+
+    void WorldSession::queueCandidate(const bool prepared, const bool allow_preparation) {
+        if (not prepared and not m_published and not activationPending()) {
+            m_upload.cancelPending();
         }
 
-        return false;
+        if (m_upload.pending()) {
+            return;
+        }
+
+        const auto phase = m_transition.m_phase;
+        GridStagedFrame *source{};
+        if (not m_upload.cancelling() and
+            prepared and
+            not m_candidate_activated and
+            allow_preparation and
+            not m_cancel_requested and
+            phase != ESessionWorldPhase::cancelling and
+            phase != ESessionWorldPhase::resuming) {
+            source = &m_job->presentation();
+            m_candidate_fingerprint = source->m_content_fingerprint;
+        }
+
+        m_upload.queue(
+            {m_view.m_id, m_candidate_generation, m_candidate_fingerprint}, source,
+            m_preview_job or phase == ESessionWorldPhase::prepared);
+    }
+
+    std::error_code WorldSession::submitCommand(
+        const bool closing, colony::ColonyDriver *const current, colony::MatterRuntime &runtime,
+        const WorldUpload::Submit send) {
+        const bool replacement = not m_preview_job and not m_staged.m_frame;
+        if (replacement and
+            m_upload.pending(EGridWorldCommand::activate) and
+            not replacementCommitted() and
+            (m_cancel_requested or closing)) {
+            m_upload.cancelPending();
+            m_cancel_requested = true;
+            return {};
+        }
+
+        const auto activated = m_upload.submit(send);
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, activated);
+        if (not *activated) {
+            return {};
+        }
+
+        // The lane may already have switched bundles before the result arrives.
+        m_workshop_game_particles.reset();
+        if (replacement) {
+            const auto step = advanceSessionWorldTransition(
+                m_transition, current, m_job->preparedDriver(), runtime, {.m_activation_admitted = true});
+            PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, step);
+        }
+
+        return {};
+    }
+
+    std::error_code WorldSession::settleCandidate() {
+        std::optional<GridWorldResult> result;
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, m_upload.takeResult(result));
+        if (not result) {
+            return {};
+        }
+
+        if (result->m_error) {
+            if (not m_preview_job) {
+                PPR_RETAIN_ERROR_ON_FAIL(WorldSessionLog, m_transition.m_error, result->m_error);
+                m_transition.m_phase = ESessionWorldPhase::cancelling;
+            } else if (m_job->view().m_state == colony::EWorldJobState::prepared) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, m_job->presentationFailed(result->m_error));
+            }
+        } else if (result->m_kind == EGridWorldCommand::activate) {
+            m_candidate_activated = true;
+        }
+
+        return {};
     }
 }

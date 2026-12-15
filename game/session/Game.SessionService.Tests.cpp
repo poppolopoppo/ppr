@@ -242,38 +242,172 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not (**completed).m_execution.m_operation_error and not runtime.requestPending());
     };
 
+    // ------------------------------------------------------------------
+    // Renderer admission, retry and publication
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] GridWorldResult uploadResult(const GridWorldCommand &command) {
+        return {
+            .m_sequence = command.m_sequence,
+            .m_job_id = command.m_job_id,
+            .m_world_generation = command.m_world_generation,
+            .m_content_fingerprint = command.m_content_fingerprint,
+            .m_kind = command.m_kind};
+    }
+
+    PPR_UNIT_TEST (world_upload_retains_busy_header_and_settles_one_matching_result) {
+        WorldUpload upload;
+        GridStagedFrame source{};
+        constexpr GridWorldIdentity world{7u, 12u, 23u};
+        upload.queue(world, &source, false);
+
+        std::shared_ptr<const GridWorldCommand> retained;
+        const auto busy = upload.submit([&](const auto &command) {
+            retained = command;
+            return std::make_error_code(std::errc::device_or_resource_busy);
+        });
+        PPR_TEST_ASSERT(busy and not *busy and retained and retained->m_kind == EGridWorldCommand::begin);
+        PPR_TEST_ASSERT(
+            retained->m_job_id == world.m_job_id and retained->m_world_generation == world.m_world_generation);
+        PPR_TEST_ASSERT(retained->m_content_fingerprint == world.m_content_fingerprint);
+
+        auto result = uploadResult(*retained);
+        PPR_TEST_ASSERT(not upload.acceptResult(result));
+        result.m_error = std::make_error_code(std::errc::device_or_resource_busy);
+        const auto inline_reply = [&](const auto &command) {
+            PPR_TEST_ASSERT(command == retained);
+            PPR_TEST_ASSERT(upload.acceptResult(result));
+            PPR_TEST_ASSERT(not upload.acceptResult(uploadResult(*command)));
+            return std::error_code{};
+        };
+        const auto retried = upload.submit(inline_reply);
+        PPR_TEST_ASSERT(retried and not *retried);
+
+        std::optional<GridWorldResult> settled;
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and not settled and upload.pending());
+        const auto deferred = upload.submit([&](const auto &command) {
+            PPR_TEST_ASSERT(command == retained);
+            return std::error_code{};
+        });
+        PPR_TEST_ASSERT(deferred and not *deferred);
+
+        const auto waiting = upload.submit(
+            [](const auto &) { return std::make_error_code(std::errc::operation_not_permitted); });
+        PPR_TEST_ASSERT(waiting and not *waiting);
+
+        result.m_error.clear();
+        for (auto member:
+            {&GridWorldResult::m_sequence, &GridWorldResult::m_job_id, &GridWorldResult::m_world_generation,
+                &GridWorldResult::m_content_fingerprint}) {
+            auto stale = result;
+            ++(stale.*member);
+            PPR_TEST_ASSERT(not upload.acceptResult(stale));
+        }
+
+        auto wrong = result;
+        wrong.m_kind = EGridWorldCommand::activate;
+        PPR_TEST_ASSERT(not upload.acceptResult(wrong));
+        PPR_TEST_ASSERT(upload.acceptResult(result));
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and not settled->m_error);
+        PPR_TEST_ASSERT(not upload.pending() and not upload.acceptResult(result));
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and not settled);
+    };
+
+    PPR_UNIT_TEST (world_upload_failed_preparation_requires_renderer_cancellation) {
+        WorldUpload upload;
+        GridStagedFrame source{};
+        constexpr GridWorldIdentity world{7u, 12u, 23u};
+        upload.queue(world, &source, true);
+
+        const auto rejected = upload.submit(
+            [](const auto &) { return std::make_error_code(std::errc::operation_canceled); });
+        PPR_TEST_ASSERT(not rejected and rejected.error() == std::errc::operation_canceled);
+        PPR_TEST_ASSERT(upload.pending(EGridWorldCommand::begin) and not upload.hasResult());
+
+        const auto submitted = upload.submit([&](const auto &command) {
+            auto result = uploadResult(*command);
+            result.m_error = std::make_error_code(std::errc::io_error);
+            PPR_TEST_ASSERT(upload.acceptResult(result));
+            return std::error_code{};
+        });
+        PPR_TEST_ASSERT(submitted and not *submitted);
+
+        std::optional<GridWorldResult> settled;
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and settled->m_error == std::errc::io_error);
+        PPR_TEST_ASSERT(upload.cancelling() and not upload.idle());
+
+        upload.queue(world, nullptr, false);
+        PPR_TEST_ASSERT(upload.pending(EGridWorldCommand::cancel));
+
+        const auto cancel = upload.submit([&](const auto &command) {
+            auto result = uploadResult(*command);
+            result.m_error = std::make_error_code(std::errc::operation_canceled);
+            PPR_TEST_ASSERT(upload.acceptResult(result));
+            return std::error_code{};
+        });
+        PPR_TEST_ASSERT(cancel and not *cancel);
+        PPR_TEST_ASSERT(upload.takeResult(settled) == std::errc::operation_canceled and not settled);
+    };
+
     PPR_UNIT_TEST (world_upload_waits_for_activation_and_preserves_cancellation_during_append) {
         WorldUpload upload;
         GridStagedFrame source{};
+        constexpr GridWorldIdentity world{7u, 12u, 23u};
+        std::optional<GridWorldResult> settled;
+
+        const auto send = [&](const EGridWorldCommand kind) {
+            upload.queue(world, &source, true);
+            const auto admitted = upload.submit([&](const auto &command) {
+                PPR_TEST_ASSERT(command->m_kind == kind);
+                if (kind == EGridWorldCommand::append) {
+                    PPR_TEST_ASSERT(not command->m_final_batch and command->m_stage.m_uploads.size() == 8u);
+                }
+
+                auto result = uploadResult(*command);
+                result.m_ready = true;
+                PPR_TEST_ASSERT(upload.acceptResult(result));
+                return std::error_code{};
+            });
+            PPR_TEST_ASSERT(admitted and *admitted == (kind == EGridWorldCommand::activate));
+            PPR_TEST_ASSERT(upload.hasResult());
+        };
+
         source.m_uploads.resize(9u);
-        PPR_TEST_ASSERT(upload.next(9u, false) == EGridWorldCommand::begin);
-        upload.acknowledge({.m_kind = EGridWorldCommand::begin});
+        send(EGridWorldCommand::begin);
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and settled);
 
-        GridWorldCommand first{};
-        upload.append(source, first);
-        PPR_TEST_ASSERT(not first.m_final_batch and first.m_stage.m_uploads.size() == 8u);
-        upload.cancel();
-        upload.acknowledge({.m_kind = EGridWorldCommand::append, .m_ready = true});
-        PPR_TEST_ASSERT(upload.next(9u, true) == EGridWorldCommand::cancel);
-        upload.acknowledge({.m_kind = EGridWorldCommand::cancel});
-        PPR_TEST_ASSERT(upload.idle());
+        send(EGridWorldCommand::append);
+        PPR_TEST_ASSERT(upload.stagedChunks() == 0u);
+        upload.cancelPending();
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and upload.stagedChunks() == 8u);
+        send(EGridWorldCommand::cancel);
+        PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and upload.idle());
 
-        upload = {};
-        upload.acknowledge({.m_kind = EGridWorldCommand::begin});
-        PPR_TEST_ASSERT(upload.next(0u, true) == EGridWorldCommand::advance);
-        upload.acknowledge({.m_kind = EGridWorldCommand::advance, .m_ready = true});
-        PPR_TEST_ASSERT(not upload.next(0u, false));
-        PPR_TEST_ASSERT(upload.next(0u, true) == EGridWorldCommand::activate);
+        source.m_uploads.clear();
+        for (const bool admit: {false, true}) {
+            const auto previous = settled->m_sequence;
+            upload.reset();
+            send(EGridWorldCommand::begin);
+            PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and settled->m_sequence > previous);
+            send(EGridWorldCommand::advance);
+            PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and upload.ready());
 
-        auto activation = std::make_shared<GridWorldCommand>();
-        activation->m_kind = *upload.next(0u, true);
-        std::shared_ptr<const GridWorldCommand> retained = activation;
-        auto admitted = upload;
-        admitted.cancelPending(retained, true);
-        PPR_TEST_ASSERT(retained == activation and not admitted.cancelling());
+            upload.queue(world, &source, false);
+            PPR_TEST_ASSERT(not upload.pending());
+            upload.queue(world, &source, true);
+            PPR_TEST_ASSERT(upload.pending(EGridWorldCommand::activate));
+            if (admit) {
+                send(EGridWorldCommand::activate);
+            }
 
-        upload.cancelPending(retained, false);
-        PPR_TEST_ASSERT(not retained and upload.next(0u, true) == EGridWorldCommand::cancel);
+            upload.cancelPending();
+            PPR_TEST_ASSERT(upload.activationPending() == admit and upload.cancelling() != admit);
+            if (not admit) {
+                send(EGridWorldCommand::cancel);
+            }
+
+            PPR_TEST_ASSERT(not upload.takeResult(settled) and settled and upload.idle());
+        }
     };
 
     PPR_UNIT_TEST (world_latency_matches_first_return_and_independent_fence_drain) {
@@ -1676,6 +1810,8 @@ namespace pP::game::tests {
             detail::scene_handoff_expires_without_credit_and_redraws_only_the_same_release,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
             detail::empty_delivery_turn_allows_ready_runtime_collection,
+            detail::world_upload_retains_busy_header_and_settles_one_matching_result,
+            detail::world_upload_failed_preparation_requires_renderer_cancellation,
             detail::world_upload_waits_for_activation_and_preserves_cancellation_during_append,
             detail::world_latency_matches_first_return_and_independent_fence_drain,
             detail::session_pacing_batches_game_time_and_excludes_paused_time,

@@ -123,8 +123,7 @@ namespace demo {
                                m_world.m_published and
                                m_world.m_frame_presented and
                                not m_world.m_job->busy() and
-                               not m_world.command() and
-                               not m_world.hasResult();
+                               not m_world.m_upload.pending();
             const auto action = m_automation.m_acceptance.advance(
                 *m_observation_clock, m_diagnostics.startedAt(), ready ? m_session.driver() : nullptr,
                 m_tools.m_pan_controller, renderDiagnostics().m_grid_observations, m_tools.m_ui_state.m_pixel_scale);
@@ -144,7 +143,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code requestPreview_(const EGridDiagnosticMode mode) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_session.driver() and not m_world.m_job->busy() and not m_world.command()
+                Demo, m_session.driver() and not m_world.m_job->busy() and not m_world.m_upload.pending()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             m_tools.clearControlInput();
@@ -199,8 +198,7 @@ namespace demo {
                               m_session.driver()->preparedWorld() and
                               m_world.m_job and
                               not m_world.m_job->busy() and
-                              not m_world.command() and
-                              not m_world.hasResult() and
+                              not m_world.m_upload.pending() and
                               not m_world.m_capture_acks
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
@@ -328,7 +326,7 @@ namespace demo {
         [[nodiscard]] std::error_code requestWorld_(
             const u64 seed, colony::WorldJob::Prepare prepare = {}, std::optional<u32> world_edge = {}) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_world.command() and not m_world.hasResult() and not m_world.m_upload.cancelling()
+                Demo, not m_world.m_upload.pending() and not m_world.m_upload.cancelling()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             if (not prepare and m_world.m_authored_game_source) {
@@ -487,50 +485,9 @@ namespace demo {
         // ------------------------------------------------------------------
 
         [[nodiscard]] std::error_code submitWorldCommand_() {
-            if (not m_world.command() or m_world.awaitingResult()) {
-                return {};
-            }
-
-            // Recheck at admission, including close that arrived while an
-            // inline preparation was executing. An unaccepted activation is
-            // still reversible and must not become commit intent accidentally.
-            if (m_world.command()->m_kind == EGridWorldCommand::activate and
-                not m_world.m_preview_job and
-                not m_world.m_staged.m_frame and
-                not m_world.replacementCommitted() and
-                (m_world.m_cancel_requested or m_close_requested.load(std::memory_order_acquire))) {
-                m_world.clearCommands();
-                m_world.m_cancel_requested = true;
-                return {};
-            }
-
-            // Set before dispatch: inline execution can synchronously return an acknowledgment.
-            m_world.beginSubmission();
-            const auto error = submitGridWorld(m_world.command());
-            if (error) {
-                m_world.retrySubmission();
-                if (error == std::errc::device_or_resource_busy) {
-                    return {}; // Retain the owned batch for non-waiting admission retry.
-                }
-                PPR_RETURN_ERROR_ON_FAIL(Demo, error);
-            }
-
-            if (m_world.command()->m_kind == EGridWorldCommand::activate) {
-                // Admission can switch the lane's active bundle before its ACK.
-                // An old game's retained lease loses selection authority here.
-                m_world.m_workshop_game_particles.reset();
-            }
-
-            if (m_world.command()->m_kind == EGridWorldCommand::activate and
-                not m_world.m_preview_job and
-                not m_world.m_staged.m_frame) {
-                const auto step = game::advanceSessionWorldTransition(
-                    m_world.m_transition, m_session.driver(), m_world.m_job->preparedDriver(),
-                    m_session.m_matter_runtime, {.m_activation_admitted = true});
-                PPR_RETURN_ERROR_ON_FAIL(Demo, step);
-            }
-
-            return {};
+            return m_world.submitCommand(
+                m_close_requested.load(std::memory_order_acquire), m_session.driver(), m_session.m_matter_runtime,
+                [this](const auto &command) { return submitGridWorld(command); });
         }
 
         void resumeCapturedWorld_(const bool retain_presentation) {
@@ -565,20 +522,7 @@ namespace demo {
                 return {};
             }
 
-            if (m_world.hasResult()) {
-                std::optional<GridWorldResult> result;
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.takeResult(result));
-                if (result and result->m_error) {
-                    if (not m_world.m_preview_job) {
-                        PPR_RETAIN_ERROR_ON_FAIL(Demo, m_world.m_transition.m_error, result->m_error);
-                        m_world.m_transition.m_phase = game::ESessionWorldPhase::cancelling;
-                    } else if (m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->presentationFailed(result->m_error));
-                    }
-                } else if (result and result->m_kind == EGridWorldCommand::activate) {
-                    m_world.m_candidate_activated = true;
-                }
-            }
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.settleCandidate());
 
             // Admission is commit intent. Later close/cancel waits for activation
             // and acknowledged attachment rather than discarding either owner.
@@ -593,7 +537,7 @@ namespace demo {
             if (cancelling) {
                 m_world.m_cancel_requested = true;
                 m_world.m_preview_pending.reset();
-                m_world.cancelPending();
+                m_world.m_upload.cancelPending();
 
                 if (not m_world.m_job->preparedDriver()) {
                     m_world.m_job->cancel();
@@ -608,7 +552,7 @@ namespace demo {
                 m_world.m_job->holdPreparedDeviceOwner(true);
             }
 
-            const bool header_retained = m_world.command() and m_world.command()->m_kind == EGridWorldCommand::begin;
+            const bool header_retained = m_world.m_upload.pending(EGridWorldCommand::begin);
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true, not header_retained));
 
             if (m_world.m_capture_acks and m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
@@ -648,7 +592,7 @@ namespace demo {
                     m_world.m_transition, m_session.driver(), candidate, m_session.m_matter_runtime,
                     {.m_world = {view.m_id, m_world.m_candidate_generation, m_world.m_candidate_fingerprint},
                         .m_cancel = cancelling,
-                        .m_renderer_idle = not m_world.command() and m_world.m_upload.idle(),
+                        .m_renderer_idle = m_world.m_upload.idle(),
                         .m_activated = m_world.m_candidate_activated});
                 PPR_RETURN_ERROR_ON_FAIL(Demo, step);
 
@@ -749,33 +693,10 @@ namespace demo {
                 }
             }
 
-            const bool prepared = view.m_state == colony::EWorldJobState::prepared;
-            if (not prepared and not m_world.m_published and not m_world.activationPending()) {
-                m_world.cancelPending();
-            }
-
-            if (not m_world.command()) {
-                if (m_world.m_upload.cancelling()) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.queueCommand(EGridWorldCommand::cancel));
-                } else if (prepared and
-                           not m_world.m_candidate_activated and
-                           allow_preparation and
-                           not m_world.m_cancel_requested and
-                           m_world.m_transition.m_phase != game::ESessionWorldPhase::cancelling and
-                           m_world.m_transition.m_phase != game::ESessionWorldPhase::resuming) {
-                    auto &source = m_world.m_job->presentation();
-                    m_world.m_candidate_fingerprint = source.m_content_fingerprint;
-                    const bool can_activate = m_world.m_preview_job or
-                                              m_world.m_transition.m_phase == game::ESessionWorldPhase::prepared;
-                    if (const auto next = m_world.m_upload.next(source.m_uploads.size(), can_activate)) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.queueCommand(*next));
-                    }
-                }
-            }
-
+            m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared, allow_preparation);
             PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
 
-            if (not m_world.m_job->busy() and not m_world.command() and not m_world.m_upload.cancelling()) {
+            if (not m_world.m_job->busy() and not m_world.m_upload.pending() and not m_world.m_upload.cancelling()) {
                 if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_open) {
                     if (m_session.driver()) {
                         cancelToolGesture_();
@@ -839,19 +760,15 @@ namespace demo {
                                      m_world.m_job->view().m_id == m_world.m_checkpoint_job_id
                                  ? m_world.m_job->view()
                                  : m_world.m_view;
-            const bool terminal = not m_world.command() and
-                                  not m_world.hasResult() and
+            const bool terminal = not m_world.m_upload.pending() and
                                   not m_world.m_upload.cancelling() and
                                   (job.m_state == colony::EWorldJobState::failed or
                                       job.m_state == colony::EWorldJobState::cancelled);
-            const auto pending_chunks = m_world.command() and m_world.command()->m_kind == EGridWorldCommand::append
-                                            ? m_world.command()->m_stage.m_uploads.size()
-                                            : 0u;
             const game::ui::WorldProgressView view{
                 .m_job = job,
                 .m_diagnostic = job.m_error and m_world.m_job ? m_world.m_job->diagnosticText() : std::string_view{},
                 .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
-                .m_staged_chunks = static_cast<u32>(m_world.m_upload.cursor() - pending_chunks),
+                .m_staged_chunks = m_world.m_upload.stagedChunks(),
                 .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
                 .m_open = open,
                 .m_closing = closing,
@@ -3257,7 +3174,7 @@ namespace demo {
             }
 
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_world.m_job->busy() and not m_world.command()
+                Demo, not m_world.m_job->busy() and not m_world.m_upload.pending()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             m_tools.clearControlInput();
@@ -3380,7 +3297,7 @@ namespace demo {
             m_world.m_workshop_displayed_preview.reset();
             m_world.m_modal = false;
             m_world.m_published = true;
-            m_world.m_upload = {};
+            m_world.m_upload.reset();
             const bool edit_terrain = std::exchange(m_world.m_workshop_edit_terrain, false);
             if (m_session.driver()) {
                 if (not m_session.driver()->matterAttached() and m_session.driver()->matterState() != nullptr) {
@@ -3498,7 +3415,9 @@ namespace demo {
                     m_world.m_workshop_displayed_preview.reset();
                     m_world.m_workshop_restore.reset();
                     m_world.m_workshop_displayed = false;
-                } else if (not m_world.m_job->busy() and not m_world.command() and not m_world.m_upload.cancelling()) {
+                } else if (not m_world.m_job->busy() and
+                           not m_world.m_upload.pending() and
+                           not m_world.m_upload.cancelling()) {
                     const auto job = m_world.m_job->view();
                     if (job.m_state == colony::EWorldJobState::failed or
                         job.m_state == colony::EWorldJobState::cancelled) {
@@ -3571,9 +3490,9 @@ namespace demo {
                     std::move(prepared), m_world.m_workshop->previewHandle(), m_world.m_workshop->session()->root()};
             }
 
-            if (m_world.hasResult()) {
+            if (m_world.m_upload.hasResult()) {
                 std::optional<GridWorldResult> result;
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.takeResult(result));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_upload.takeResult(result));
                 if (not result) {
                     return {};
                 }
@@ -3610,12 +3529,12 @@ namespace demo {
             }
 
             if (m_world.m_upload.cancelling()) {
-                m_world.cancelPending();
-                if (not m_world.command()) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.queueCommand(EGridWorldCommand::cancel));
-                }
+                m_world.m_upload.cancelPending();
+                m_world.m_upload.queue(
+                    {m_world.m_view.m_id, m_world.m_candidate_generation, m_world.m_candidate_fingerprint}, nullptr,
+                    false);
             }
-            if (m_world.command()) {
+            if (m_world.m_upload.pending()) {
                 return submitWorldCommand_();
             }
 
@@ -3658,16 +3577,16 @@ namespace demo {
                                                      ? m_session.driver()->worldGeneration()
                                                      : m_world.m_workshop_epoch;
                 m_world.m_candidate_fingerprint = m_world.m_staged.m_frame->m_content_fingerprint;
-                m_world.m_upload = {};
+                m_world.m_upload.reset();
                 if (not m_world.m_workshop_restoring and m_tools.m_pan_controller and m_world.m_staged.m_preview) {
                     PPR_RETURN_ERROR_ON_FAIL(Demo, frameWorkshopPreview_(*m_world.m_staged.m_preview));
                 }
             }
 
             if (m_world.m_staged.m_frame) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo,
-                    m_world.queueCommand(*m_world.m_upload.next(m_world.m_staged.m_frame->m_uploads.size(), true)));
+                m_world.m_upload.queue(
+                    {m_world.m_view.m_id, m_world.m_candidate_generation, m_world.m_candidate_fingerprint},
+                    m_world.m_staged.m_frame.get(), true);
                 PPR_RETURN_ERROR_ON_FAIL(Demo, submitWorldCommand_());
             }
             return {};
@@ -4125,7 +4044,7 @@ namespace demo {
                                  (m_session.driver() and (m_session.driver()->matterServicePending() or
                                                              m_session.driver()->editPending())) or
                                  (m_world.m_job and m_world.m_job->busy()) or
-                                 m_world.command() or
+                                 m_world.m_upload.pending() or
                                  m_world.m_workshop_open or
                                  m_session.m_service.retriesPending();
             const bool playable = m_session.m_driver_ready and m_world.m_frame_presented and not m_world.m_modal;
@@ -4284,7 +4203,7 @@ namespace demo {
                 m_session.driver() and
                 m_session.driver()->captureReady() and
                 not m_world.m_job->busy() and
-                not m_world.command()) {
+                not m_world.m_upload.pending()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, openWorkshop_());
                 m_simulation.suspend();
                 return {};
@@ -4511,7 +4430,7 @@ namespace demo {
         }
 
         void applyGridWorldResult_(const GridWorldResult &result) {
-            if (m_world.acceptResult(result) and m_diagnostics.m_worldgen_report) {
+            if (m_world.m_upload.acceptResult(result) and m_diagnostics.m_worldgen_report) {
                 m_diagnostics.noteCommand();
             }
         }
@@ -5454,7 +5373,7 @@ namespace demo {
 
             PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_session.m_service.close());
             m_session.clearDeliveries();
-            m_world.clearCommands();
+            m_world.m_upload.reset();
             // A failed update can skip the normal frame-final packet reset.
             // Release its GPU-view headers only after the proof/drain above.
             m_presentation.releaseStaging();

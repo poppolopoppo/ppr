@@ -24,8 +24,7 @@ export namespace pP::game {
     // incremental renderer publication
     // ------------------------------------------------------------------
 
-    /// One upload at a time. The caller retains the command across admission
-    /// retries and acknowledges only successful renderer results.
+    /// One command at a time, retained through admission and result delivery.
     class WorldUpload final {
         enum class Phase : u8 {
             initial,
@@ -34,20 +33,47 @@ export namespace pP::game {
             cancelling
         };
 
+        std::shared_ptr<const GridWorldCommand> m_command{};
+        std::optional<GridWorldResult> m_result{};
+        u64 m_sequence{};
         std::size_t m_cursor{};
         Phase m_phase{};
+        bool m_waiting{};
 
-    public:
         [[nodiscard]] std::optional<EGridWorldCommand> next(std::size_t chunks, bool can_activate) const noexcept;
         void append(GridStagedFrame &source, GridWorldCommand &command);
         void acknowledge(const GridWorldResult &result) noexcept;
-        void cancelPending(std::shared_ptr<const GridWorldCommand> &command, bool admitted) noexcept;
+
+    public:
+        using Submit = std23::function_ref<std::error_code(const std::shared_ptr<const GridWorldCommand> &)>;
+
+        /// A null source permits only a cancellation command.
+        void queue(GridWorldIdentity world, GridStagedFrame *source, bool can_activate);
+        /// Returns true only for newly admitted activation. Busy retains the batch.
+        [[nodiscard]] Expected<bool> submit(Submit send);
+        [[nodiscard]] bool acceptResult(const GridWorldResult &result) noexcept;
+        [[nodiscard]] std::error_code takeResult(std::optional<GridWorldResult> &settled);
+        void cancelPending() noexcept;
+        void reset() noexcept;
+
         void cancel() noexcept {
             m_phase = Phase::cancelling;
         }
 
+        [[nodiscard]] bool pending() const noexcept {
+            return m_command != nullptr;
+        }
+        [[nodiscard]] bool pending(EGridWorldCommand kind) const noexcept {
+            return m_command and m_command->m_kind == kind;
+        }
+        [[nodiscard]] bool activationPending() const noexcept {
+            return m_waiting and pending(EGridWorldCommand::activate);
+        }
+        [[nodiscard]] bool hasResult() const noexcept {
+            return m_result.has_value();
+        }
         [[nodiscard]] bool idle() const noexcept {
-            return m_phase == Phase::initial;
+            return not pending() and m_phase == Phase::initial;
         }
         [[nodiscard]] bool ready() const noexcept {
             return m_phase == Phase::ready;
@@ -55,8 +81,9 @@ export namespace pP::game {
         [[nodiscard]] bool cancelling() const noexcept {
             return m_phase == Phase::cancelling;
         }
-        [[nodiscard]] std::size_t cursor() const noexcept {
-            return m_cursor;
+        [[nodiscard]] u32 stagedChunks() const noexcept {
+            const auto sent = pending(EGridWorldCommand::append) ? m_command->m_stage.m_uploads.size() : 0u;
+            return static_cast<u32>(m_cursor - sent);
         }
     };
 
@@ -251,41 +278,12 @@ namespace pP::game {
         void beginPreview(u64 generation);
         void beginReplacement(u64 seed, u64 generation, u64 reservation_epoch, const SessionWorldFacts &previous);
 
-        [[nodiscard]] std::error_code queueCommand(EGridWorldCommand kind);
-        [[nodiscard]] const std::shared_ptr<const GridWorldCommand> &command() const noexcept {
-            return m_world_command;
-        }
-        void cancelPending() {
-            m_upload.cancelPending(m_world_command, m_world_command_waiting);
-        }
-        void clearCommands() noexcept {
-            m_world_command.reset();
-            m_world_result.reset();
-            m_world_command_waiting = false;
-        }
-
-        // Inline submission can acknowledge synchronously.
-        void beginSubmission() noexcept {
-            m_world_command_waiting = true;
-        }
-        void retrySubmission() noexcept {
-            m_world_command_waiting = false;
-        }
-        [[nodiscard]] bool awaitingResult() const noexcept {
-            return m_world_command_waiting;
-        }
-        [[nodiscard]] bool acceptResult(const GridWorldResult &result) noexcept;
-        [[nodiscard]] bool hasResult() const noexcept {
-            return m_world_result.has_value();
-        }
-        [[nodiscard]] std::error_code takeResult(std::optional<GridWorldResult> &settled);
+        void queueCandidate(bool prepared, bool allow_preparation);
+        [[nodiscard]] std::error_code submitCommand(
+            bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime, WorldUpload::Submit send);
+        [[nodiscard]] std::error_code settleCandidate();
 
     private:
         void beginCandidate(u64 generation);
-
-        std::shared_ptr<const GridWorldCommand> m_world_command{};
-        std::optional<GridWorldResult> m_world_result{};
-        u64 m_world_sequence{};
-        bool m_world_command_waiting{};
     };
 }
