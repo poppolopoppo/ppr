@@ -21,6 +21,10 @@ export import :input.listener;
 export import :input.routing;
 
 export import :platform;
+export import :platform.glfw;
+export import :platform.glfw.input;
+export import :platform.glfw.player;
+export import :platform.glfw.window;
 
 export import :player.graph;
 export import :player;

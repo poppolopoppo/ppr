@@ -13,10 +13,7 @@ import engine.core;
 import engine.math;
 import std;
 
-export namespace pP {
-    class Application;
-    using SharedApplication = safe_ptr<const Application>;
-
+namespace pP {
     class GlfwWindow final : public IWindowService {
         struct NativeWaitDeleter {
             void operator()(void *handle) const noexcept;
@@ -47,7 +44,7 @@ export namespace pP {
         safe_ptr<const Window> m_focused_window{};
         safe_ptr<const WindowViewport> m_main_viewport{};
 
-        SharedApplication m_application{};
+        safe_ptr<const Application> m_application{};
 
         std::error_code initialize(const Application &app);
 

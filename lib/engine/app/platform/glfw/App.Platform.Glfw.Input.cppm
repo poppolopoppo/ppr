@@ -9,7 +9,7 @@ import :input.listener;
 import engine.core;
 import std;
 
-export namespace pP {
+namespace pP {
     class GlfwInput final : public IInputService {
         std::error_code pollInputGamepad_(const InputContext &context, GamepadDevice &gamepad) const;
 

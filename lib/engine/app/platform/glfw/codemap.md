@@ -6,6 +6,11 @@
 services. `../App.Platform.cppm` owns the platform contract;
 `../../CMakeLists.txt` owns backend registration.
 
+`engine.app` re-exports all four interface partitions. Their concrete types
+are module-internal; external clients use `IPlatform::create()` and the service
+interfaces. The editor discards queued observations through `IInputService`
+after surface waits finish and before releasing the input context and window.
+
 | Files (`.cppm/.cpp`) | Owner and responsibility |
 |---|---|
 | `App.Platform.Glfw` | `GlfwPlatform`: factory, domain-gated services, lifecycle, admitted update and native pumping; `.cpp` also owns `GlfwErrorCategory` |

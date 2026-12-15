@@ -11,7 +11,7 @@ import :platform.glfw.window;
 import engine.core;
 import std;
 
-export namespace pP {
+namespace pP {
     // ------------------------------------------------------------------
     // GLFW platform integration
     // ------------------------------------------------------------------

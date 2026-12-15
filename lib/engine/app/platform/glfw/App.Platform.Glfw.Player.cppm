@@ -9,9 +9,7 @@ import :platform.glfw.input;
 import engine.core;
 import std;
 
-export namespace pP {
-    class GlfwInput;
-
+namespace pP {
     class GlfwPlayer final : public IPlayerService {
         safe_ptr<GlfwInput> m_glfw_input{};
         PlayerGraph m_graph{};
