@@ -97,10 +97,7 @@ target_sources(engine.tests.app
 
 setup_ppr_project(engine.tests.app
     INTERNAL_PUBLIC_DEPS engine.app engine.sim engine.image engine.tests
-    # mango-image: the ImGuiRouting font-rasterizer evidence harness writes
-    # atlas PNG captures through mango::image::Surface::save (CPU-only),
-    # mirroring engine.tests.asset.
-    EXTERNAL_SYSTEM_PRIVATE_DEPS glfw mango-image
+    EXTERNAL_SYSTEM_PRIVATE_DEPS glfw
 )
 
 # ColonyDriver links physics privately (same shape as engine.tests.sim);

@@ -6,16 +6,13 @@ repository's `docking` branch
 Build route: CPM source, `cmake/external/DearImGui.cmake`:
 
 - `GIT_TAG v1.93.1-docking` — an immutable tag pointing at the docking
-  branch release; the same revision supplies the vendored
-  `misc/freetype/imgui_freetype.cpp` wrapper (see
-  [FreeType](../FreeType/README.md)), so no second pin can drift.
+  branch release.
 - `imgui.base`: static library over `imgui.cpp`, `imgui_demo.cpp`,
   `imgui_draw.cpp`, `imgui_tables.cpp`, `imgui_widgets.cpp`; SYSTEM includes;
   `CXX_MODULE_STD OFF` (CMake 4.4 root-scope `@cmake_cxx_std` synth-target
   workaround shared with the `imgui` module target).
-- The `IMGUI_ENABLE_FREETYPE` swap path compiles the wrapper TU and defines it
-  PUBLIC so module BMIs and `engine.app` consumers see one consistent
-  imgui.h/loader view; only the `msvc-dev-freetype` preset enables it.
+- The atlas uses `stb_truetype` bundled with `imgui_draw.cpp`. The merged-font
+  regression checks the linked loader and compares atlas bytes after a density round trip.
 
 ## License
 
@@ -37,8 +34,6 @@ software.
 - The bindings' access to `ImGuiContext::ErrorCallback` flows through the
   internal-partition binding (`imgui_internal.cppm` implicitly exports the
   `imgui` module).
-- PPR renders the UI in gamma space; see the FreeType entry for the linear
-  blending caveat when evaluating that backend.
 
 Version bumps of ImGui change the module binding contract too — keep the
 `imgui-module` version in lockstep (both currently `1.93.1`). 1.93.1 removes

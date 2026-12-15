@@ -5,20 +5,6 @@ module;
 
 #include <slang.h>
 
-// Atlas PNG captures for the M4 font-rasterizer harness (CPU-only encoder).
-#include <mango/image/image.hpp>
-
-// Rasterizer build selection. IMGUI_ENABLE_FREETYPE is a PUBLIC definition of
-// imgui.base (cmake/external/DearImGui.cmake), so it reaches this TU through
-// engine.app -> imgui. The harness uses it only as a cross-check: the loader
-// identity that decides which variants run is io.Fonts->FontLoaderName, read
-// at runtime.
-#ifdef IMGUI_ENABLE_FREETYPE
-#define PPR_M4_IMGUI_FREETYPE 1
-#else
-#define PPR_M4_IMGUI_FREETYPE 0
-#endif
-
 module engine.tests.app;
 
 import engine.core;
@@ -2890,457 +2876,17 @@ namespace pP::tests::detail {
     };
 
     // ------------------------------------------------------------------
-    // rasterizer comparison harness
+    // Merged font rasterization
     // ------------------------------------------------------------------
 
-    // Objective input for the stb-vs-FreeType decision: bake the production
-    // font list (Inter + merged Font Awesome + JetBrains Mono) at density 1
-    // and 2 through the real engine path, then record the atlas bytes and
-    // glyph metrics under <exe_dir>/m4-font-rasterizer/. The default build
-    // records the stb_truetype baseline; the `msvc-dev-freetype` preset
-    // (PPR_IMGUI_FREETYPE=ON) records the FreeType rows the two builds are
-    // compared with. The harness never asserts that one loader "looks
-    // better": it proves which loader actually linked in (runtime
-    // FontLoaderName cross-checked against the compile definition), that a
-    // repeated bake is byte-identical, and that FreeType loader flags
-    // provably reach the rasterizer.
-    namespace FontRasterizer {
-        // FreeType loader flag values mirrored from imgui_freetype.h:31-40
-        // (the module binding exports only imgui.h, so the enum is not
-        // importable here). The flag-plumbing proof below fails if these
-        // values ever drift from the pinned tree.
-        inline constexpr unsigned kFreeTypeLightHinting = 1u << 3u;
-        inline constexpr unsigned kFreeTypeForceAutoHint = 1u << 2u;
-
-        enum class Variant : std::size_t {
-            Default = 0u,
-            LightHinting = 1u,
-            ForceAutoHint = 2u,
-        };
-        inline constexpr std::size_t kVariantCount = 3u;
-
-        struct VariantSpec final {
-            std::string_view m_name{};
-            unsigned m_flags{0u};
-        };
-
-        // Default hinting first: the pinned integration README's recommended
-        // starting point, with the two documented alternatives to compare
-        // against. Only the FreeType build runs the non-default rows.
-        inline constexpr std::array<VariantSpec, kVariantCount> kVariants{
-            VariantSpec{.m_name = "default", .m_flags = 0u},
-            VariantSpec{.m_name = "light_hinting", .m_flags = kFreeTypeLightHinting},
-            VariantSpec{.m_name = "force_auto_hint", .m_flags = kFreeTypeForceAutoHint},
-        };
-
-        // Atlas-wide raster statistics. `m_ink` counts alpha-nonzero texels
-        // and `m_partial` counts anti-aliased edge texels (0 < a < 255), so
-        // the pair separates "how much is drawn" from "how much is soft";
-        // `m_histogram` bins the nonzero alpha values in 16 steps of 16.
-        // `m_fnv1a` hashes the raw RGBA bytes: equal hashes mean
-        // byte-identical bakes (the determinism proof), never equal quality.
-        struct AtlasMetrics final {
-            std::array<u64, 16u> m_histogram{};
-            u64 m_texels{0u};
-            u64 m_ink{0u};
-            u64 m_partial{0u};
-            u64 m_coverage{0u};
-            u64 m_fnv1a{0u};
-            int2 m_extent{};
-        };
-
-        [[nodiscard]] u64 fnv1aOf(const std::span<const u8> bytes) noexcept {
-            u64 hash = 0xcbf29ce484222325ull;
-            for (const u8 byte: bytes) {
-                hash ^= byte;
-                hash *= 0x100000001b3ull;
-            }
-
-            return hash;
-        }
-
-        // The pinned atlas stores glyph coverage in the alpha channel with
-        // white RGB (imgui_draw.cpp:2511, :2903-2912), so alpha is the raster.
-        [[nodiscard]] AtlasMetrics measureAtlas(const int width, const int height, const u8 *const pixels) noexcept {
-            AtlasMetrics metrics{};
-            metrics.m_extent = int2{width, height};
-            metrics.m_texels = static_cast<u64>(width) * static_cast<u64>(height);
-
-            for (int index = 0; index < width * height; ++index) {
-                const u8 alpha = pixels[static_cast<std::size_t>(index) * 4u + 3u];
-                metrics.m_coverage += alpha;
-                if (alpha != 0u) {
-                    ++metrics.m_ink;
-                    metrics.m_histogram[static_cast<std::size_t>(alpha >> 4u)] += 1u;
-                    if (alpha != 255u) {
-                        ++metrics.m_partial;
-                    }
-                }
-            }
-
-            metrics.m_fnv1a = fnv1aOf(
-                std::span{pixels, static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u});
-            return metrics;
-        }
-
-        // Per-glyph raster probe inside the glyph's packed atlas rectangle
-        // (located through the glyph UVs, which point at the exact packed
-        // rect). `m_max_h_step` is the largest horizontal alpha step in the
-        // rectangle — a hinting proxy: vertical stem snapping produces binary
-        // transitions while unhinted/lightly hinted rasters soften them.
-        struct GlyphMetrics final {
-            u64 m_ink{0u};
-            u64 m_partial{0u};
-            u64 m_coverage{0u};
-            u64 m_max_h_step{0u};
-            float m_extent_x{0.0f};
-            float m_extent_y{0.0f};
-            float m_advance_x{0.0f};
-            int2 m_rect_min{};
-            int2 m_rect_max{};
-        };
-
-        [[nodiscard]] GlyphMetrics measureGlyph(
-            const int width, const int height, const u8 *const pixels, const ImFontGlyph &glyph) noexcept {
-            const auto toPixel = [](const float uv, const int extent) noexcept {
-                return std::clamp(static_cast<int>(uv * static_cast<float>(extent) + 0.5f), 0, extent);
-            };
-            const auto alphaAt = [&](const int x, const int y) noexcept {
-                const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-                                          static_cast<std::size_t>(x);
-                return pixels[index * 4u + 3u];
-            };
-
-            GlyphMetrics metrics{};
-            metrics.m_extent_x = glyph.X1 - glyph.X0;
-            metrics.m_extent_y = glyph.Y1 - glyph.Y0;
-            metrics.m_advance_x = glyph.AdvanceX;
-            metrics.m_rect_min = int2{toPixel(glyph.U0, width), toPixel(glyph.V0, height)};
-            metrics.m_rect_max = int2{toPixel(glyph.U1, width), toPixel(glyph.V1, height)};
-
-            for (int y = metrics.m_rect_min.y; y < metrics.m_rect_max.y; ++y) {
-                for (int x = metrics.m_rect_min.x; x < metrics.m_rect_max.x; ++x) {
-                    const u8 alpha = alphaAt(x, y);
-                    metrics.m_coverage += alpha;
-                    if (alpha != 0u) {
-                        ++metrics.m_ink;
-                        if (alpha != 255u) {
-                            ++metrics.m_partial;
-                        }
-                    }
-
-                    if (x + 1 < metrics.m_rect_max.x) {
-                        const u8 next = alphaAt(x + 1, y);
-                        const int difference = (next > alpha) ? next - alpha : alpha - next;
-                        metrics.m_max_h_step = std::max(metrics.m_max_h_step, static_cast<u64>(difference));
-                    }
-                }
-            }
-
-            return metrics;
-        }
-
-        [[nodiscard]] const u8 *readAtlasPixels(ImFontAtlas &atlas, int &width, int &height) {
-            u8 *pixels = nullptr;
-            int bpp = 0;
-            atlas.GetTexDataAsRGBA32(&pixels, &width, &height, &bpp);
-            PPR_TEST_ASSERT(pixels != nullptr and width > 0 and height > 0 and bpp == 4);
-
-            return pixels;
-        }
-
-        [[nodiscard]] std::string hexOf(const u64 value) {
-            constexpr std::string_view digits{"0123456789abcdef"};
-            std::string text{"0x"};
-            for (int shift = 60; shift >= 0; shift -= 4) {
-                text += digits[static_cast<std::size_t>((value >> shift) & 0xfu)];
-            }
-
-            return text;
-        }
-
-        // Comma-joined CSV row assembly. Deliberately string-based
-        // (std::to_string, never std::format): the MSVC-modules std::format
-        // ICE precedent is recorded at Asset.Resilience.Tests.cpp:438-439.
-        struct RowBuilder final {
-            std::string m_row{};
-
-            void cell(const std::string_view text) {
-                if (not m_row.empty()) {
-                    m_row += ',';
-                }
-                m_row += text;
-            }
-
-            void cell(const u64 value) {
-                cell(std::to_string(value));
-            }
-
-            void cell(const int value) {
-                cell(std::to_string(value));
-            }
-
-            void cell(const float value) {
-                cell(std::to_string(value));
-            }
-        };
-
-        // Fixed glyph sample: Latin coverage on both faces plus the two icon
-        // codepoints the merged face contributes. Every sampled codepoint sits
-        // inside a declared range (Latin within the default 0x20-0xFF face
-        // range, icons within ui::icons::kMergeRanges), which the legacy
-        // preload bakes with the atlas (imgui_draw.cpp:3541-3561), so reading
-        // them can never mutate the atlas under measurement.
-        inline constexpr std::array kBodySamples{
+    PPR_UNIT_TEST (merged_font_rebake_is_byte_stable) {
+        static constexpr std::array kBodySamples{
             char32_t{U'A'}, char32_t{U'g'}, char32_t{U'W'}, char32_t{U'@'}, char32_t{U'0'}, ui::icons::kClose,
             ui::icons::kReload};
-        inline constexpr std::array kMonoSamples{char32_t{U'A'}, char32_t{U'0'}, char32_t{U'g'}};
-        inline constexpr std::array<std::span<const char32_t>, 2u> kFontSamples{
+        static constexpr std::array kMonoSamples{char32_t{U'A'}, char32_t{U'0'}, char32_t{U'g'}};
+        constexpr std::array<std::span<const char32_t>, 2u> kFontSamples{
             std::span{kBodySamples}, std::span{kMonoSamples}};
 
-        // Artifact writer for one build: the metric CSVs, the run log, and
-        // the atlas PNGs the two builds are compared with. The directory is
-        // cleared on construction so a stale row from an earlier run can
-        // never be mistaken for this one.
-        struct Evidence final {
-            UnitTest::IRun &m_run;
-            std::filesystem::path m_dir{};
-            std::string m_build{};
-            std::string m_loader{};
-            std::string m_loader_tag{};
-            std::ofstream m_atlas_rows{};
-            std::ofstream m_font_rows{};
-            std::ofstream m_glyph_rows{};
-            std::ofstream m_run_log{};
-
-            Evidence(UnitTest::IRun &_, const std::string_view build, const std::string_view loader) : m_run(_) {
-                m_build = build;
-                m_loader = loader;
-                m_loader_tag = loader.starts_with("FreeType") ? "freetype" : "stb";
-                m_dir = hal::process::currentExecutablePath().parent_path() / "m4-font-rasterizer";
-
-                std::error_code cleanup{};
-                std::filesystem::remove_all(m_dir, cleanup);
-                std::filesystem::create_directories(m_dir);
-                PPR_TEST_ASSERT(std::filesystem::exists(m_dir));
-
-                m_atlas_rows.open(m_dir / "atlas_metrics.csv", std::ios::trunc);
-                m_font_rows.open(m_dir / "font_metrics.csv", std::ios::trunc);
-                m_glyph_rows.open(m_dir / "glyph_metrics.csv", std::ios::trunc);
-                m_run_log.open(m_dir / "run.txt", std::ios::trunc);
-                PPR_TEST_ASSERT(
-                    m_atlas_rows.is_open() and
-                    m_font_rows.is_open() and
-                    m_glyph_rows.is_open() and
-                    m_run_log.is_open());
-
-                m_atlas_rows
-                    << "build,loader,variant,flags,phase,density,extent_x,extent_y,texels,ink,partial,coverage,"
-                       "hist0,hist1,hist2,hist3,hist4,hist5,hist6,hist7,hist8,hist9,hist10,hist11,hist12,"
-                       "hist13,hist14,hist15,fnv1a,png\n";
-                m_font_rows << "build,loader,variant,phase,density,font_index,legacy_size,baked_size,baked_density,"
-                               "glyphs_before,glyphs_after,metrics_total_surface\n";
-                m_glyph_rows
-                    << "build,loader,variant,phase,density,font_index,codepoint,source_index,extent_x,extent_y,"
-                       "advance_x,ink,partial,coverage,max_h_step,rect_x0,rect_y0,rect_x1,rect_y1\n";
-
-                note("build=" + m_build);
-                note("loader=" + m_loader);
-                note("build_flag_IMGUI_ENABLE_FREETYPE=" + std::to_string(PPR_M4_IMGUI_FREETYPE));
-                note("artifacts=" + m_dir.string());
-            }
-
-            void note(const std::string &line) {
-                m_run.log(std::format("[m4-rasterizer] {}", line));
-                m_run_log << line << '\n';
-            }
-
-            void saveAtlasPng(const AtlasMetrics &metrics, const u8 *const pixels, const std::string &name) {
-                const mango::image::Surface surface{
-                    metrics.m_extent.x, metrics.m_extent.y,
-                    mango::image::Format{32, mango::image::Format::UNORM, mango::image::Format::RGBA, 8, 8, 8, 8},
-                    static_cast<std::size_t>(metrics.m_extent.x) * 4u, pixels};
-                PPR_TEST_ASSERT(static_cast<bool>(surface.save((m_dir / name).string())));
-            }
-
-            /// Measures the live atlas and writes one atlas row. `phase` is
-            /// "first" or "repeat"; the repeat row carries no PNG because its
-            /// bytes must equal the first row's (asserted by the caller).
-            [[nodiscard]] u64 atlasRow(
-                ImFontAtlas &atlas, const VariantSpec &variant, const std::string_view phase, const float density) {
-                int width = 0;
-                int height = 0;
-                const u8 *const pixels = readAtlasPixels(atlas, width, height);
-                const AtlasMetrics metrics = measureAtlas(width, height, pixels);
-                const int density_axis = static_cast<int>(density + 0.5f);
-
-                std::string png_name{"-"};
-                if (phase == "first") {
-                    png_name = "atlas_" +
-                               m_loader_tag +
-                               "_" +
-                               std::string{variant.m_name} +
-                               "_d" +
-                               std::to_string(density_axis) +
-                               ".png";
-                    saveAtlasPng(metrics, pixels, png_name);
-                }
-
-                RowBuilder row{};
-                row.cell(m_build);
-                row.cell(m_loader);
-                row.cell(variant.m_name);
-                row.cell(static_cast<u64>(variant.m_flags));
-                row.cell(phase);
-                row.cell(density_axis);
-                row.cell(metrics.m_extent.x);
-                row.cell(metrics.m_extent.y);
-                row.cell(metrics.m_texels);
-                row.cell(metrics.m_ink);
-                row.cell(metrics.m_partial);
-                row.cell(metrics.m_coverage);
-                for (const u64 bin: metrics.m_histogram) {
-                    row.cell(bin);
-                }
-                row.cell(hexOf(metrics.m_fnv1a));
-                row.cell(png_name);
-                m_atlas_rows << row.m_row << '\n';
-                m_atlas_rows.flush();
-
-                note(
-                    "atlas variant=" +
-                    std::string{variant.m_name} +
-                    " flags=" +
-                    std::to_string(variant.m_flags) +
-                    " phase=" +
-                    std::string{phase} +
-                    " density=" +
-                    std::to_string(density_axis) +
-                    " extent=" +
-                    std::to_string(metrics.m_extent.x) +
-                    "x" +
-                    std::to_string(metrics.m_extent.y) +
-                    " texels=" +
-                    std::to_string(metrics.m_texels) +
-                    " ink=" +
-                    std::to_string(metrics.m_ink) +
-                    " partial=" +
-                    std::to_string(metrics.m_partial) +
-                    " coverage=" +
-                    std::to_string(metrics.m_coverage) +
-                    " fnv1a=" +
-                    hexOf(metrics.m_fnv1a) +
-                    " png=" +
-                    png_name);
-                return metrics.m_fnv1a;
-            }
-
-            /// Per-font rows (bake identity, glyph counts) plus per-glyph
-            /// rows for the fixed sample. The pre/post glyph counts prove the
-            /// sample did not mutate the measured atlas.
-            void sampledRows(
-                ImFontAtlas &atlas, const VariantSpec &variant, const std::string_view phase, const float density) {
-                int width = 0;
-                int height = 0;
-                const u8 *const pixels = readAtlasPixels(atlas, width, height);
-                const int density_axis = static_cast<int>(density + 0.5f);
-
-                for (int font_index = 0; font_index < atlas.Fonts.Size; ++font_index) {
-                    ImFont *const font = atlas.Fonts[font_index];
-                    ImFontBaked *const baked = font->GetFontBaked(font->LegacySize);
-                    PPR_TEST_ASSERT(baked != nullptr);
-                    PPR_TEST_ASSERT(baked->RasterizerDensity == density);
-                    const int glyphs_before = baked->Glyphs.Size;
-
-                    for (const char32_t codepoint: kFontSamples[static_cast<std::size_t>(font_index)]) {
-                        ImFontGlyph *const glyph = baked->FindGlyphNoFallback(static_cast<ImWchar>(codepoint));
-                        PPR_TEST_ASSERT(glyph != nullptr);
-                        const GlyphMetrics metrics = measureGlyph(width, height, pixels, *glyph);
-
-                        RowBuilder row{};
-                        row.cell(m_build);
-                        row.cell(m_loader);
-                        row.cell(variant.m_name);
-                        row.cell(phase);
-                        row.cell(density_axis);
-                        row.cell(font_index);
-                        row.cell(static_cast<u64>(codepoint));
-                        row.cell(static_cast<u64>(glyph->SourceIdx));
-                        row.cell(metrics.m_extent_x);
-                        row.cell(metrics.m_extent_y);
-                        row.cell(metrics.m_advance_x);
-                        row.cell(metrics.m_ink);
-                        row.cell(metrics.m_partial);
-                        row.cell(metrics.m_coverage);
-                        row.cell(metrics.m_max_h_step);
-                        row.cell(metrics.m_rect_min.x);
-                        row.cell(metrics.m_rect_min.y);
-                        row.cell(metrics.m_rect_max.x);
-                        row.cell(metrics.m_rect_max.y);
-                        m_glyph_rows << row.m_row << '\n';
-
-                        note(
-                            "glyph variant=" +
-                            std::string{variant.m_name} +
-                            " phase=" +
-                            std::string{phase} +
-                            " density=" +
-                            std::to_string(density_axis) +
-                            " font=" +
-                            std::to_string(font_index) +
-                            " cp=0x" +
-                            hexOf(static_cast<u64>(codepoint)).substr(2u) +
-                            " ink=" +
-                            std::to_string(metrics.m_ink) +
-                            " max_h_step=" +
-                            std::to_string(metrics.m_max_h_step));
-                    }
-
-                    const int glyphs_after = baked->Glyphs.Size;
-                    PPR_TEST_ASSERT(glyphs_after == glyphs_before);
-                    PPR_TEST_ASSERT(glyphs_before > 1);
-
-                    RowBuilder row{};
-                    row.cell(m_build);
-                    row.cell(m_loader);
-                    row.cell(variant.m_name);
-                    row.cell(phase);
-                    row.cell(density_axis);
-                    row.cell(font_index);
-                    row.cell(font->LegacySize);
-                    row.cell(baked->Size);
-                    row.cell(baked->RasterizerDensity);
-                    row.cell(glyphs_before);
-                    row.cell(glyphs_after);
-                    row.cell(static_cast<u64>(baked->MetricsTotalSurface));
-                    m_font_rows << row.m_row << '\n';
-                    note(
-                        "font variant=" +
-                        std::string{variant.m_name} +
-                        " phase=" +
-                        std::string{phase} +
-                        " density=" +
-                        std::to_string(density_axis) +
-                        " font=" +
-                        std::to_string(font_index) +
-                        " legacy_size=" +
-                        std::to_string(font->LegacySize) +
-                        " baked_size=" +
-                        std::to_string(baked->Size) +
-                        " glyphs=" +
-                        std::to_string(baked->Glyphs.Size) +
-                        " metrics_total_surface=" +
-                        std::to_string(baked->MetricsTotalSurface));
-                }
-
-                m_font_rows.flush();
-                m_glyph_rows.flush();
-                m_run_log.flush();
-            }
-        };
-    } // namespace FontRasterizer
-
-    PPR_UNIT_TEST (font_rasterizer_comparison_evidence) {
         const auto shader = IShaderService::get();
         const auto rhi = IRhiService::get();
         std::ignore = rhi->shutdown();
@@ -3398,45 +2944,18 @@ namespace pP::tests::detail {
         ImGuiIO &io = ImGui::GetIO();
         ImFontAtlas &atlas = *io.Fonts;
 
-        // The production composition: Inter + merged icons, then the mono
-        // face. Two faces, so the rows below cover both a merged and a
-        // standalone source.
-        PPR_TEST_ASSERT(atlas.Fonts.Size == 2);
-
-        // Loader identity: the runtime name the linked loader reports
-        // (imgui_draw.cpp:4867 "stb_truetype", imgui_freetype.cpp:370
-        // "FreeType (x.y.z; x.y.z)"), cross-checked against the compile
-        // definition that travels to this TU through imgui.base PUBLIC. The
-        // artifact identity is never inferred from the build flag alone.
         PPR_TEST_ASSERT(atlas.FontLoaderName != nullptr);
-        const std::string loader_name{atlas.FontLoaderName};
-#if PPR_M4_IMGUI_FREETYPE
-        PPR_TEST_ASSERT(loader_name.starts_with("FreeType"));
-#else
-        PPR_TEST_ASSERT(loader_name == "stb_truetype");
-#endif
+        PPR_TEST_ASSERT(std::string_view{atlas.FontLoaderName} == "stb_truetype");
 
-        const bool free_type_loader = loader_name.starts_with("FreeType");
-#if PPR_M4_IMGUI_FREETYPE
-        constexpr std::string_view build_tag{"freetype"};
-#else
-        constexpr std::string_view build_tag{"default"};
-#endif
-        FontRasterizer::Evidence evidence{_, build_tag, loader_name};
-
-        // Completes the open frame; the atlas is unlocked only afterwards.
-        const auto bounce = [&](const int2 framebuffer) {
-            window.m_content_scale = float2{
-                static_cast<float>(framebuffer.x) / 800.0f, static_cast<float>(framebuffer.y) / 600.0f};
-            window.m_framebuffer_size = framebuffer;
+        const auto bake = [&](const int density) {
+            const auto scale = static_cast<float>(density);
+            window.m_content_scale = float2{scale, scale};
+            window.m_framebuffer_size = int2{800 * density, 600 * density};
             PPR_TEST_ASSERT(not ui->update(frame, viewport));
 
-            // Fixed content sample: the production labels plus a dense Latin
-            // line. Identical for every variant, so a differing glyph set can
-            // never masquerade as a rasterizer difference.
             ImGui::SetNextWindowPos(ImVec2{0.0f, 0.0f});
             ImGui::SetNextWindowSize(ImVec2{400.0f, 240.0f});
-            PPR_TEST_ASSERT(ImGui::Begin("m4_raster_sample"));
+            PPR_TEST_ASSERT(ImGui::Begin("Font sample"));
             for (const std::string_view label: ui::icons::kLabels) {
                 ImGui::TextUnformatted(label.data(), label.data() + label.size());
             }
@@ -3446,64 +2965,39 @@ namespace pP::tests::detail {
             DetachedUiDrawData built{};
             PPR_TEST_ASSERT(not ui->buildDetachedUiFrame(built));
             PPR_TEST_ASSERT(built.m_has_content);
+
+            // Both the merged body and mono face must already contain the samples.
+            PPR_TEST_ASSERT(atlas.Fonts.Size == 2);
+            for (int index = 0; index < atlas.Fonts.Size; ++index) {
+                ImFont *const font = atlas.Fonts[index];
+                ImFontBaked *const baked = font->GetFontBaked(font->LegacySize);
+                PPR_TEST_ASSERT(baked != nullptr and baked->RasterizerDensity == scale);
+
+                const int count = baked->Glyphs.Size;
+                PPR_TEST_ASSERT(count > 1);
+                for (const char32_t codepoint: kFontSamples[static_cast<std::size_t>(index)]) {
+                    PPR_TEST_ASSERT(baked->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)) != nullptr);
+                }
+                PPR_TEST_ASSERT(baked->Glyphs.Size == count);
+            }
         };
 
-        const std::size_t variant_count = free_type_loader ? FontRasterizer::kVariantCount : 1u;
-        std::array<u64, FontRasterizer::kVariantCount> density_two_hashes{};
-        std::array<u64, FontRasterizer::kVariantCount> density_one_hashes{};
+        const auto pixels = [&]() {
+            u8 *data{};
+            int width{}, height{}, bpp{};
+            atlas.GetTexDataAsRGBA32(&data, &width, &height, &bpp);
+            PPR_TEST_ASSERT(data != nullptr and width > 0 and height > 0 and bpp == 4);
 
-        for (std::size_t variant_index = 0u; variant_index < variant_count; ++variant_index) {
-            const FontRasterizer::VariantSpec &variant = FontRasterizer::kVariants[variant_index];
+            return std::span<const u8>{data, static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u};
+        };
 
-            // Flags are applied at the next source (re)initialization, which
-            // the engine forces through the density rebake: rebuildFontAtlasForDensity_
-            // runs ImFontAtlasBuildClear -> FontSrcDestroy/Init, and
-            // ImGui_ImplFreeType_FontSrcInit reads atlas->FontLoaderFlags
-            // (imgui_freetype.cpp:409). Setting flags without a rebake would
-            // record the previous bake.
-            atlas.FontLoaderFlags = variant.m_flags;
+        bake(2);
+        const auto first = pixels();
+        const Array<u8> original{first.begin(), first.end()};
 
-            // Loop invariant: every variant starts at density 1.0 (the init
-            // bake, then the restore at the end of the previous iteration),
-            // so the 1.0 -> 2.0 step below is a real rebake for every variant:
-            // the engine rebuilds only when the computed density differs from
-            // m_font_density (App.UI.ImGui.cpp:1159-1162), and a same-size
-            // update would silently re-record the previous variant's atlas
-            // under this variant's flags label.
-            bounce(int2{1600, 1200});
-            PPR_TEST_ASSERT(atlas.FontLoaderFlags == variant.m_flags);
-            density_two_hashes[variant_index] = evidence.atlasRow(atlas, variant, "first", 2.0f);
-            evidence.sampledRows(atlas, variant, "first", 2.0f);
-
-            bounce(int2{800, 600});
-            PPR_TEST_ASSERT(atlas.FontLoaderFlags == variant.m_flags);
-            density_one_hashes[variant_index] = evidence.atlasRow(atlas, variant, "first", 1.0f);
-            evidence.sampledRows(atlas, variant, "first", 1.0f);
-
-            // Determinism: the same density and flags bake byte-identical
-            // bytes (the repeat row carries no PNG).
-            bounce(int2{1600, 1200});
-            const u64 repeated = evidence.atlasRow(atlas, variant, "repeat", 2.0f);
-            evidence.sampledRows(atlas, variant, "repeat", 2.0f);
-            PPR_TEST_ASSERT(repeated == density_two_hashes[variant_index]);
-
-            // Restore the loop invariant for the next variant.
-            bounce(int2{800, 600});
-        }
-
-        if (free_type_loader) {
-            // Flag-plumbing proof: identical inputs and identical content,
-            // differing only in atlas->FontLoaderFlags, must not bake
-            // identical bytes. Without this, a silently dropped flag would
-            // record three "clean" variants and a misleading evidence table.
-            const std::size_t default_index = std::to_underlying(FontRasterizer::Variant::Default);
-            const std::size_t light_index = std::to_underlying(FontRasterizer::Variant::LightHinting);
-            const std::size_t auto_index = std::to_underlying(FontRasterizer::Variant::ForceAutoHint);
-            PPR_TEST_ASSERT(density_two_hashes[light_index] != density_two_hashes[default_index]);
-            PPR_TEST_ASSERT(density_two_hashes[auto_index] != density_two_hashes[default_index]);
-            PPR_TEST_ASSERT(density_one_hashes[light_index] != density_one_hashes[default_index]);
-            PPR_TEST_ASSERT(density_one_hashes[auto_index] != density_one_hashes[default_index]);
-        }
+        bake(1);
+        bake(2);
+        PPR_TEST_ASSERT(std::ranges::equal(original, pixels()));
 
         PPR_TEST_ASSERT(not ui->shutdown());
         PPR_TEST_ASSERT(not ui->shutdown());
@@ -3546,7 +3040,7 @@ namespace pP::tests {
             detail::icon_vocabulary_labels_keep_ids_and_cover_merge_ranges,
             detail::font_merge_declaration_rejections_precede_file_access,
             detail::font_merge_bakes_icon_face_into_body_source,
-            detail::font_rasterizer_comparison_evidence,
+            detail::merged_font_rebake_is_byte_stable,
         });
     };
 
