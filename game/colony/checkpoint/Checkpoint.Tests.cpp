@@ -877,7 +877,7 @@ namespace pP::game::tests::detail::checkpoint {
             }};
         const auto address = restored->get();
         PPR_TEST_ASSERT(not job.requestCheckpoint(*restored));
-        PPR_TEST_ASSERT(not *restored);
+        PPR_TEST_ASSERT(not *restored and job.checkpointJob());
         PPR_TEST_ASSERT(not job.update(false));
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::queued);
 
@@ -918,6 +918,9 @@ namespace pP::game::tests::detail::checkpoint {
             std::this_thread::yield();
         }
 
+        PPR_TEST_ASSERT(job.checkpointJob());
+        PPR_TEST_ASSERT(job.requestCapture(owner, {}) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(job.checkpointJob() and owner.get() == address);
         PPR_TEST_ASSERT(not job.requestCheckpoint(owner));
 
         do {
@@ -938,8 +941,13 @@ namespace pP::game::tests::detail::checkpoint {
             std::this_thread::yield();
         }
 
-        PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::cancelled);
+        PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::cancelled and job.checkpointJob());
         PPR_TEST_ASSERT(sim::capture(owner->grid(), 42u) == before);
+
+        PPR_TEST_ASSERT(not job.request({.m_world_generation = 3u}));
+        PPR_TEST_ASSERT(not job.checkpointJob());
+        job.cancel();
+        PPR_TEST_ASSERT(not job.update(false) and not job.busy());
 
         PPR_TEST_ASSERT(not job.shutdown());
         PPR_TEST_ASSERT(not owner->shutdown());

@@ -228,7 +228,6 @@ namespace pP::game {
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
         std::unique_ptr<colony::WorldJob> m_job{};
         std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
-        u64 m_checkpoint_job_id{};
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         colony::InitialPresentation m_initial_graphics{};
         colony::WorldJobView m_view{};

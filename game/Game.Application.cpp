@@ -211,7 +211,6 @@ namespace demo {
             const auto generation = m_session.driver()->worldGeneration();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, m_world.m_checkpoint_slot));
 
-            m_world.m_checkpoint_job_id = m_world.m_job->view().m_id;
             m_world.m_capture_acks.emplace(generation);
             m_world.m_modal = true;
             return {};
@@ -483,8 +482,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code advanceWorldJob_(const bool allow_preparation = true) {
-            const bool checkpoint_job = m_world.m_checkpoint_job_id != 0u and
-                                        m_world.m_job->view().m_id == m_world.m_checkpoint_job_id;
+            const bool checkpoint_job = m_world.m_job->checkpointJob();
             if (checkpoint_job and m_world.m_job->busy()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true));
 
@@ -722,9 +720,7 @@ namespace demo {
         [[nodiscard]] bool drawWorldModal_() {
             const bool closing = m_close_requested.load(std::memory_order_acquire);
             const bool open = m_world.m_modal or closing;
-            const auto job = m_world.m_job and
-                                     m_world.m_capture_acks and
-                                     m_world.m_job->view().m_id == m_world.m_checkpoint_job_id
+            const auto job = m_world.m_job and m_world.m_capture_acks and m_world.m_job->checkpointJob()
                                  ? m_world.m_job->view()
                                  : m_world.m_view;
             const game::ui::WorldProgressView view{

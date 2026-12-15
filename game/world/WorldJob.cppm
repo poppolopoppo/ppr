@@ -73,6 +73,10 @@ export namespace pP::colony {
         [[nodiscard]] WorldJobView view() const noexcept;
         [[nodiscard]] std::string_view diagnosticText() const noexcept;
         [[nodiscard]] bool busy() const noexcept;
+        /// Describes the current view, including its terminal result after worker retirement.
+        [[nodiscard]] bool checkpointJob() const noexcept {
+            return m_capture_kind == ECapture::checkpoint;
+        }
 
         /// Resident replacement calls after activation ACK and Runtime attachment.
         /// Activation admission latches commit intent; late cancellation cannot
@@ -110,6 +114,13 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code shutdown();
 
     private:
+        enum class ECapture : u8 {
+            none,
+            custom,
+            preview,
+            checkpoint
+        };
+
         struct State;
         ParallelScheduler &m_chunks;
         Prepare m_prepare;
@@ -122,13 +133,14 @@ export namespace pP::colony {
         WorldJobView m_view{};
         std::string m_diagnostic_text{};
         u64 m_next_id{1u};
+        ECapture m_capture_kind{};
         bool m_cleanup_pending{};
         bool m_cancelled{};
         bool m_publication_committed{};
         bool m_device_owner_held{};
 
         [[nodiscard]] std::error_code queueCapture_(
-            std::unique_ptr<ColonyDriver> &frozen, Capture capture, bool checkpoint);
+            std::unique_ptr<ColonyDriver> &frozen, ECapture kind, Capture capture = {});
         [[nodiscard]] Expected<bool> advanceCaptureBoundary_();
         [[nodiscard]] std::error_code admitCleanup_();
         [[nodiscard]] std::error_code updateCapture_(bool admit_work);
