@@ -62,7 +62,9 @@ at the previous rate; overload reports the actual rate without changing the
 selection. `--repro-ticks` stops at the requested joint release.
 
 `GameSession` in `session/Game.SessionService.*` owns the active and retiring
-drivers, matter runtime and delivery queues. It transfers exclusive driver
+drivers, matter runtime and delivery queues. `startRuntime` retains the startup
+request; `advanceRuntime` collects it once and only checks readiness for work
+owned by other coordinators. The session transfers exclusive driver
 ownership to `WorldJob` for preview, checkpoint and retirement. It pauses the
 driver for capture, restores its pause state on rejected admission and keeps
 it unavailable while held by a job or draining for disposal. `settleDeviceWork`

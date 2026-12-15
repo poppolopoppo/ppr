@@ -170,15 +170,22 @@ export namespace pP::game {
         std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
         Array<SessionDelivery> m_retained_deliveries{};
         std::size_t m_delivery_cursor{};
+        std::optional<colony::MatterRequest> m_startup{};
 
         [[nodiscard]] std::error_code capture_(std23::function_ref<std::error_code()> admit);
 
     public:
         colony::MatterRuntime m_matter_runtime{};
-        std::optional<colony::MatterRequest> m_runtime_request{};
         Array<game::SessionDelivery> m_frame_acknowledgments{};
         game::SessionService m_service{};
         bool m_resume_matter{};
+
+        /// The host supplies device dependencies synchronously. Only the session
+        /// retains the resulting request, including through partial startup.
+        [[nodiscard]] std::error_code startRuntime(
+            std23::function_ref<Expected<colony::MatterRequest>(colony::MatterRuntime &)> begin);
+        /// Collect startup once. Later requests are collected by their own coordinators.
+        [[nodiscard]] Expected<bool> advanceRuntime();
 
         void collectAcknowledgments();
         void retain(Array<SessionDelivery> deliveries);

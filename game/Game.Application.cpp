@@ -3894,22 +3894,9 @@ namespace demo {
                 scheduleSession_(now);
             };
 
-            if (m_session.m_runtime_request) {
-                auto completion = m_session.m_matter_runtime.advance(*m_session.m_runtime_request);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, completion);
-                if (not *completion) {
-                    return {};
-                }
-
-                m_session.m_runtime_request.reset();
-                PPR_RETURN_ERROR_ON_FAIL(Demo, (**completion).m_execution.m_operation_error);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, (**completion).m_execution.m_transport_error);
-                if (not (**completion).m_execution.m_ran) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, std::errc::operation_canceled);
-                }
-            }
-
-            if (m_session.m_matter_runtime.requestPending() and not m_session.m_matter_runtime.serviceReady()) {
+            const auto ready = m_session.advanceRuntime();
+            PPR_RETURN_ERROR_ON_FAIL(Demo, ready);
+            if (not *ready) {
                 return {};
             }
 
@@ -4298,12 +4285,14 @@ namespace demo {
             rhi::ICommandQueue *const graphics_queue = getRenderer().graphicsQueue();
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, graphics_queue != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
-            auto request = m_session.m_matter_runtime.beginInitialize(
-                renderLane(), rhi_service->getDevice(), *graphics_queue, *shader_service, getContentDir().path(),
-                *m_observation_clock, m_diagnostics.m_worldgen_report ? m_observation_clock : nullptr,
-                m_tools.m_ui_state.m_experimental_contact);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, request);
-            m_session.m_runtime_request = *request;
+
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.startRuntime([&](colony::MatterRuntime &runtime) {
+                return runtime.beginInitialize(
+                    renderLane(), rhi_service->getDevice(), *graphics_queue, *shader_service, getContentDir().path(),
+                    *m_observation_clock, m_diagnostics.m_worldgen_report ? m_observation_clock : nullptr,
+                    m_tools.m_ui_state.m_experimental_contact);
+            }));
+
             m_simulation.start();
             m_presentation.resetSamples();
 

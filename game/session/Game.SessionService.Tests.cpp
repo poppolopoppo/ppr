@@ -211,27 +211,65 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
-    PPR_UNIT_TEST (session_shutdown_requires_execution_of_the_outstanding_request) {
-        for (const bool cancel: {false, true}) {
-            GameSession session;
-            auto &runtime = session.m_matter_runtime;
-            // An inline drain uses the same completion protocol without a device.
-            const auto request = runtime.beginDrain();
+    // ------------------------------------------------------------------
+    // Runtime startup and terminal collection
+    // ------------------------------------------------------------------
+
+    void startInlineRuntime(GameSession &session, const bool cancel) {
+        // An inline drain uses the same completion protocol without a device.
+        PPR_TEST_ASSERT(not session.startRuntime([&](colony::MatterRuntime &runtime) {
+            auto request = runtime.beginDrain();
             PPR_TEST_ASSERT(request.has_value());
-            session.m_runtime_request = *request;
             if (cancel) {
                 PPR_TEST_ASSERT(not runtime.cancel(*request));
             }
+            return request;
+        }));
+    }
+
+    PPR_UNIT_TEST (session_startup_collects_once_and_leaves_later_requests_to_their_owner) {
+        GameSession session;
+        const auto reject = [](colony::MatterRuntime &) -> Expected<colony::MatterRequest> {
+            return std::unexpected{std::make_error_code(std::errc::not_connected)};
+        };
+        PPR_TEST_ASSERT(session.startRuntime(reject) == std::errc::not_connected);
+
+        for (const bool cancel: {true, false}) {
+            startInlineRuntime(session, cancel);
+            PPR_TEST_ASSERT(session.startRuntime(reject) == std::errc::device_or_resource_busy);
+
+            const auto ready = session.advanceRuntime();
+            if (cancel) {
+                PPR_TEST_ASSERT(not ready and ready.error() == std::errc::operation_canceled);
+            } else {
+                PPR_TEST_ASSERT(ready and *ready);
+            }
+            PPR_TEST_ASSERT(not session.m_matter_runtime.requestPending());
+        }
+
+        auto &runtime = session.m_matter_runtime;
+        const auto later = runtime.beginDrain();
+        PPR_TEST_ASSERT(later.has_value());
+        const auto ready = session.advanceRuntime();
+        PPR_TEST_ASSERT(ready and *ready and runtime.requestPending());
+        const auto completion = runtime.advance(*later);
+        PPR_TEST_ASSERT(completion and *completion and (**completion).m_execution.m_ran);
+    };
+
+    PPR_UNIT_TEST (session_shutdown_requires_execution_of_the_outstanding_request) {
+        for (const bool cancel: {false, true}) {
+            GameSession session;
+            startInlineRuntime(session, cancel);
 
             const auto result = session.settleDeviceWork(
                 nullptr, [] { return std::make_error_code(std::errc::operation_not_permitted); });
-            PPR_TEST_ASSERT(not runtime.requestPending());
+            PPR_TEST_ASSERT(not session.m_matter_runtime.requestPending());
             if (cancel) {
                 PPR_TEST_ASSERT(result.m_disposition == GpuQuiescence::kUnknown);
                 PPR_TEST_ASSERT(result.m_error == std::errc::operation_canceled);
             } else {
                 PPR_TEST_ASSERT(result.m_disposition == GpuQuiescence::kIdleProven);
-                PPR_TEST_ASSERT(not result.m_error and not session.m_runtime_request);
+                PPR_TEST_ASSERT(not result.m_error);
             }
         }
     };
@@ -1916,6 +1954,7 @@ namespace pP::game::tests {
             detail::presentation_tracks_identity_and_rejects_stale_samples,
             detail::scene_handoff_expires_without_credit_and_redraws_only_the_same_release,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
+            detail::session_startup_collects_once_and_leaves_later_requests_to_their_owner,
             detail::session_shutdown_requires_execution_of_the_outstanding_request,
             detail::empty_delivery_turn_allows_ready_runtime_collection,
             detail::world_upload_retains_busy_header_and_settles_one_matching_result,

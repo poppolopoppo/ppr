@@ -10,6 +10,43 @@ namespace pP::game {
     PPR_DEFINE_LOG_CATEGORY(SessionDeliveryLog, info, none)
 
     // ------------------------------------------------------------------
+    // Runtime startup and ordinary service admission
+    // ------------------------------------------------------------------
+
+    std::error_code GameSession::startRuntime(
+        const std23::function_ref<Expected<colony::MatterRequest>(colony::MatterRuntime &)> begin) {
+        if (m_startup or m_matter_runtime.requestPending()) {
+            PPR_RETURN_ERROR_ON_FAIL(SessionDeliveryLog, std::errc::device_or_resource_busy);
+        }
+
+        auto request = begin(m_matter_runtime);
+        PPR_RETURN_ERROR_ON_FAIL(SessionDeliveryLog, request);
+        m_startup = std::move(*request);
+        return {};
+    }
+
+    Expected<bool> GameSession::advanceRuntime() {
+        if (not m_startup) {
+            return m_matter_runtime.serviceReady();
+        }
+
+        const auto completion = m_matter_runtime.advance(*m_startup);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, completion);
+        if (not *completion) {
+            return false;
+        }
+
+        m_startup.reset();
+        const auto &execution = (**completion).m_execution;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, execution.m_operation_error);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, execution.m_transport_error);
+        if (not execution.m_ran) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, std::errc::operation_canceled);
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------
     // Exclusive driver ownership through publication and worker capture
     // ------------------------------------------------------------------
 
@@ -88,13 +125,13 @@ namespace pP::game {
             }
         };
 
-        if (m_runtime_request) {
-            const auto startup = collect(*m_runtime_request);
+        if (m_startup) {
+            const auto startup = collect(*m_startup);
             if (not startup or not startup->m_ran) {
                 return {.m_error = startup ? std::make_error_code(std::errc::operation_canceled) : startup.error()};
             }
 
-            m_runtime_request.reset();
+            m_startup.reset();
             PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, startup->m_operation_error);
             PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, startup->m_transport_error);
         }
