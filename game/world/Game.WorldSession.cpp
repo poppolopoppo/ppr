@@ -458,7 +458,7 @@ namespace pP::game {
         m_workshop_game_particles.reset();
         m_requested_seed = seed;
 
-        m_transition.m_previous = m_workshop_open ? m_workshop_game_facts : previous;
+        m_transition.m_previous = previous;
         m_transition.m_phase = ESessionWorldPhase::detaching;
         m_transition.m_reservation_epoch = reservation_epoch;
         if (current) {
@@ -581,7 +581,7 @@ namespace pP::game {
         }
     }
 
-    WorldSession::CandidateFinish WorldSession::finishCandidate(const colony::WorldJobView &view) noexcept {
+    WorldSession::CandidateFinish WorldSession::finishCandidate(const colony::WorldJobView &view) {
         if (not m_modal) {
             return CandidateFinish::none;
         }
@@ -597,6 +597,11 @@ namespace pP::game {
             }
 
             m_cancel_requested = false;
+            if (m_workshop_game_phase == WorkshopGamePhase::generating) {
+                m_workshop_error = view.m_error ? view.m_error.message() + "\n" + std::string{m_job->diagnosticText()}
+                                                : "Game preparation cancelled; authoring draft retained.";
+                abandonWorkshopGame();
+            }
         } else if (not m_published or not m_frame_presented) {
             return CandidateFinish::none;
         }
@@ -606,7 +611,8 @@ namespace pP::game {
             return CandidateFinish::preview;
         }
 
-        return view.unsuccessful() ? CandidateFinish::retained : CandidateFinish::none;
+        return view.unsuccessful() and m_transition.m_previous.m_ready ? CandidateFinish::retained
+                                                                       : CandidateFinish::none;
     }
 
     Expected<bool> WorldSession::pollCandidate(const bool closing) {
@@ -710,8 +716,11 @@ namespace pP::game {
             return ESessionWorldStep::wait;
         }
 
+        // Workshop owns the detached game until Return. Rolling back a failed
+        // start restores the Workshop picture, not an attachment to that game.
+        const bool resume_workshop = m_workshop_open and m_transition.m_phase == ESessionWorldPhase::resuming;
         const auto step = advanceSessionWorldTransition(
-            m_transition, current, candidate, runtime,
+            m_transition, resume_workshop ? nullptr : current, candidate, runtime,
             {.m_world = identity(job),
                 .m_cancel = cancelling,
                 .m_renderer_idle = m_upload.idle(),

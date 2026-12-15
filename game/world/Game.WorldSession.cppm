@@ -258,6 +258,13 @@ namespace pP::game {
         [[nodiscard]] bool jobSettled() const noexcept {
             return not m_job->busy() and uploadSettled();
         }
+        [[nodiscard]] bool awaitingStartupRetry() const noexcept {
+            return m_modal and
+                   not m_workshop_open and
+                   m_transition.m_phase == ESessionWorldPhase::restored and
+                   not m_transition.m_previous.m_ready and
+                   jobSettled();
+        }
         [[nodiscard]] bool activationPending() const noexcept;
         [[nodiscard]] bool returningFromWorkshop() const noexcept {
             return m_workshop_open and m_transition.m_returning;
@@ -298,8 +305,8 @@ namespace pP::game {
             preview,
             retained
         };
-        /// Called with the active driver after both worker and upload settlement.
-        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view) noexcept;
+        /// A resident game or the Workshop can consume a settled candidate.
+        [[nodiscard]] CandidateFinish finishCandidate(const colony::WorldJobView &view);
         /// restore_capture synchronously takes the frozen driver before staging can be discarded.
         [[nodiscard]] Expected<CandidateTurn> advanceCandidate(
             bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime,

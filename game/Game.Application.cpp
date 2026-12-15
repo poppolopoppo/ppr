@@ -514,7 +514,7 @@ namespace demo {
                         m_defer_close.store(false, std::memory_order_release);
                         requestExit();
                     }
-                } else if (m_session.driver()) {
+                } else if (m_session.driver() or m_world.m_workshop_open) {
                     using Finish = game::WorldSession::CandidateFinish;
                     const auto finish = m_world.finishCandidate(view);
                     if (finish == Finish::none) {
@@ -543,13 +543,16 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] bool drawWorldModal_() {
+        [[nodiscard]] game::ui::WorldProgressView worldProgress_() {
             const bool closing = m_close_requested.load(std::memory_order_acquire);
             const bool open = m_world.m_modal or closing;
-            const auto job = m_world.m_job and m_presentation.deferringGridAcks() and m_world.m_job->checkpointJob()
-                                 ? m_world.m_job->view()
-                                 : m_world.m_view;
-            const game::ui::WorldProgressView view{
+            // Rollback restores the resident identity. Retry addresses the failed worker.
+            const bool startup = m_world.awaitingStartupRetry();
+            const bool checkpoint = m_world.m_job and
+                                    m_presentation.deferringGridAcks() and
+                                    m_world.m_job->checkpointJob();
+            const auto job = startup or checkpoint ? m_world.m_job->view() : m_world.m_view;
+            return {
                 .m_job = job,
                 .m_diagnostic = job.m_error and m_world.m_job ? m_world.m_job->diagnosticText() : std::string_view{},
                 .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
@@ -557,14 +560,17 @@ namespace demo {
                 .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
                 .m_open = open,
                 .m_closing = closing,
-                .m_terminal = m_world.uploadSettled() and job.unsuccessful(),
+                .m_terminal = startup and job.unsuccessful(),
                 .m_published = m_world.m_published,
                 .m_activation_pending = m_world.activationPending(),
                 .m_candidate_ready = m_world.m_upload.ready() or m_world.m_candidate_activated};
+        }
 
+        [[nodiscard]] bool drawWorldModal_() {
+            const auto view = worldProgress_();
             const auto drawn = game::ui::drawWorldProgress(view);
             if (drawn.m_action != game::ui::EWorldAction::none) {
-                postSessionDelivery_(game::SessionWorldAction{job.m_id, drawn.m_action});
+                postSessionDelivery_(game::SessionWorldAction{view.m_job.m_id, drawn.m_action});
             }
 
             return drawn.m_popup_began;
@@ -3046,21 +3052,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code advanceWorkshop_() {
             if (m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
-                if (m_world.jobSettled()) {
-                    const auto job = m_world.m_job->view();
-                    if (job.unsuccessful()) {
-                        m_world.m_workshop_error = job.m_error
-                                                       ? job.m_error.message() +
-                                                             "\n" +
-                                                             std::string{m_world.m_job->diagnosticText()}
-                                                       : "Game preparation cancelled; authoring draft retained.";
-                        m_world.abandonWorkshopGame();
-                        m_world.m_modal = false;
-                    }
-                }
-
-                return {};
+                return advanceWorldJob_();
             }
 
             if (m_close_requested.load(std::memory_order_acquire) and not m_world.m_workshop_closing) {
@@ -3813,8 +3805,11 @@ namespace demo {
                               } else if constexpr (std::is_same_v<T, game::SessionTerrainInput>) {
                                   applyTerrainInput_(value);
                               } else {
-                                  if (not m_world.m_job or value.m_job != m_world.m_job->view().m_id) {
-                                      return {}; // A modal action must not affect a later job.
+                                  const auto view = worldProgress_();
+                                  if (not m_world.m_job or
+                                      value.m_job != m_world.m_job->view().m_id or
+                                      not game::ui::worldActionAvailable(view, value.m_action)) {
+                                      return {};
                                   }
 
                                   switch (value.m_action) {
