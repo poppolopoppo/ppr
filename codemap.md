@@ -11,13 +11,13 @@ entry points change. For durable architecture and coding policy, see
 
 The [engineering simplification campaign](docs/plans/ppr-engineering.md) records approved changes, execution order and outstanding acceptance checks.
 
-A real-time C++23 engine built on C++20 modules, with ten production libraries. Core supplies allocators, containers, concurrency, I/O, configuration and HAL; asset supplies named pack indices, descriptor importing and shared asynchronous preparation; shader/RHI supply Slang-based GPU infrastructure. The game reference client exercises seeded colony simulation, physics, tools and generated rendering.
+A real-time C++23 engine built on C++20 modules, with eleven production libraries. Core supplies allocators, containers, concurrency, I/O, configuration and HAL; asset supplies named pack indices, descriptor importing and shared asynchronous preparation; shader/RHI supply Slang-based GPU infrastructure. The game reference client exercises seeded colony simulation, physics, tools and generated rendering.
 
 `Application` owns lifecycle/platform/services/renderer and the render worker. `ApplicationEditor` owns window/input/player/camera/viewport, grid/triangle passes and UI. Interactive rendering defaults to the worker; headless hosts render inline. Game code captures owned simulation/pass payloads and acknowledges edits from matching consumed results. Kenney assets remain staged but the interactive demo draws generated grid/debug content rather than a committed fixture scene.
 
 ## System Entry Points
 
-- [game/main.cpp](game/main.cpp) calls `runGame` in [Game.Application.cpp](game/Game.Application.cpp): typed invocation and configuration resolution, startup validation, smoke dispatch, or `demo::TurboLarbin` interactive client. `--help` is generated from current declarations. `app.run()` errors are printed and returned; exceptions escaping that boundary enter `hal::fatalExit`. See [game map](game/codemap.md).
+- [game/main.cpp](game/main.cpp) calls `runGame` in [Game.Application.cpp](game/Game.Application.cpp): typed invocation and configuration resolution, startup validation, smoke dispatch, or `demo::GameApplication` interactive client. `--help` is generated from current declarations. `app.run()` errors are printed and returned; exceptions escaping that boundary enter `hal::fatalExit`. See [game map](game/codemap.md).
 - [ColonySmoke.cpp](game/colony/ColonySmoke.cpp): headless GPU readback and simulation checks.
 - [CMakeLists.txt](CMakeLists.txt) and [CMakePresets.json](CMakePresets.json): target graph, global options and configure presets. `msvc-dev` is diagnostic/ASan; `msvc-live` is Debug Edit & Continue without sanitizers/cache; `msvc-rel` disables tests; `msvc-profile` inherits release and adds profiling/EMPHASIS logging; `clang-rel-profile` inherits `clang-rel` (same codegen) and adds DWARF/frame pointers for CPU sampling. Hidden gcc presets do not support modules. See [cmake map](cmake/codemap.md) and [build-system](.opencode/skills/build-system/SKILL.md) for toolchain, dependency and execution procedures.
 - [include/pP/Macros.h](include/pP/Macros.h): public macro header for build detection, compiler attributes, assertions, logging, error propagation and RAII helpers. `PPR_LOGGING_LEVEL` selects the compiled severity threshold; `OFF` removes all severities. Runtime visibility and backpressure live in `Core.Logger.*`. Old successful runs and compiler-failure hypotheses do not establish current validation status.
@@ -129,10 +129,6 @@ game/main.cpp → game.application → game.config / game.display / game.colony.
 > `lib/engine/app/input/device/` → consolidated into the unified `:input.device` partition; renderer `App.Viewport`
 > → moved to `:window.viewport`; `App.Input.Mapping`/`App.Input.Replay` partitions deleted (mapping merged into
 > `:input.action`).
->
-> On disk but NOT built: `lib/engine/app/scene/App.Scene.World.cppm` (`IWorld` +
-> `WorldHitResult`) is in neither `lib/engine/app/CMakeLists.txt` nor the
-> `App.cppm` re-export list, so it is dead code today. Its presence does not make it a supported API or authorize unrelated cleanup.
 
 ## Test Infrastructure
 

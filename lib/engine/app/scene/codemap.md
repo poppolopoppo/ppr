@@ -5,11 +5,7 @@
 The `engine.app:scene.camera` module provides the camera home for the app layer: `Camera` (pose + projection state,
 velocities, jitter, frusta) plus its controller hierarchy, publishing `CameraSnapshot` for downstream consumers.
 This directory provides `engine.app:scene.camera` and `engine.app:scene.camera.controller` only — there is no
-`:scene` partition. `App.Scene.World.cppm` (`engine.app:scene.world`: `IWorld` collision/picking interface with
-`initialize/shutdown/update` + `traceRay` returning `optional<WorldHitResult>`) exists on disk but is registered in
-neither `CMakeLists.txt` nor `App.cppm`, so it is not part of the build and the built module still exposes camera +
-controller only. Moved here from `lib/engine/app/camera/` (`App.Camera.cpp/.cppm` deleted); the old
-location no longer exists.
+`:scene` partition.
 
 ## Design
 
@@ -95,5 +91,3 @@ location no longer exists.
 - `App.Scene.Camera.cpp` — `updateModel` (lookat view, view*projection composition, jitter, frusta, velocities)
 - `App.Scene.Camera.Controller.cppm` — `ICameraController`, `DummyCameraController`, `Basic/Free/Pan/OrbitCameraController` declarations
 - `App.Scene.Camera.Controller.cpp` — controller action wiring, pose updates, per-controller key mappings
-- `App.Scene.World.cppm` — `IWorld` collision/picking interface + `WorldHitResult` (on disk only; unregistered in
-  `CMakeLists.txt` and not re-exported from `App.cppm`, so not built)

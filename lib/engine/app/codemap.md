@@ -15,8 +15,6 @@
 - [renderer](renderer/codemap.md): device-facing submission, surface generations, GPU fences/credits, pass caches, GridPass and TrianglePass. Renderer boundary types contain no mutable camera.
 - [input](input/codemap.md), [player](player/codemap.md), [scene](scene/codemap.md), [window](window/codemap.md), [platform](platform/codemap.md), [service](service/codemap.md), [ui](ui/codemap.md): owning subsystem details.
 
-`App.Scene.World.cppm` exists but is neither registered nor re-exported; it is not a usable built world API. Its presence does not require an unrelated task to register or delete it.
-
 ## Runtime flow
 
 Before renderer teardown, `settleOwnedDeviceWorkBeforeTeardown_` collects
