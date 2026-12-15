@@ -1,7 +1,7 @@
 # Texture and material conventions
 
 This file records what the game and Texture Forge **actually** require. Values are
-taken from `assets/worldgen/default/`, `game/colony/Content.*`,
+taken from `assets/worldgen/default/`, `game/colony/content/Content.*`,
 `assets/shaders/grid_tiles.slang`, and `tools/texture-forge/`. Anything not
 verified from those sources is marked **UNVERIFIED** and must be checked in
 Phase 8.

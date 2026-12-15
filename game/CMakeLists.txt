@@ -57,15 +57,15 @@ set(game_shared_modules
     colony/MatterRuntime.cppm
     ui/ColonyPanel.cppm
     colony/ColonyTranslator.cppm
-    colony/Content.cppm
-    colony/Content.Authoring.cppm
+    colony/content/Content.cppm
+    colony/content/Content.Authoring.cppm
     colony/Tools.cppm
     colony/Metric.cppm
     colony/DigTool.cppm
     colony/Pathfinding.cppm
     colony/SimFramePacket.cppm
-    colony/WorldGen.cppm
-    colony/WorldGen.Preview.cppm
+    colony/worldgen/WorldGen.cppm
+    colony/worldgen/WorldGen.Preview.cppm
     ui/WorldGenPanel.cppm
     colony/WorldProgress.cppm
     world/WorldJob.cppm
@@ -103,25 +103,25 @@ set(game_shared_sources
     colony/ColonyDriver.Edits.cpp
     ui/ColonyPanel.cpp
     colony/ColonyTranslator.cpp
-    colony/Content.cpp
-    colony/Content.Pack.cpp
-    colony/Content.Descriptors.cpp
-    colony/Content.Assembly.cpp
-    colony/Content.Source.cpp
-    colony/Content.Presentation.cpp
-    colony/Content.Authoring.cpp
+    colony/content/Content.cpp
+    colony/content/Content.Pack.cpp
+    colony/content/Content.Descriptors.cpp
+    colony/content/Content.Assembly.cpp
+    colony/content/Content.Source.cpp
+    colony/content/Content.Presentation.cpp
+    colony/content/Content.Authoring.cpp
     colony/Tools.cpp
     colony/Metric.cpp
     colony/DigTool.cpp
     colony/Pathfinding.cpp
     colony/SimFramePacket.cpp
     colony/SimFramePacket.Diagnostics.cpp
-    colony/WorldGen.cpp
-    colony/WorldGen.Plan.cpp
-    colony/WorldGen.LightingLab.cpp
-    colony/WorldGen.Export.cpp
-    colony/WorldGen.Preview.cpp
-    colony/WorldGen.Preview.Export.cpp
+    colony/worldgen/WorldGen.cpp
+    colony/worldgen/WorldGen.Plan.cpp
+    colony/worldgen/WorldGen.LightingLab.cpp
+    colony/worldgen/WorldGen.Export.cpp
+    colony/worldgen/WorldGen.Preview.cpp
+    colony/worldgen/WorldGen.Preview.Export.cpp
     ui/WorldGenPanel.cpp
     world/WorldJob.cpp
     Game.Config.cpp
@@ -144,7 +144,7 @@ target_sources(app.game
         Game.Application.cpp
         Game.Automation.cpp
         colony/ColonySmoke.cpp
-        colony/WorldGen.Capture.cpp
+        colony/worldgen/WorldGen.Capture.cpp
 )
 
 setup_ppr_project(app.game
@@ -200,10 +200,10 @@ add_custom_target(run-app-game
 if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
     add_executable(game.tests Game.Tests.Main.cpp)
     target_compile_definitions(game.tests PRIVATE PPR_GAME_SOURCE_IDENTITY="${PPR_GAME_SOURCE_IDENTITY}")
-    set_property(SOURCE colony/Content.Pack.Tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE colony/content/Content.Pack.Tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         PPR_TEST_APP_GAME="$<TARGET_FILE:app.game>"
         PPR_TEST_CMAKE_COMMAND="${CMAKE_COMMAND}"
-        PPR_TEST_WORLDGEN_VALIDATOR="${CMAKE_CURRENT_SOURCE_DIR}/colony/WorldGen.Validation.Tests.cmake")
+        PPR_TEST_WORLDGEN_VALIDATOR="${CMAKE_CURRENT_SOURCE_DIR}/colony/worldgen/WorldGen.Validation.Tests.cmake")
     add_dependencies(game.tests app.game)
 
     target_sources(game.tests
@@ -221,21 +221,21 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             Game.Config.Tests.cpp
             Game.Display.Tests.cpp
             ui/AssetBrowserPanel.Tests.cpp
-            colony/Content.Tests.cpp
-            colony/Content.Biomes.Tests.cpp
-            colony/Content.Features.Tests.cpp
-            colony/Content.Worlds.Tests.cpp
-            colony/Content.Pack.Tests.cpp
-            colony/Content.Source.Tests.cpp
-            colony/Content.TestFixtures.cpp
-            colony/Content.Descriptors.Tests.cpp
+            colony/content/Content.Tests.cpp
+            colony/content/Content.Biomes.Tests.cpp
+            colony/content/Content.Features.Tests.cpp
+            colony/content/Content.Worlds.Tests.cpp
+            colony/content/Content.Pack.Tests.cpp
+            colony/content/Content.Source.Tests.cpp
+            colony/content/Content.TestFixtures.cpp
+            colony/content/Content.Descriptors.Tests.cpp
             colony/checkpoint/Checkpoint.Tests.cpp
             colony/checkpoint/Checkpoint.Gpu.Tests.cpp
             colony/Metric.Tests.cpp
             colony/Tools.Tests.cpp
             colony/Colony.AuthoredFixture.Tests.h
-            colony/WorldGen.Preview.Tests.cpp
-            colony/WorldGen.LightingLab.Tests.cpp
+            colony/worldgen/WorldGen.Preview.Tests.cpp
+            colony/worldgen/WorldGen.LightingLab.Tests.cpp
             world/WorldJob.Tests.cpp
             colony/Movement.Tests.cpp
     )

@@ -11,8 +11,8 @@ target_sources(engine.tests.app
             # a link to the app.game executable. Include the owned worldgen
             # catalog/metric closure; Panel and Smoke stay self-hosted.
             ${CMAKE_SOURCE_DIR}/game/colony/Colony.cppm
-            ${CMAKE_SOURCE_DIR}/game/colony/WorldGen.cppm
-            ${CMAKE_SOURCE_DIR}/game/colony/Content.cppm
+            ${CMAKE_SOURCE_DIR}/game/colony/worldgen/WorldGen.cppm
+            ${CMAKE_SOURCE_DIR}/game/colony/content/Content.cppm
             ${CMAKE_SOURCE_DIR}/game/colony/Tools.cppm
             ${CMAKE_SOURCE_DIR}/game/colony/Metric.cppm
             ${CMAKE_SOURCE_DIR}/game/colony/ColonyDriver.cppm
@@ -69,16 +69,16 @@ target_sources(engine.tests.app
         App.WorldLighting.Settlement.Tests.cpp
 
         ${CMAKE_SOURCE_DIR}/game/colony/Colony.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/WorldGen.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/WorldGen.Plan.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/WorldGen.LightingLab.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/WorldGen.Export.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.Pack.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.Source.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.Descriptors.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.Assembly.cpp
-        ${CMAKE_SOURCE_DIR}/game/colony/Content.Presentation.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/worldgen/WorldGen.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/worldgen/WorldGen.Plan.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/worldgen/WorldGen.LightingLab.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/worldgen/WorldGen.Export.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.Pack.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.Source.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.Descriptors.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.Assembly.cpp
+        ${CMAKE_SOURCE_DIR}/game/colony/content/Content.Presentation.cpp
         ${CMAKE_SOURCE_DIR}/game/colony/Tools.cpp
         ${CMAKE_SOURCE_DIR}/game/colony/Metric.cpp
         ${CMAKE_SOURCE_DIR}/game/colony/ColonyDriver.cpp

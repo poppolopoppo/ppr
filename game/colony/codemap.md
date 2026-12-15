@@ -48,6 +48,10 @@ new deterministic-ID rows before the copy-fence/joint publication boundary.
 
 ## Content descriptors and selected-world assembly
 
+The `Content.*` family lives in [content/](content/), including its test fixtures.
+The `WorldGen.*` family and the validator used by pack tests live in [worldgen/](worldgen/).
+`engine.tests.app` also compiles the runtime subset of both families.
+
 Named descriptor addition: `Content.Descriptors.cpp` implements the owned
 `ContentDescriptorCatalog` declared in `Content.cppm`. Composed schemas reuse
 sim definitions and existing appearance metadata, pin immutable pack metadata,
@@ -104,10 +108,10 @@ paired production performance remain separate executable acceptance gates.
 | `game.colony` | `Colony.cppm/.cpp` | RAII grid ownership and generation lifecycle |
 | `game.colony.world_progress` | `WorldProgress.cppm` | Shared world-work state/stage/read-only progress vocabulary, independent of the application host |
 | `game.application:world_job` | [../world/WorldJob.cppm](../world/WorldJob.cppm) / [implementation](../world/WorldJob.cpp) | Asynchronous candidate preparation, cancellation, pointer publication and retirement; optional owned per-request Prepare overrides reuse the default worker/context/cleanup pipeline |
-| `game.colony.worldgen` | `WorldGen.cppm/.cpp`, `WorldGen.Plan.cpp`, `WorldGen.LightingLab.cpp` | Authored numeric-plan preparation, fixed Lighting Lab recipe, rendered-extent admission |
-| `game.colony.worldgen_preview` | `WorldGen.Preview.cppm/.cpp`, `WorldGen.Preview.Export.cpp` | Bounded biome samples and exact crops of cached production worlds, canonical initial particles, diagnostic/source export |
+| `game.colony.worldgen` | `worldgen/WorldGen.cppm/.cpp`, `WorldGen.Plan.cpp`, `WorldGen.LightingLab.cpp` | Authored numeric-plan preparation, fixed Lighting Lab recipe, rendered-extent admission |
+| `game.colony.worldgen_preview` | `worldgen/WorldGen.Preview.cppm/.cpp`, `WorldGen.Preview.Export.cpp` | Bounded biome samples and exact crops of cached production worlds, canonical initial particles, diagnostic/source export |
 | `game.colony.worldgen_panel` | `../ui/WorldGenPanel.cppm/.cpp` | Merged authoring workspace, embedded stable-key browser, all-document property controls and preview/Start/Return/Quit intents; no I/O or renderer mutation |
-| `game.colony.content` | `Content.cppm/.cpp`, `Content.Source.cpp`, `Content.Descriptors.cpp`, `Content.Assembly.cpp`, `Content.Presentation.cpp` | Owned multi-pack sources and definition-only importing; all-World descriptor catalog; direct selected-World numeric projection; separately prepared presentation through the shared asset request. `decodeWorldGenDefinition` handles the separate version-2 definition envelope. |
+| `game.colony.content` | `content/Content.cppm/.cpp`, `Content.Source.cpp`, `Content.Descriptors.cpp`, `Content.Assembly.cpp`, `Content.Presentation.cpp` | Owned multi-pack sources and definition-only importing; all-World descriptor catalog; direct selected-World numeric projection; separately prepared presentation through the shared asset request. `decodeWorldGenDefinition` handles the separate version-2 definition envelope. |
 | `game.colony.tools` | `Tools.cppm/.cpp` | Physical brush settings and owned particle commands; no rendering, configuration parser or mutable world dependency. |
 | `game.colony.metric` | `Metric.cppm/.cpp` | Checked 3:1 fine-cell/metre conversions, globally anchored construction footprints, nominal volume and persisted metric compatibility preflight. Authored sessions use this metric for actors, colliders, tools and rendering. |
 | `game.colony.driver` | `ColonyDriver.cppm/.cpp` | Explicit-time fixed step, pause/step/speed/regenerate, ECS and driver-local physics |

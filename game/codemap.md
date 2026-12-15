@@ -166,7 +166,7 @@ See [colony/codemap.md](colony/codemap.md) for the `game.colony.*` modules. Sim 
 
 ## Build and tests
 
-`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and thin `main.cpp`. The game and tests share the partitions listed in `Game.Application.cppm`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `session/Game.SessionService.Tests.cpp` exercises the production inbox through a real render-lane wait pump and stale tool delivery. `world/WorldJob.Tests.cpp` covers candidate cancellation, frozen capture and retirement in `world/WorldJob.*`. `colony/Content.Pack.Tests.cpp` checks workshop discard authorization against a changed draft revision. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
+`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and thin `main.cpp`. The game and tests share the partitions listed in `Game.Application.cppm`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `session/Game.SessionService.Tests.cpp` exercises the production inbox through a real render-lane wait pump and stale tool delivery. `world/WorldJob.Tests.cpp` covers candidate cancellation, frozen capture and retirement in `world/WorldJob.*`. `colony/content/Content.Pack.Tests.cpp` checks workshop discard authorization against a changed draft revision. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
 
 The game build registers `game.tests`, the split `game.tests.worldgen_preview`
 entry, the bounded `game.tests.lighting_lab` entry, three independently locked GPU lifecycle entries
@@ -184,10 +184,10 @@ Keep/Revert. Engine test targets never depend on these game modules.
 The game-owned world coordinator retains immutable requests, job-local cancellation and isolated candidate drivers. Independent worker admission is explicit; default WorldJob callers retain the original loading-presented gate. Cancel/failure before renderer activation admission preserves the old session; activation admission latches commit intent, and post-activation attachment/presentation failure is terminal while owners remain retained through real retirement. Only detached drivers may enter worker cleanup/capture. Normal startup loads the authored pack/profile/seed and initializes one actor. Independent render controls stage/activate owned terrain separately, and the modal remains through real presentation. No frame result or loading acknowledgment is fabricated. Integrated responsiveness remains unverified: cold command finalization occupies the sole device lane for about40s. Matter now uses retained asynchronous operations; the renderer retains its existing synchronous teardown policy. No timeout, resolution, schedule or backend workaround is adopted.
 
 
-`--worldgen-preview --worldgen-output=<directory>` exports material/biome/temperature/initial-matter P6 PPM overviews and a bounded JSON report through `colony/WorldGen.Export.cpp`. It is a headless authoring path; see `docs/worldgen-content.md` for resolution, orientation and baseline semantics. Mandatory current-state checkpoint envelope v7 is owned by `game.colony.checkpoint`, with dimensioned raw sim snapshot v5. The saved iteration schedule is retained; v6 migrates explicitly to K2. Historical seeds never replace evolved columns; detached restored owners stay frozen until runtime attachment.
+`--worldgen-preview --worldgen-output=<directory>` exports material/biome/temperature/initial-matter P6 PPM overviews and a bounded JSON report through `colony/worldgen/WorldGen.Export.cpp`. It is a headless authoring path; see `docs/worldgen-content.md` for resolution, orientation and baseline semantics. Mandatory current-state checkpoint envelope v7 is owned by `game.colony.checkpoint`, with dimensioned raw sim snapshot v5. The saved iteration schedule is retained; v6 migrates explicitly to K2. Historical seeds never replace evolved columns; detached restored owners stay frozen until runtime attachment.
 
 `--worldgen-preview --worldgen-gpu-output=<directory>` explicitly enables a rendering-capable,
-UI-free frozen diagnostic host after generation. `colony/WorldGen.Capture.cpp`
+UI-free frozen diagnostic host after generation. `colony/worldgen/WorldGen.Capture.cpp`
 uses the real GridPass, offscreen render targets and GPU readback for metre-based
 start/seam/surface/texture closeups. Blocking upload/completion is restricted to
 this host; GPU quiescence is enforced before releasing resources. Explicit RHI
@@ -232,7 +232,7 @@ drives the injected-time state machine without a window.
 ## Authored Lighting Lab
 
 The `lighting_lab` world record is one fixed 1024-square recipe owned by
-`colony/WorldGen.LightingLab.cpp`. `prepareWorld` builds its ordinary
+`colony/worldgen/WorldGen.LightingLab.cpp`. `prepareWorld` builds its ordinary
 `sim::ChunkGrid`, catalog-keyed material blocks, initial matter columns and
 actor start without procedural rasterization, then constructs the normal
 `PreparedWorld`. There is no lab-specific renderer branch. The spawn
