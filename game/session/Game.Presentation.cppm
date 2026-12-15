@@ -29,6 +29,10 @@ namespace pP::game {
     // World-space actor and overlay staging
     // ------------------------------------------------------------------
 
+    void sampleReleasedScene(
+        GamePresentation &presentation, const colony::ColonyDriver &driver, WorldBoundary boundary, TimePoint now,
+        bool exact);
+
     class GameActors {
         TriangleBagHandle m_quad_bag{};
         MaterialHandle m_agent_material{};

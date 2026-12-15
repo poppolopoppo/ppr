@@ -973,6 +973,10 @@ namespace demo {
 
         /// Use the mapping that produced the camera snapshot; input can
         /// arrive before the next snapshot is built after a resize.
+        [[nodiscard]] float logicalMetresPerPixel_() const noexcept {
+            return m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f;
+        }
+
         [[nodiscard]] game::ScreenMap screenMap_() const noexcept {
             game::ScreenMap map{};
             const safe_ptr<const Camera> camera = getMainCamera();
@@ -2263,8 +2267,7 @@ namespace demo {
                 const auto marks = m_tools.m_ui_feedback.project(
                     map, m_presentation, m_tools.m_ui_presentation.m_agents, m_tools.m_ui_state, m_tools.m_hover,
                     m_tools.m_build_preview, m_tools.m_selected_agent, m_tools.m_hovered_agent,
-                    m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f,
-                    m_tools.m_tool.m_footprint_anchor.has_value());
+                    logicalMetresPerPixel_(), m_tools.m_tool.m_footprint_anchor.has_value());
                 if (not marks) {
                     deferClientFrame();
                 } else {
@@ -3097,15 +3100,9 @@ namespace demo {
 
         [[nodiscard]] std::error_code publishScene_(const WorldBoundary boundary, const TimePoint now) {
             auto &driver = *m_session.driver();
-            if (not m_world.playable() or
-                m_world.m_workshop_open or
-                driver.paused() or
+            if (requiresFreshScene_(driver) or
                 not driver.matterAttached() or
                 not driver.particleView() or
-                m_presentation.resetPending() or
-                m_diagnostics.m_inspection_capture_requested or
-                m_automation.m_repro_target or
-                (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks) or
                 not m_world.canSelectView() or
                 displayController().admissionSuspended()) {
                 return {};
@@ -3113,8 +3110,7 @@ namespace demo {
 
             auto &grid = beginGridStage();
             const auto staged = m_presentation.stageScene(
-                driver, grid, getFrameIndex(), boundary, now, liveTerrainMode_(),
-                m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f,
+                driver, grid, getFrameIndex(), boundary, now, liveTerrainMode_(), logicalMetresPerPixel_(),
                 m_tools.m_show_grid, m_tools.m_show_highlight);
             PPR_RETURN_ERROR_ON_FAIL(Demo, staged);
 
@@ -3125,12 +3121,16 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code updateDriver_(const TimeSpan elapsed, const TimePoint now) {
-            const auto before = m_session.driver()->presentationBoundary();
-            const auto prior_tick = m_session.driver()->tickCount();
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->update(elapsed));
-            const bool committed = m_session.driver()->tickCount() != prior_tick;
-            if (const auto boundary = m_session.driver()->releasedBoundary(); committed and boundary) {
-                m_diagnostics.m_telemetry.noteCommit(*boundary, m_observation_clock->now());
+            auto &driver = *m_session.driver();
+            const auto before = driver.presentationBoundary();
+            const auto prior_tick = driver.tickCount();
+            PPR_RETURN_ERROR_ON_FAIL(Demo, driver.update(elapsed));
+
+            const auto released = driver.releasedBoundary();
+            const auto tick = driver.tickCount();
+            const bool committed = tick != prior_tick;
+            if (committed and released) {
+                m_diagnostics.m_telemetry.noteCommit(*released, m_observation_clock->now());
             }
 
             if (auto *const trace = frameTrace(); trace and committed) {
@@ -3139,25 +3139,25 @@ namespace demo {
                         .m_phase = "commit",
                         .m_reason = "joint",
                         .m_frame = getFrameIndex(),
-                        .m_generation = m_session.driver()->worldGeneration(),
-                        .m_revision = m_session.driver()->tickCount(),
-                        .m_boundary = m_session.driver()->releasedBoundary().value_or(WorldBoundary{})});
+                        .m_generation = driver.worldGeneration(),
+                        .m_revision = tick,
+                        .m_boundary = released.value_or(WorldBoundary{})});
             }
 
             if (m_automation.m_display_exercise) {
                 m_automation.m_terrain_exercise.noteDriverUpdate();
             }
 
-            if (const auto released = m_session.driver()->releasedBoundary(); released and released != before) {
+            if (released and released != before) {
                 publishPanelRows_();
-                PPR_RETURN_ERROR_ON_FAIL(Demo, publishScene_(*released, now));
                 if (m_world.playable() and not m_world.m_workshop_open) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, publishScene_(*released, now));
                     refreshHover_();
                 }
                 publishPanelWorld_();
             }
 
-            if (const auto rejected = m_session.driver()->takeEditRejection()) {
+            if (const auto rejected = driver.takeEditRejection()) {
                 m_tools.m_notices.notice("Terrain edit blocked: matter too close", rejected);
             }
 
@@ -3411,13 +3411,16 @@ namespace demo {
                    m_simulation.canYieldToScene(*m_session.driver(), now);
         }
 
-        [[nodiscard]] bool requiresExactSample_(const colony::ColonyDriver &driver) const noexcept {
+        [[nodiscard]] bool requiresFreshScene_(const colony::ColonyDriver &driver) const noexcept {
             return driver.paused() or
-                   driver.matterStalled() or
                    m_presentation.resetPending() or
                    m_diagnostics.m_inspection_capture_requested or
                    m_automation.m_repro_target or
                    (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks);
+        }
+
+        [[nodiscard]] bool requiresExactSample_(const colony::ColonyDriver &driver) const noexcept {
+            return driver.matterStalled() or requiresFreshScene_(driver);
         }
 
         [[nodiscard]] bool canReuseScene_(const colony::ColonyDriver &driver) const noexcept {
@@ -4014,18 +4017,16 @@ namespace demo {
             // active follow target from the live position, ahead of the
             // controller update in super so this frame already tracks.
             tick_phase.emplace(m_observation_clock, tick_phases[1]);
-            const auto *const driver = m_session.driver();
-            const auto readable = driver ? driver->presentationBoundary() : std::nullopt;
+            const auto *const sample_driver = m_session.driver();
+            const auto readable = sample_driver ? sample_driver->presentationBoundary() : std::nullopt;
             if (readable and not m_world.modal()) {
-                const auto delay = requiresExactSample_(*driver)
-                                       ? TimeSpan{}
-                                       : TimeSpan{std::chrono::seconds{1}} / (driver->tickHz() * driver->speed());
-                m_presentation.sample(
-                    *readable, driver->tickCount(), driver->lastCoverageRevision(), observation_begin, delay,
-                    driver->agentSummaries());
+                game::sampleReleasedScene(
+                    m_presentation, *sample_driver, *readable, observation_begin, requiresExactSample_(*sample_driver));
             }
 
-            if (not driver or readable or m_tools.m_panel_world.m_generation == driver->worldGeneration()) {
+            if (not sample_driver or
+                readable or
+                m_tools.m_panel_world.m_generation == sample_driver->worldGeneration()) {
                 m_tools.refreshSelection(panelAgents_(), m_presentation);
             }
 
@@ -4041,24 +4042,18 @@ namespace demo {
             // Phase: sim/admit. Build the frame's sim staging and let the
             // driver admit the snapshot; retained or gated frames return here.
             tick_phase.emplace(m_observation_clock, tick_phases[2]);
-            if (not m_session.driver()) {
-                submitSessionGridStage_({});
+            auto *const driver = m_session.driver();
+            if (driver) {
+                observeTerrainRefusal_();
+            }
+            if (not driver or m_world.modal()) {
+                submitSessionGridStage_({.m_retain_content = driver != nullptr});
                 submitTriangleStage(TrianglePass::TriangleStagedFrame{});
                 std::ignore = drawWorldModal_();
                 return {};
             }
 
-            observeTerrainRefusal_();
-            if (m_world.modal()) {
-                GridStagedFrame retained{};
-                retained.m_retain_content = true;
-                submitSessionGridStage_(std::move(retained));
-                submitTriangleStage(TrianglePass::TriangleStagedFrame{});
-                std::ignore = drawWorldModal_();
-                return {};
-            }
-
-            const auto boundary = m_session.driver()->presentationBoundary();
+            const auto boundary = driver->presentationBoundary();
             const bool reuse = canReuseScene_(*driver);
             if (not boundary) {
                 const auto writer = m_session.worldWriterTicket();
@@ -4087,25 +4082,16 @@ namespace demo {
             // Capture the readable initial install or latest release, with its
             // world generation as the upload acknowledgement seed.
             const auto captured = m_presentation.capture(
-                *m_session.driver(), getFrameIndex(), liveTerrainMode_(), frame_stage, boundary == readable);
-            std::span<const sim::ChunkPos> present_chunks;
+                *driver, getFrameIndex(), liveTerrainMode_(), frame_stage, boundary == readable);
             if (not captured and captured.error() == std::errc::no_buffer_space) {
                 deferClientFrame();
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
                 submitSessionGridStage_(std::move(frame_stage));
-                present_chunks = *captured;
             }
             tick_phase.reset();
 
-            // Phase: overlay + panel. Hover resolves first so the preview
-            // outline, status line, and Inspector all describe the cell a
-            // click would act on this frame. The 3D debug submission keeps
-            // bodies, paths, grid, and edit outlines; drawPanel_ draws
-            // chrome plus the screen-space feedback overlay. The display poll
-            // runs ahead of the draw so acknowledgements, the trial
-            // countdown, and monitor telemetry land in this same frame's
-            // Display window.
+            // Resolve hover and display acknowledgements before drawing this frame's widgets.
             tick_phase.emplace(m_observation_clock, tick_phases[3]);
             if (not m_world.modal()) {
                 refreshHover_();
@@ -4113,9 +4099,8 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
             if (captured) {
                 const bool staged = m_presentation.tryStageActors(
-                    beginTriangleStage(), *m_session.driver(),
-                    m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f,
-                    m_tools.m_show_grid, m_tools.m_show_highlight);
+                    beginTriangleStage(), *driver, logicalMetresPerPixel_(), m_tools.m_show_grid,
+                    m_tools.m_show_highlight);
                 if (not staged) {
                     deferClientFrame();
                 }
@@ -4126,7 +4111,7 @@ namespace demo {
             std::ignore = drawWorldModal_();
 
             if (not m_world.modal()) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_(present_chunks));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_(captured.value_or(std::span<const sim::ChunkPos>{})));
             }
 
             return {};

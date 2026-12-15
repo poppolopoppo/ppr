@@ -127,6 +127,14 @@ namespace pP::game {
     // World-space history, independent of solver and temporal AA storage
     // ------------------------------------------------------------------
 
+    void sampleReleasedScene(
+        GamePresentation &presentation, const colony::ColonyDriver &driver, const WorldBoundary boundary,
+        const TimePoint now, const bool exact) {
+        const auto delay = exact ? TimeSpan{} : TimeSpan{std::chrono::seconds{1}} / (driver.tickHz() * driver.speed());
+        presentation.sample(
+            boundary, driver.tickCount(), driver.lastCoverageRevision(), now, delay, driver.agentSummaries());
+    }
+
     void GamePresentation::sample(
         const WorldBoundary boundary, const u64 tick, const u64 terrain, const TimePoint now, const TimeSpan delay,
         const std::span<const colony::AgentSummary> agents) {
@@ -565,8 +573,7 @@ namespace pP::game {
             return false;
         }
 
-        const auto delay = TimeSpan{std::chrono::seconds{1}} / (driver.tickHz() * driver.speed());
-        sample(boundary, driver.tickCount(), driver.lastCoverageRevision(), now, delay, driver.agentSummaries());
+        sampleReleasedScene(*this, driver, boundary, now, false);
         apply(*grid.m_gpu_particles);
 
         m_actors.m_instances.reserve(GameActors::capacity(driver));
