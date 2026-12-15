@@ -8,6 +8,7 @@ import engine.math;
 import engine.sim;
 import game.colony.driver;
 import :terrain_exercise;
+import game.config;
 import game.display_exercise;
 import game.profile_capture;
 import std;
@@ -104,20 +105,18 @@ namespace pP::game {
     struct GameAutomation final {
         std::optional<game::EProfileCaptureSdkOperation> m_acceptance_trace{};
         game::WorldAcceptance m_acceptance{};
-        u64 m_acceptance_initial_seed{};
+        std::optional<u64> m_acceptance_initial_seed{};
         std::optional<TimeDuration> m_auto_exit_seconds{};
         std::optional<game::DisplayExercise> m_display_exercise{};
         game::TerrainExercise m_terrain_exercise{};
-        std::filesystem::path m_exercise_output{};
         game::DisplayExerciseObservation m_evidence{.m_live_revision = 1u};
         game::ExerciseFrames m_exercise_frames{};
         std::filesystem::path m_exercise_capture_target{};
         std::optional<u64> m_exercise_capture_sequence{};
         std::optional<u64> m_repro_ticks{};
         std::optional<ReproTarget> m_repro_target{};
-        bool m_worldgen_acceptance{};
-        bool m_exercise_identity_queried{};
 
+        [[nodiscard]] std::error_code beginDisplayExercise(const GameInvocation &invocation, TimePoint now);
         bool settleExerciseCapture(const RenderFrameResult &result);
     };
 }

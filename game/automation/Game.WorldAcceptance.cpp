@@ -356,6 +356,29 @@ namespace pP::game {
     // Acceptance, replay and display exercise evidence
     // ------------------------------------------------------------------
 
+    std::error_code GameAutomation::beginDisplayExercise(const GameInvocation &invocation, const TimePoint now) {
+        DisplayExercise exercise{};
+        PPR_RETURN_ERROR_ON_FAIL(WorldAcceptanceLog, exercise.begin(*invocation.m_game.m_value.m_exercise_output, now));
+        m_display_exercise.emplace(std::move(exercise));
+
+        m_evidence.m_startup_world_light = invocation.m_world_light.m_value;
+        m_evidence.m_startup_pixel = invocation.m_pixel.m_value;
+        m_evidence.m_startup_post = invocation.m_post.m_value;
+
+        if (const auto executable = hal::process::currentExecutablePath(); not executable.empty()) {
+            m_evidence.m_executable_path = executable.string();
+            std::error_code size_error{};
+            const auto bytes = std::filesystem::file_size(executable, size_error);
+            m_evidence.m_executable_bytes = size_error ? 0u : static_cast<u64>(bytes);
+        }
+        for (const config::PropertyOrigin &origin: invocation.m_display.m_origins) {
+            if (origin.m_source == config::ESource::cli) {
+                m_evidence.m_cli_assignments.push_back(origin.m_name);
+            }
+        }
+        return {};
+    }
+
     bool GameAutomation::settleExerciseCapture(const RenderFrameResult &result) {
         const auto capture = takeFrameCapture(m_exercise_capture_sequence, result);
         if (not capture) {

@@ -113,7 +113,7 @@ namespace demo {
         // ------------------------------------------------------------------
 
         [[nodiscard]] std::error_code advanceAcceptance_() {
-            if (not m_automation.m_worldgen_acceptance or m_automation.m_acceptance.complete()) {
+            if (acceptanceComplete()) {
                 return {};
             }
             const bool ready = m_session.driverReady() and
@@ -133,7 +133,7 @@ namespace demo {
                 case Action::biome: return requestPreview_(EGridDiagnosticMode::biome);
                 case Action::textured: return requestPreview_(EGridDiagnosticMode::textured);
                 case Action::reload_one: return requestWorld_(1u);
-                case Action::reload_initial: return requestWorld_(m_automation.m_acceptance_initial_seed);
+                case Action::reload_initial: return requestWorld_(*m_automation.m_acceptance_initial_seed);
                 case Action::exit: requestExit(); return {};
             }
             std::unreachable();
@@ -161,7 +161,7 @@ namespace demo {
         // ------------------------------------------------------------------
 
         [[nodiscard]] Expected<colony::WorldCheckpointSlot> checkpointSlot_() const {
-            auto directory = m_automation.m_display_exercise ? m_automation.m_exercise_output
+            auto directory = m_automation.m_display_exercise ? m_automation.m_display_exercise->output()
                                                              : hal::process::currentExecutablePath().parent_path();
             if (directory.empty()) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, std::errc::no_such_file_or_directory);
@@ -1254,19 +1254,25 @@ namespace demo {
                 m_on_window_focused = [this](const Window &, const bool focused) noexcept -> std::error_code {
                     m_tools.m_window_focused = focused;
                     if (not focused) {
-                        ++m_automation.m_evidence.m_focus_losses;
+                        if (m_automation.m_display_exercise) {
+                            ++m_automation.m_evidence.m_focus_losses;
+                        }
+
                         cancelToolGesture_();
                         m_tools.clearControlInput();
                     }
                     return default_value_v;
                 };
                 m_focus_handle = windows->whenWindowFocused(m_on_window_focused);
-                m_on_window_iconified = [this](const Window &, const bool iconified) noexcept -> std::error_code {
-                    m_automation.m_evidence.m_iconified = iconified;
-                    ++m_automation.m_evidence.m_iconify_events;
-                    return default_value_v;
-                };
-                m_iconified_handle = windows->whenWindowIconified(m_on_window_iconified);
+
+                if (m_automation.m_display_exercise) {
+                    m_on_window_iconified = [this](const Window &, const bool iconified) noexcept -> std::error_code {
+                        m_automation.m_evidence.m_iconified = iconified;
+                        ++m_automation.m_evidence.m_iconify_events;
+                        return default_value_v;
+                    };
+                    m_iconified_handle = windows->whenWindowIconified(m_on_window_iconified);
+                }
             }
         }
 
@@ -1494,10 +1500,6 @@ namespace demo {
         /// handler the panel uses. No callback borrowing the observation leaves
         /// this call.
         [[nodiscard]] std::error_code advanceDisplayExercise_(const TimePoint now) {
-            if (not m_automation.m_display_exercise) {
-                return {};
-            }
-
             const auto ui = getServices().tryGet<IUIService>();
             const game::TerrainExercise::Inputs inputs{
                 .m_map = screenMap_(),
@@ -1522,7 +1524,6 @@ namespace demo {
                 m_automation.m_terrain_exercise.advance(inputs);
             }
 
-            refreshExerciseIdentity_();
             const auto observation = buildDisplayExerciseObservation_(inputs);
             auto action = m_automation.m_display_exercise->advance(observation, now);
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
@@ -1704,7 +1705,7 @@ namespace demo {
             m_automation.m_evidence.m_capture_complete = false;
             m_automation.m_evidence.m_capture_error = {};
             m_automation.m_evidence.m_capture_path.clear();
-            m_automation.m_exercise_capture_target = m_automation.m_exercise_output / std::string{image};
+            m_automation.m_exercise_capture_target = m_automation.m_display_exercise->output() / std::string{image};
             if (const std::error_code error = requestFrameCapture()) {
                 m_automation.m_evidence.m_capture_complete = true;
                 m_automation.m_evidence.m_capture_error = error;
@@ -1739,22 +1740,6 @@ namespace demo {
             m_automation.m_evidence.m_reload_world_light = invocation->m_world_light.m_value;
             m_automation.m_evidence.m_reload_pixel = invocation->m_pixel.m_value;
             m_automation.m_evidence.m_reload_post = invocation->m_post.m_value;
-        }
-
-        void refreshExerciseIdentity_() {
-            if (not m_automation.m_display_exercise or m_automation.m_exercise_identity_queried) {
-                return;
-            }
-            m_automation.m_exercise_identity_queried = true;
-            if (const safe_ptr<IRhiService> rhi = getServices().tryGet<IRhiService>(); rhi.isValid()) {
-                const rhi::DeviceInfo &info = rhi->getDevice().getInfo();
-                if (info.apiName != nullptr) {
-                    m_automation.m_evidence.m_backend = info.apiName;
-                }
-                if (info.adapterName != nullptr) {
-                    m_automation.m_evidence.m_gpu = info.adapterName;
-                }
-            }
         }
 
         /// Tool selection keeps the dig invariant (armed == tool == dig).
@@ -2406,7 +2391,9 @@ namespace demo {
 
             m_observation_clock = &clock;
             m_diagnostics.start(clock.now());
-            m_automation.m_worldgen_acceptance = settings.m_worldgen_acceptance;
+            if (settings.m_worldgen_acceptance) {
+                m_automation.m_acceptance_initial_seed = settings.m_worldgen_seed;
+            }
             if (settings.m_acceptance_trace) {
                 m_automation.m_acceptance_trace = game::EProfileCaptureSdkOperation::initialize;
             }
@@ -2417,8 +2404,8 @@ namespace demo {
                     m_automation.m_acceptance_trace.reset();
                 }
             }
-            m_automation.m_acceptance_initial_seed = settings.m_worldgen_seed;
-            m_diagnostics.m_worldgen_report = settings.m_worldgen_report or m_automation.m_worldgen_acceptance;
+
+            m_diagnostics.m_worldgen_report = settings.m_worldgen_report or settings.m_worldgen_acceptance;
             enableGridObservations(m_diagnostics.m_worldgen_report);
             enableFrameAdmissionObservations(m_diagnostics.m_worldgen_report);
             m_world.m_workshop_startup = settings.m_command == game::EGameCommand::worldgen_workshop;
@@ -2451,7 +2438,7 @@ namespace demo {
         }
 
         [[nodiscard]] bool acceptanceComplete() const noexcept {
-            return not m_automation.m_worldgen_acceptance or m_automation.m_acceptance.complete();
+            return not m_automation.m_acceptance_initial_seed or m_automation.m_acceptance.complete();
         }
 
         /// Bounded run: exit gracefully after the given wall-clock seconds
@@ -2499,42 +2486,8 @@ namespace demo {
             m_display_session.setOverlayPath(std::move(path));
         }
 
-        /// Startup live values the exercise restores between groups and
-        /// compares against its isolated overlay reload.
-        void noteDisplayExerciseStartup(
-            const game::WorldLightDisplaySettings &world_light, const game::PixelDisplaySettings &pixel,
-            const game::PostDisplaySettings &post) {
-            m_automation.m_evidence.m_startup_world_light = world_light;
-            m_automation.m_evidence.m_startup_pixel = pixel;
-            m_automation.m_evidence.m_startup_post = post;
-        }
-
-        /// Starts the permanent exercise driver. Must run before initialize()/run():
-        /// it enables surface readback and writes the initial atomic report.
-        [[nodiscard]] std::error_code setDisplayExercise(std::filesystem::path output) {
-            PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
-            m_automation.m_exercise_output = std::move(output);
-            game::DisplayExercise exercise{};
-            if (const std::error_code error = exercise.begin(
-                    m_automation.m_exercise_output, ITimerClock::steady().now())) {
-                return error;
-            }
-            m_automation.m_display_exercise.emplace(std::move(exercise));
-
-            // Binary identity and explicit CLI display assignments for the
-            // report. Origins come from the resolved startup baseline.
-            if (const auto executable = hal::process::currentExecutablePath(); not executable.empty()) {
-                m_automation.m_evidence.m_executable_path = executable.string();
-                std::error_code size_error{};
-                const auto bytes = std::filesystem::file_size(executable, size_error);
-                m_automation.m_evidence.m_executable_bytes = size_error ? 0u : static_cast<u64>(bytes);
-            }
-            for (const config::PropertyOrigin &origin: m_display_session.baseline().m_origins) {
-                if (origin.m_source == config::ESource::cli) {
-                    m_automation.m_evidence.m_cli_assignments.push_back(origin.m_name);
-                }
-            }
-            return {};
+        [[nodiscard]] std::error_code setDisplayExercise(const game::GameInvocation &invocation) {
+            return m_automation.beginDisplayExercise(invocation, m_observation_clock->now());
         }
 
         /// Persists the final report and maps the precise state to the
@@ -2561,7 +2514,7 @@ namespace demo {
             std::println(
                 "[display-exercise] status={} passed={} failed={} unsupported={} incomplete={} report={}",
                 game::displayExerciseStatusName(status), passed, failed, unsupported, incomplete,
-                (m_automation.m_exercise_output / "display-exercise.json").string());
+                (m_automation.m_display_exercise->output() / "display-exercise.json").string());
             if (result and cleanup_error) {
                 std::cerr << "[display-exercise] cleanup: " << cleanup_error.message() << '\n';
             }
@@ -3836,6 +3789,16 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, replaceMainCameraController(std::move(camera_controller), ECameraProjection::perspective));
 
+            if (m_automation.m_display_exercise) {
+                const auto &info = rhi_service->getDevice().getInfo();
+                if (info.apiName) {
+                    m_automation.m_evidence.m_backend = info.apiName;
+                }
+                if (info.adapterName) {
+                    m_automation.m_evidence.m_gpu = info.adapterName;
+                }
+            }
+
             initializeInput_();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_presentation.uploadActors(getTrianglePass()));
 
@@ -4040,7 +4003,7 @@ namespace demo {
                     observationPhase_(), result, not m_session.driver(), m_observation_clock->now());
             }
 
-            if (m_automation.m_worldgen_acceptance) {
+            if (m_automation.m_acceptance_initial_seed) {
                 m_automation.m_acceptance.observe(result);
             }
 
@@ -4051,7 +4014,7 @@ namespace demo {
             }
 
             if (m_presentation.settleGrid(result, m_session.driver()) and
-                m_automation.m_worldgen_acceptance and
+                m_automation.m_acceptance_initial_seed and
                 result.m_presented) {
                 m_automation.m_acceptance.noteApplied(*m_session.driver());
             }
@@ -4209,7 +4172,7 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, advanceAcceptanceTrace_());
 
             if (m_automation.m_display_exercise) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(m_observation_clock->now()));
                 m_automation.m_terrain_exercise.uiFrame().m_items.clear();
                 m_automation.m_exercise_frames.record(getFrameIndex(), m_automation.m_evidence.m_live_revision);
             }
@@ -4686,10 +4649,8 @@ int runGame(const int argc, char *argv[]) try {
     // values the reset intent exposes with their provenance. Runtime edits
     // never touch it.
     app.noteDisplayStartup(invocation->m_display);
-    app.noteDisplayExerciseStartup(
-        invocation->m_world_light.m_value, invocation->m_pixel.m_value, invocation->m_post.m_value);
     if (exercise_command) {
-        if (const auto error = app.setDisplayExercise(*settings.m_exercise_output)) {
+        if (const auto error = app.setDisplayExercise(*invocation)) {
             std::cerr << "[display-exercise] could not start: " << error.message() << '\n';
             return 1;
         }
