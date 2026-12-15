@@ -79,17 +79,39 @@ export namespace pP::game {
         std::optional<WorldBoundary> m_live_seed_boundary{};
         colony::ParticlePresentationCache m_particles{};
 
+        struct DeferredAcks {
+            u64 m_generation{}, m_slab{};
+            std::array<u64, sim::kChunkCount> m_revisions{};
+
+            void retain(const RenderFrameResult &result) noexcept;
+            void apply(colony::ColonyDriver &driver) const;
+        };
+
+        std::optional<DeferredAcks> m_deferred{};
         GameActors m_actor_stage{};
+        bool m_present_full_refresh{false};
+        bool m_grid_reset_pending{false};
 
     public:
-        // A present failure or world regeneration invalidates the pass cache, so
-        // the next frame's packet must carry every resident chunk's cells.
-        bool m_present_full_refresh{false};
-        // A pass cache drop requested on main rides the next staged
-        // payload's m_reset_caches onto the lane; the returned settlement
-        // re-arms this on any non-applied outcome. No side-array ack book:
-        // the per-slot RenderFrameResult carries the ack manifest.
-        bool m_grid_reset_pending{false};
+        void worldPublished() noexcept {
+            resetSamples();
+            m_present_full_refresh = true;
+            m_grid_reset_pending = false;
+        }
+        [[nodiscard]] bool requiresRefresh() const noexcept {
+            return m_present_full_refresh;
+        }
+        [[nodiscard]] bool resetPending() const noexcept {
+            return m_grid_reset_pending;
+        }
+
+        void deferGridAcks(u64 generation);
+        [[nodiscard]] bool deferringGridAcks() const noexcept {
+            return m_deferred.has_value();
+        }
+        void resumeGridAcks(colony::ColonyDriver &driver);
+        /// True only when a matching grid was applied to the live owner.
+        [[nodiscard]] bool settleGrid(const RenderFrameResult &result, colony::ColonyDriver *driver) noexcept;
 
         [[nodiscard]] std::error_code uploadActors(TrianglePass &pass) {
             return m_actor_stage.upload(pass);

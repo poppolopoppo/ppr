@@ -77,49 +77,6 @@ namespace pP::game {
     }
 
     // ------------------------------------------------------------------
-    // presentation acknowledgments while a worker owns the driver
-    // ------------------------------------------------------------------
-
-    void CapturedWorldAcks::observe(const RenderFrameResult &result, bool &full_refresh, bool &reset_pending) noexcept {
-        if (result.m_grid_ack_seed != m_generation) {
-            return;
-        }
-
-        m_slab = std::max(m_slab, result.m_grid_slab_revision);
-        if (not result.m_grid_stage_applied or result.m_dropped or result.m_error) {
-            reset_pending = reset_pending or result.m_grid_reset_caches;
-            full_refresh = full_refresh or result.m_grid_full_refresh;
-            return;
-        }
-
-        const auto ids = result.gridAckChunkIds();
-        const auto revisions = result.gridAckRevisions();
-        const auto count = std::min(ids.size(), revisions.size());
-        for (std::size_t row = 0u; row < count; ++row) {
-            const u32 chunk = ids[row];
-            if (chunk < m_revisions.size()) {
-                m_revisions[chunk] = std::max(m_revisions[chunk], revisions[row]);
-            }
-        }
-
-        if (result.m_grid_full_refresh) {
-            full_refresh = false;
-        }
-    }
-
-    void CapturedWorldAcks::apply(colony::ColonyDriver &driver) const {
-        Array<colony::ColonyDriver::DirtyChunk> ack{};
-        for (u32 chunk = 0u; chunk < m_revisions.size(); ++chunk) {
-            if (m_revisions[chunk] != 0u) {
-                ack.push_back({{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge}, m_revisions[chunk]});
-            }
-        }
-
-        driver.ackPresentChunks(ack);
-        driver.ackSlabRevision(m_slab);
-    }
-
-    // ------------------------------------------------------------------
     // activated-world presentation acknowledgment
     // ------------------------------------------------------------------
 
@@ -422,7 +379,6 @@ namespace pP::game {
 
     void WorldSession::beginPreview(const u64 generation) {
         beginCandidate(generation);
-        m_capture_acks.emplace(generation);
         m_preview_job = true;
     }
 

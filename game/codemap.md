@@ -76,8 +76,9 @@ result by kind, sequence, job, generation and fingerprint. The sequence spans
 game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,
 staging and game picture restoration. The host frames each new preview and
 dispatches the requested submission, game start or return to play.
-`CapturedWorldAcks` collects generation-scoped
-acknowledgments while the worker holds the driver. `WorldJob::update` takes admission and
+`GamePresentation` retains matching grid acknowledgments during checkpoint
+and diagnostic capture, then applies them when the driver returns.
+`WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
 `WorldJob::checkpointJob()` identifies the last admitted job through retirement;
 rejected requests do not replace that classification.

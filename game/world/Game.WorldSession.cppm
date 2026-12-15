@@ -87,23 +87,6 @@ export namespace pP::game {
     };
 
     // ------------------------------------------------------------------
-    // presentation acknowledgments while a worker owns the driver
-    // ------------------------------------------------------------------
-
-    class CapturedWorldAcks final {
-        std::array<u64, sim::kChunkCount> m_revisions{};
-        u64 m_generation{};
-        u64 m_slab{};
-
-    public:
-        explicit CapturedWorldAcks(const u64 generation) noexcept : m_generation{generation} {
-        }
-
-        void observe(const RenderFrameResult &result, bool &full_refresh, bool &reset_pending) noexcept;
-        void apply(colony::ColonyDriver &driver) const;
-    };
-
-    // ------------------------------------------------------------------
     // activated-world presentation acknowledgment
     // ------------------------------------------------------------------
 
@@ -234,7 +217,6 @@ namespace pP::game {
         Array<std::filesystem::path> m_worldgen_roots{};
         std::string m_worldgen_profile{"frontier"};
         game::WorldUpload m_upload{};
-        std::optional<game::CapturedWorldAcks> m_capture_acks{};
         std::optional<EGridDiagnosticMode> m_preview_pending{};
         u32 m_map_size{1024u};
         EGridDiagnosticMode m_committed_preview_mode{EGridDiagnosticMode::textured};

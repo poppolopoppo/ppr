@@ -156,6 +156,7 @@ namespace demo {
                           m_tools.m_ui_state.m_temperature_max_k));
 
             m_world.beginPreview(generation);
+            m_presentation.deferGridAcks(generation);
             return {};
         }
 
@@ -195,7 +196,7 @@ namespace demo {
                               m_world.m_job and
                               not m_world.m_job->busy() and
                               not m_world.m_upload.pending() and
-                              not m_world.m_capture_acks
+                              not m_presentation.deferringGridAcks()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
@@ -210,7 +211,7 @@ namespace demo {
             const auto generation = m_session.driver()->worldGeneration();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, m_world.m_checkpoint_slot));
 
-            m_world.m_capture_acks.emplace(generation);
+            m_presentation.deferGridAcks(generation);
             m_world.m_modal = true;
             return {};
         }
@@ -475,8 +476,7 @@ namespace demo {
             m_session.m_resume_matter = not m_session.driver()->matterAttached();
             m_simulation.suspend();
 
-            m_world.m_capture_acks->apply(*m_session.driver());
-            m_world.m_capture_acks.reset();
+            m_presentation.resumeGridAcks(*m_session.driver());
             m_tools.clearControlInput();
         }
 
@@ -486,7 +486,7 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true));
 
                 const auto captured = m_world.m_job->view();
-                if (m_world.m_capture_acks and captured.m_state == colony::EWorldJobState::prepared) {
+                if (m_presentation.deferringGridAcks() and captured.m_state == colony::EWorldJobState::prepared) {
                     resumeCapturedWorld_(false);
                     m_session.driver()->setPaused(m_world.m_pause_before_job);
                     m_world.m_modal = false;
@@ -532,7 +532,8 @@ namespace demo {
             const bool header_retained = m_world.m_upload.pending(EGridWorldCommand::begin);
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true, not header_retained));
 
-            if (m_world.m_capture_acks and m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
+            if (m_presentation.deferringGridAcks() and
+                m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
                 resumeCapturedWorld_(true);
             }
 
@@ -584,10 +585,9 @@ namespace demo {
                     restoreWorldFacts_(m_world.m_transition.m_previous);
                 } else if (*step == game::ESessionWorldStep::publish) {
                     m_session.publish(*m_world.m_job);
-                    m_presentation.resetSamples();
+                    m_presentation.worldPublished();
                     m_world.m_published = true;
                     m_simulation.suspend();
-                    m_presentation.m_present_full_refresh = true;
 
                     // Ownership transfer is mandatory even when its successful
                     // operation also reports an independent transport failure.
@@ -644,7 +644,6 @@ namespace demo {
                     m_world.m_committed_preview_mode = EGridDiagnosticMode::textured;
                     m_tools.m_ui_state.m_instruction = "Inspect: click a cell to pin it in the Inspector.";
                     m_tools.m_hover = {};
-                    m_presentation.m_grid_reset_pending = false;
                     m_tools.m_dig_issued = 0u;
                     m_tools.m_observed_terrain_refusals = 0u;
                     m_tools.m_ui_state.m_terrain_refusal.clear();
@@ -709,7 +708,7 @@ namespace demo {
         [[nodiscard]] bool drawWorldModal_() {
             const bool closing = m_close_requested.load(std::memory_order_acquire);
             const bool open = m_world.m_modal or closing;
-            const auto job = m_world.m_job and m_world.m_capture_acks and m_world.m_job->checkpointJob()
+            const auto job = m_world.m_job and m_presentation.deferringGridAcks() and m_world.m_job->checkpointJob()
                                  ? m_world.m_job->view()
                                  : m_world.m_view;
             const game::ui::WorldProgressView view{
@@ -798,7 +797,7 @@ namespace demo {
                 return "Wait for the game world to be presented.";
             }
 
-            if (m_world.m_capture_acks or m_diagnostics.m_inspection_capture_requested) {
+            if (m_presentation.deferringGridAcks() or m_diagnostics.m_inspection_capture_requested) {
                 return "Wait for the world capture.";
             }
 
@@ -3793,7 +3792,7 @@ namespace demo {
                 driver.paused() or
                 not driver.matterAttached() or
                 not driver.particleView() or
-                m_presentation.m_grid_reset_pending or
+                m_presentation.resetPending() or
                 m_diagnostics.m_inspection_capture_requested or
                 m_automation.m_repro_target or
                 (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks) or
@@ -4136,7 +4135,7 @@ namespace demo {
         [[nodiscard]] bool requiresExactSample_(const colony::ColonyDriver &driver) const noexcept {
             return driver.paused() or
                    driver.matterStalled() or
-                   m_presentation.m_grid_reset_pending or
+                   m_presentation.resetPending() or
                    m_diagnostics.m_inspection_capture_requested or
                    m_automation.m_repro_target or
                    (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks);
@@ -4145,7 +4144,7 @@ namespace demo {
         [[nodiscard]] bool canReuseScene_(const colony::ColonyDriver &driver) const noexcept {
             return uncappedPresentation_() and
                    not requiresExactSample_(driver) and
-                   not m_presentation.m_present_full_refresh and
+                   not m_presentation.requiresRefresh() and
                    not m_diagnostics.m_screenshot and
                    not m_diagnostics.m_capture_exit_pending;
         }
@@ -4610,45 +4609,11 @@ namespace demo {
             if (m_diagnostics.m_worldgen_report and m_world.m_frame_presented) {
                 m_diagnostics.observeWorld(m_observation_clock->now());
             }
-            if (not m_session.driver()) {
-                if (m_world.m_capture_acks) {
-                    m_world.m_capture_acks->observe(
-                        result, m_presentation.m_present_full_refresh, m_presentation.m_grid_reset_pending);
-                }
-                return;
-            }
 
-            const bool generations_match = result.m_grid_ack_seed == m_session.driver()->worldGeneration();
-            if (generations_match and result.m_grid_slab_revision != 0u) {
-                m_session.driver()->ackSlabRevision(result.m_grid_slab_revision);
-            }
-
-            if (result.m_grid_stage_applied and not result.m_dropped and not result.m_error) {
-                // Ack + full-refresh clear ride ONLY the genuine world
-                // generation: a stale result (previous world) can never
-                // clear or ack current state.
-                if (generations_match) {
-                    m_session.driver()->ackPresentChunks(result.gridAckChunkIds(), result.gridAckRevisions());
-                    if (m_automation.m_worldgen_acceptance and result.m_presented) {
-                        m_automation.m_acceptance.noteApplied(*m_session.driver());
-                    }
-
-                    if (result.m_grid_full_refresh) {
-                        m_presentation.m_present_full_refresh = false;
-                    }
-                }
-                return;
-            }
-            if (generations_match) {
-                // Non-applied outcome re-arms this world's flags for the
-                // retry; a stale (foreign-generation) result must never
-                // resurrect flags the current world never had armed.
-                if (result.m_grid_reset_caches and not result.m_grid_staging_applied) {
-                    m_presentation.m_grid_reset_pending = true;
-                }
-                if (result.m_grid_full_refresh) {
-                    m_presentation.m_present_full_refresh = true;
-                }
+            if (m_presentation.settleGrid(result, m_session.driver()) and
+                m_automation.m_worldgen_acceptance and
+                result.m_presented) {
+                m_automation.m_acceptance.noteApplied(*m_session.driver());
             }
         }
 

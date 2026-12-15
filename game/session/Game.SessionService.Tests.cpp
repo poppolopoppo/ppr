@@ -695,6 +695,65 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not canCapturePlayableSessionFrame(facts, false, false));
     };
 
+    PPR_UNIT_TEST (grid_consumption_matches_generation_and_defers_receipts_until_driver_return) {
+        colony::test_fixture::AuthoredFixture authored{false, 1024u};
+        colony::ColonyDriver driver;
+        PPR_TEST_ASSERT(
+            not authored.initialize(driver, {.m_seed = 42u, .m_world_generation = 7u, .m_world_edge = 1024u}));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not driver.shutdown());
+        };
+
+        driver.setPaused(true);
+        for (const u32 x: {10u, 200u}) {
+            PPR_TEST_ASSERT(not driver.grid().setCell({x, 10u}, sim::Cell{.m_element = 1u, .m_temperature = 293.0f}));
+            PPR_TEST_ASSERT(not driver.requestDig({x, 10u}, 1u, 1u));
+            PPR_TEST_ASSERT(not driver.update(std::chrono::milliseconds{16}));
+        }
+        PPR_TEST_ASSERT(driver.presentEditsCapture().size() == 2u);
+        const auto first = driver.presentEditsCapture().front();
+        const auto second = driver.presentEditsCapture().back();
+
+        GamePresentation presentation;
+        presentation.worldPublished();
+        RenderFrameResult result{};
+        result.m_grid_ack_seed = 6u;
+        result.m_grid_stage_applied = true;
+        result.m_grid_full_refresh = true;
+        result.m_receipt = makeReceipt(sim::chunkIndexOf(first.m_pos), first.m_revision);
+        PPR_TEST_ASSERT(not presentation.settleGrid(result, &driver));
+        PPR_TEST_ASSERT(presentation.requiresRefresh() and driver.presentEditsCapture().size() == 2u);
+
+        result.m_grid_ack_seed = 7u;
+        result.m_dropped = true;
+        result.m_grid_reset_caches = true;
+        result.m_grid_staging_applied = true;
+        PPR_TEST_ASSERT(not presentation.settleGrid(result, &driver));
+        PPR_TEST_ASSERT(not presentation.resetPending() and driver.presentEditsCapture().size() == 2u);
+
+        result.m_dropped = false;
+        presentation.deferGridAcks(driver.worldGeneration());
+        PPR_TEST_ASSERT(not presentation.settleGrid(result, nullptr));
+        PPR_TEST_ASSERT(not presentation.requiresRefresh() and driver.presentEditsCapture().size() == 2u);
+
+        result.m_receipt = makeReceipt(sim::chunkIndexOf(second.m_pos), second.m_revision);
+        result.m_grid_ack_seed = 6u;
+        result.m_error = std::make_error_code(std::errc::io_error);
+        PPR_TEST_ASSERT(not presentation.settleGrid(result, nullptr));
+        PPR_TEST_ASSERT(not presentation.requiresRefresh() and not presentation.resetPending());
+
+        result.m_grid_ack_seed = 7u;
+        PPR_TEST_ASSERT(not presentation.settleGrid(result, nullptr));
+        PPR_TEST_ASSERT(presentation.requiresRefresh() and presentation.resetPending());
+        presentation.resumeGridAcks(driver);
+        PPR_TEST_ASSERT(not presentation.deferringGridAcks() and driver.presentEditsCapture().size() == 1u);
+        PPR_TEST_ASSERT(driver.presentEditsCapture().front().m_pos == second.m_pos);
+
+        result.m_error.clear();
+        PPR_TEST_ASSERT(presentation.settleGrid(result, &driver));
+        PPR_TEST_ASSERT(not presentation.requiresRefresh() and driver.presentEditsCapture().empty());
+    };
+
     PPR_UNIT_TEST (retained_presentation_matches_current_activation_without_consuming_staging) {
         constexpr GridWorldIdentity requested{17u, 7u, 101u};
         constexpr u64 epoch = 23u;
@@ -1866,6 +1925,7 @@ namespace pP::game::tests {
             detail::session_pacing_batches_game_time_and_excludes_paused_time,
             detail::retained_workshop_selection_follows_bundle_authority,
             detail::playable_capture_waits_for_first_present_ack_and_closed_progress,
+            detail::grid_consumption_matches_generation_and_defers_receipts_until_driver_return,
             detail::retained_presentation_matches_current_activation_without_consuming_staging,
             detail::world_transition_cancel_before_preparation_restores_the_retained_pause,
             detail::world_transition_admission_freezes_selection_and_cancellation_cannot_roll_back,

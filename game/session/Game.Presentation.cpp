@@ -397,8 +397,81 @@ namespace pP::game {
     }
 
     // ------------------------------------------------------------------
-    // Stage a replaceable scene at joint release
+    // Grid consumption while the live owner is present or frozen for capture
     // ------------------------------------------------------------------
+
+    void GamePresentation::DeferredAcks::retain(const RenderFrameResult &result) noexcept {
+        const auto ids = result.gridAckChunkIds();
+        const auto revisions = result.gridAckRevisions();
+        const auto count = std::min(ids.size(), revisions.size());
+        for (std::size_t row = 0u; row < count; ++row) {
+            const u32 chunk = ids[row];
+            if (chunk < m_revisions.size()) {
+                m_revisions[chunk] = std::max(m_revisions[chunk], revisions[row]);
+            }
+        }
+    }
+
+    void GamePresentation::DeferredAcks::apply(colony::ColonyDriver &driver) const {
+        Array<colony::ColonyDriver::DirtyChunk> ack{};
+        for (u32 chunk = 0u; chunk < m_revisions.size(); ++chunk) {
+            if (m_revisions[chunk] != 0u) {
+                ack.push_back({{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge}, m_revisions[chunk]});
+            }
+        }
+
+        driver.ackPresentChunks(ack);
+        driver.ackSlabRevision(m_slab);
+    }
+
+    void GamePresentation::deferGridAcks(const u64 generation) {
+        PPR_ASSERT(not m_deferred);
+        m_deferred.emplace().m_generation = generation;
+    }
+
+    void GamePresentation::resumeGridAcks(colony::ColonyDriver &driver) {
+        PPR_ASSERT(m_deferred and m_deferred->m_generation == driver.worldGeneration());
+        m_deferred->apply(driver);
+        m_deferred.reset();
+    }
+
+    bool GamePresentation::settleGrid(const RenderFrameResult &result, colony::ColonyDriver *const driver) noexcept {
+        if (not driver and not m_deferred) {
+            return false;
+        }
+
+        const auto generation = driver ? driver->worldGeneration() : m_deferred->m_generation;
+        if (result.m_grid_ack_seed != generation) {
+            return false;
+        }
+
+        // Slab progress is independent of complete atlas publication.
+        if (not driver) {
+            m_deferred->m_slab = std::max(m_deferred->m_slab, result.m_grid_slab_revision);
+        } else if (result.m_grid_slab_revision != 0u) {
+            driver->ackSlabRevision(result.m_grid_slab_revision);
+        }
+
+        const bool applied = result.m_grid_stage_applied and not result.m_dropped and not result.m_error;
+        if (result.m_grid_full_refresh) {
+            m_present_full_refresh = not applied;
+        }
+        if (not applied) {
+            // A frozen owner retries the entire reset on return.
+            if (result.m_grid_reset_caches and (not driver or not result.m_grid_staging_applied)) {
+                m_grid_reset_pending = true;
+            }
+            return false;
+        }
+
+        if (not driver) {
+            m_deferred->retain(result);
+            return false;
+        }
+
+        driver->ackPresentChunks(result.gridAckChunkIds(), result.gridAckRevisions());
+        return true;
+    }
 
     PPR_DEFINE_LOG_CATEGORY(SceneStage, info, none)
 
