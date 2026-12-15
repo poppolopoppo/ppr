@@ -527,7 +527,9 @@ export namespace pP {
         static const InputKey gamepad_start;
         static const InputKey gamepad_back;
     };
+}
 
+namespace pP {
     // ------------------------------------------------------------------
     // input value
     // ------------------------------------------------------------------
@@ -540,15 +542,17 @@ export namespace pP {
         };
     }
 
-    using InputDigital = Numeric<bool, InputKey>;
-    using InputAxis1D = details::input_value<float>;
-    using InputAxis2D = details::input_value<float2>;
-    using InputAxis3D = details::input_value<float3>;
+    export using InputDigital = Numeric<bool, InputKey>;
+    export using InputAxis1D = details::input_value<float>;
+    export using InputAxis2D = details::input_value<float2>;
+    export using InputAxis3D = details::input_value<float3>;
 
     namespace details {
         using InputValueVariant = std::variant<InputDigital, InputAxis1D, InputAxis2D, InputAxis3D>;
     }
+}
 
+export namespace pP {
     struct InputValue;
     [[nodiscard]] hash_t hashValue(const InputValue &value) noexcept;
     [[nodiscard]] opaque::Value opaqueValue(const InputValue &value) noexcept;

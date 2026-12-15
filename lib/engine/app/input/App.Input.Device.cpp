@@ -3,6 +3,7 @@ module;
 module engine.app;
 
 import :input.device;
+import :input.key;
 import :input.listener;
 
 import engine.core;
