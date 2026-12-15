@@ -140,7 +140,9 @@ export namespace pP::game {
         void observe(const RenderFrameResult &result);
         void publishMain(const u64 frame, const float total, const std::span<const float> phases) noexcept;
     };
+}
 
+namespace pP::game {
     // ------------------------------------------------------------------
     // Runtime observations and capture ownership
     // ------------------------------------------------------------------

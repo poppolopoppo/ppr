@@ -5,7 +5,9 @@ module;
 
 module game.application;
 
+import :diagnostics;
 import :world_acceptance;
+import :world_session;
 import engine.app;
 import engine.core;
 import engine.asset;

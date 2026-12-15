@@ -24,9 +24,6 @@ namespace pP::game {
 
         [[nodiscard]] std::error_code checkSource(const colony::ColonyDriver *driver, TimePoint now) const;
     };
-}
-
-export namespace pP::game {
 
     // ------------------------------------------------------------------
     // Joint world generation and presentation acceptance

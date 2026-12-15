@@ -163,7 +163,9 @@ export namespace pP::game {
     [[nodiscard]] Expected<ESessionWorldStep> advanceSessionWorldTransition(
         SessionWorldTransition &transition, colony::ColonyDriver *current, colony::ColonyDriver *candidate,
         colony::MatterRuntime &runtime, const SessionWorldTransitionInput &input);
+}
 
+namespace pP::game {
     // ------------------------------------------------------------------
     // Replacement jobs and workshop restoration
     // ------------------------------------------------------------------
