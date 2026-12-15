@@ -403,6 +403,37 @@ namespace pP::game {
             session.driver() and session.driver()->paused()};
     }
 
+    std::optional<u64> WorldSession::bindGrid(
+        colony::ColonyDriver &driver, const WorldBoundary boundary, GridStagedFrame &stage) const noexcept {
+        if (not stage.m_retain_content) {
+            const auto *const live = liveInput(stage.m_offer);
+            if (live and
+                stage.m_ack_seed == driver.worldGeneration() and
+                live->m_boundary == driver.releasedBoundary()) {
+                return driver.lastCoverageRevision();
+            }
+            return std::nullopt;
+        }
+
+        // A held picture carries no lease from the current driver.
+        if (stage.m_particle_presentation == EParticlePresentation::held) {
+            return std::nullopt;
+        }
+        if (driver.matterAttached()) {
+            stage.m_offer = WorldOffer::live(boundary);
+        }
+
+        const auto world = identity();
+        const bool resident = m_published and m_candidate_activated;
+        if (resident or world.m_job_id == 0u) {
+            driver.bindParticlePresentation(world);
+        }
+        if (resident or not m_workshop_open or awaitingWorkshopPicture()) {
+            stage.m_gpu_particles = driver.particleView();
+        }
+        return std::nullopt;
+    }
+
     std::error_code WorldSession::settlePresentation(
         const RenderFrameResult &frame, const u64 reservation_epoch, GameSession &session) {
         if (not frame.m_presented or

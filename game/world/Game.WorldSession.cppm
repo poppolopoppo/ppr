@@ -280,9 +280,9 @@ namespace pP::game {
         [[nodiscard]] bool ownsDriverService() const noexcept {
             return sessionTransitionOwnsDriverService(m_transition);
         }
-        [[nodiscard]] bool residentPublished() const noexcept {
-            return m_published and m_candidate_activated;
-        }
+        /// Bind resident particles for retained stages; only a matching live release carries coverage.
+        [[nodiscard]] std::optional<u64> bindGrid(
+            colony::ColonyDriver &driver, WorldBoundary boundary, GridStagedFrame &stage) const noexcept;
         [[nodiscard]] ui::WorldProgressView progress(bool closing, bool deferring_grid) const;
         [[nodiscard]] bool matchesJob(u64 id) const noexcept {
             return m_job and m_job->view().m_id == id;

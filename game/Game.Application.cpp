@@ -279,21 +279,46 @@ namespace demo {
         }
 
 
+        void submitWriterGrid_(const colony::ColonyDriver &driver, const bool allow_snapshot) {
+            FrameOffer offer{NoWorldScreen{ENoWorldReason::loading}};
+            if (const auto writer = m_session.worldWriterTicket()) {
+                const bool stalled = driver.matterStalled();
+                if (allow_snapshot and
+                    not stalled and
+                    driver.physicsPending() and
+                    m_presentation.take(
+                        *writer, gridStageForProvisioning(), beginTriangleStage(),
+                        canReuseScene_(driver) and renderLane() ? renderLane()->releasedRedrawPermit(*writer)
+                                                                : std::nullopt)) {
+                    return;
+                }
+
+                const auto world = stalled ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
+                                           : sealedWorldOffer(*writer);
+                if (m_world.visible() or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
+                    offer = world;
+                }
+            }
+
+            auto &retained = beginGridStage();
+            retained.m_offer = offer;
+            super_t::submitGridStage(std::move(retained));
+        }
+
         void submitSessionGridStage_(GridStagedFrame stage) {
-            const auto boundary = m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt;
-            const bool particle_held = stage.m_particle_presentation == EParticlePresentation::held;
+            auto *const driver = m_session.driver();
+            const auto boundary = driver ? driver->presentationBoundary() : std::nullopt;
             const bool returning = m_world.awaitingWorkshopPicture();
             if (m_world.m_workshop_open and not m_world.generatingWorkshopGame() and not returning) {
                 if (m_world.activationPending() or m_world.returningFromWorkshop()) {
                     stage.m_offer = NoWorldScreen{ENoWorldReason::ui_screen};
-                } else if (m_world.m_workshop_displayed and
-                           (not m_session.driver() or not m_session.driver()->matterAttached())) {
+                } else if (m_world.m_workshop_displayed and (not driver or not driver->matterAttached())) {
                     // Preview activation follows capture and detachment of
                     // the game driver. The renderer now owns this world.
                     stage.m_offer = WorldOffer::live(editorBoundary_());
-                } else if (not m_world.m_workshop_displayed and boundary and m_session.driver()->matterAttached()) {
+                } else if (not m_world.m_workshop_displayed and boundary and driver->matterAttached()) {
                     stage.m_offer = WorldOffer::live(*boundary);
-                    if (not particle_held) {
+                    if (stage.m_particle_presentation != EParticlePresentation::held) {
                         stage.m_gpu_particles = game::selectWorkshopRetainedParticles(
                             m_world.m_workshop_game_particles, m_world.m_workshop_game_facts.m_world,
                             stage.m_retain_content, m_world.m_workshop_open, m_world.m_workshop_displayed,
@@ -310,56 +335,18 @@ namespace demo {
             // An admitted activation may already have changed the bundle before
             // its ACK arrives. Never feed the old world's view into that bundle.
             if (not m_world.canSelectView() or
-                not m_session.driver() or
-                (m_world.m_workshop_open and
-                    (m_world.activationPending() or not m_session.driver()->matterAttached()))) {
+                not driver or
+                (m_world.m_workshop_open and (m_world.activationPending() or not driver->matterAttached()))) {
                 super_t::submitGridStage(GridStagedFrame{.m_offer = NoWorldScreen{ENoWorldReason::loading}});
                 return;
             }
 
-            if (m_session.driver() and not boundary) {
-                FrameOffer offer{NoWorldScreen{ENoWorldReason::loading}};
-                if (const auto writer = m_session.worldWriterTicket()) {
-                    const auto world = m_session.driver()->matterStalled()
-                                           ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
-                                           : sealedWorldOffer(*writer);
-
-                    if (m_world.visible() or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
-                        offer = world;
-                    }
-                }
-
-                auto &retained = beginGridStage();
-                retained.m_offer = offer;
-                super_t::submitGridStage(std::move(retained));
+            if (not boundary) {
+                submitWriterGrid_(*driver, false);
                 return;
             }
 
-            // A held packet carries no particle lease. Keep the driver's
-            // current lease out of those stages.
-            if (stage.m_retain_content and not particle_held) {
-                if (m_session.driver()->matterAttached()) {
-                    stage.m_offer = WorldOffer::live(*boundary);
-                }
-
-                if (m_world.residentPublished() or m_world.identity().m_job_id == 0u) {
-                    m_session.driver()->bindParticlePresentation(m_world.identity());
-                }
-
-                if (not m_world.m_workshop_open or returning or m_world.residentPublished()) {
-                    stage.m_gpu_particles = m_session.driver()->particleView();
-                }
-            }
-
-            std::optional<u64> coverage_revision;
-            const auto *const live = liveInput(stage.m_offer);
-            if (not stage.m_retain_content and
-                stage.m_ack_seed == m_session.driver()->worldGeneration() and
-                live and
-                live->m_boundary == m_session.driver()->releasedBoundary()) {
-                coverage_revision = m_session.driver()->lastCoverageRevision();
-            }
-
+            const auto coverage_revision = m_world.bindGrid(*driver, *boundary, stage);
             super_t::submitGridStage(std::move(stage), coverage_revision);
         }
 
@@ -4054,29 +4041,24 @@ namespace demo {
             }
 
             const auto boundary = driver->presentationBoundary();
-            const bool reuse = canReuseScene_(*driver);
-            if (not boundary) {
-                const auto writer = m_session.worldWriterTicket();
-                auto &grid = gridStageForProvisioning();
-                if (not writer or
-                    not driver->physicsPending() or
-                    driver->matterStalled() or
-                    not m_presentation.take(
-                        *writer, grid, beginTriangleStage(),
-                        reuse and renderLane() ? renderLane()->releasedRedrawPermit(*writer) : std::nullopt)) {
-                    submitSessionGridStage_({});
-                }
-
+            const auto drawRetained = [&]() -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}, false));
-                return {};
+                return drawPanel_({}, false);
+            };
+            if (not boundary) {
+                if (m_world.canSelectView()) {
+                    submitWriterGrid_(*driver, true);
+                } else {
+                    super_t::submitGridStage({.m_offer = NoWorldScreen{ENoWorldReason::loading}});
+                }
+                return drawRetained();
             }
 
             auto &frame_stage = beginGridStage();
-            if (m_presentation.stageOverlap(getFrameIndex(), *boundary, frame_stage, not reuse, *getMainCamera())) {
+            if (m_presentation.stageOverlap(
+                    getFrameIndex(), *boundary, frame_stage, not canReuseScene_(*driver), *getMainCamera())) {
                 super_t::submitGridStage(std::move(frame_stage));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
-                return drawPanel_({}, false);
+                return drawRetained();
             }
 
             // Capture the readable initial install or latest release, with its
