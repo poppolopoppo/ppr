@@ -72,7 +72,7 @@ namespace pP::game {
     Expected<WorldAcceptance::Action> WorldAcceptance::advance(
         const ITimerClock &clock, const TimePoint started, colony::ColonyDriver *const ready,
         const safe_ptr<PanCameraController> camera, const std::optional<GridPassObservations> &observations,
-        const u32 requested_scale) {
+        const u32 requested_scale, const EGridDiagnosticMode committed_mode) {
         if (complete()) {
             return Action::none;
         }
@@ -84,6 +84,11 @@ namespace pP::game {
         }
         if (not camera) {
             return std::unexpected{std::make_error_code(std::errc::not_connected)};
+        }
+
+        if ((m_acceptance_phase == AcceptancePhase::biome and committed_mode != EGridDiagnosticMode::biome) or
+            (m_acceptance_phase == AcceptancePhase::textured and committed_mode != EGridDiagnosticMode::textured)) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldAcceptanceLog, std::errc::state_not_recoverable);
         }
 
         return Turn{*this, clock, *ready, *camera, observations, requested_scale}.run();

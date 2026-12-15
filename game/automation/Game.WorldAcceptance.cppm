@@ -94,7 +94,7 @@ namespace pP::game {
         [[nodiscard]] Expected<Action> advance(
             const ITimerClock &clock, TimePoint started, colony::ColonyDriver *ready,
             safe_ptr<PanCameraController> camera, const std::optional<GridPassObservations> &observations,
-            u32 requested_scale);
+            u32 requested_scale, EGridDiagnosticMode committed_mode);
     };
 
     // ------------------------------------------------------------------

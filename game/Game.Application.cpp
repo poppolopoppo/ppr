@@ -125,7 +125,8 @@ namespace demo {
                                not m_world.m_upload.pending();
             const auto action = m_automation.m_acceptance.advance(
                 *m_observation_clock, m_diagnostics.startedAt(), ready ? m_session.driver() : nullptr,
-                m_tools.m_pan_controller, renderDiagnostics().m_grid_observations, m_tools.m_ui_state.m_pixel_scale);
+                m_tools.m_pan_controller, renderDiagnostics().m_grid_observations, m_tools.m_ui_state.m_pixel_scale,
+                m_world.m_committed_preview.m_mode);
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
 
             using Action = game::WorldAcceptance::Action;
@@ -149,12 +150,12 @@ namespace demo {
             cancelToolGesture_();
 
             const auto generation = m_session.driver()->worldGeneration();
+            const game::WorldSession::Preview preview{
+                mode, m_tools.m_ui_state.m_temperature_min_k, m_tools.m_ui_state.m_temperature_max_k};
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_session.preview(
-                          *m_world.m_job, mode, m_tools.m_ui_state.m_temperature_min_k,
-                          m_tools.m_ui_state.m_temperature_max_k));
+                Demo, m_session.preview(*m_world.m_job, preview.m_mode, preview.m_minimum, preview.m_maximum));
 
-            m_world.beginPreview(generation);
+            m_world.beginPreview(generation, preview);
             m_presentation.deferGridAcks(generation);
             return {};
         }
@@ -490,8 +491,7 @@ namespace demo {
                 m_tools.m_ui_state.m_pinned.reset();
                 m_tools.m_ui_state.m_build_menu_open = false;
                 m_tools.m_ui_state.m_notice = {};
-                m_tools.m_ui_state.m_preview_mode = EGridDiagnosticMode::textured;
-                m_world.m_committed_preview_mode = EGridDiagnosticMode::textured;
+                m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
                 m_tools.m_ui_state.m_instruction = "Inspect: click a cell to pin it in the Inspector.";
                 m_tools.m_hover = {};
                 m_tools.m_dig_issued = 0u;
@@ -500,13 +500,8 @@ namespace demo {
                 if (edit_terrain) {
                     selectTool_(m_tools.m_ui_state.m_terrain_tool);
                 }
-            } else if (m_world.m_preview_job and m_world.m_candidate_activated and not m_world.m_published) {
-                m_world.m_job->commitPublication();
-                m_world.m_committed_preview_mode = m_tools.m_ui_state.m_preview_mode;
-                m_world.m_committed_temperature_min_k = m_tools.m_ui_state.m_temperature_min_k;
-                m_world.m_committed_temperature_max_k = m_tools.m_ui_state.m_temperature_max_k;
-                m_world.m_job->retire({});
-                m_world.m_published = true;
+            } else if (turn->m_preview_published) {
+                m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
             }
 
             m_world.queueCandidate(view.m_state == colony::EWorldJobState::prepared, allow_preparation);
@@ -531,17 +526,17 @@ namespace demo {
                     if (m_world.m_preview_job) {
                         m_session.restoreCapturePause();
                         m_tools.clearControlInput();
-                        m_world.m_preview_job = false;
+                        m_world.m_preview_job.reset();
                     }
                 } else if (m_session.driver() and m_world.consumeFailure(view)) {
                     if (m_world.m_preview_job) {
-                        m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview_mode;
-                        m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_temperature_min_k;
-                        m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_temperature_max_k;
+                        m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
+                        m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_preview.m_minimum;
+                        m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_preview.m_maximum;
                         m_session.restoreCapturePause();
                     }
 
-                    m_world.m_preview_job = false;
+                    m_world.m_preview_job.reset();
                     m_world.m_modal = false;
                     if (view.m_error == std::errc::operation_canceled) {
                         m_tools.setStatus("World preparation cancelled; current world retained.");
@@ -2982,8 +2977,8 @@ namespace demo {
             if (m_session.driver() and not m_world.m_documents.exiting()) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     Demo, m_session.preview(
-                              *m_world.m_job, m_world.m_committed_preview_mode, m_world.m_committed_temperature_min_k,
-                              m_world.m_committed_temperature_max_k));
+                              *m_world.m_job, m_world.m_committed_preview.m_mode, m_world.m_committed_preview.m_minimum,
+                              m_world.m_committed_preview.m_maximum));
                 m_world.m_workshop_capturing = true;
             }
 
@@ -3519,7 +3514,7 @@ namespace demo {
             return super_t::render();
         }
         [[nodiscard]] colony::ETerrainPresentation liveTerrainMode_() const noexcept {
-            return m_world.m_committed_preview_mode == EGridDiagnosticMode::textured
+            return m_world.m_committed_preview.m_mode == EGridDiagnosticMode::textured
                        ? colony::ETerrainPresentation::slab
                        : colony::ETerrainPresentation::tiles;
         }

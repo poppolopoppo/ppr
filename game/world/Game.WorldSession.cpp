@@ -414,9 +414,9 @@ namespace pP::game {
         m_frame_presented = false;
     }
 
-    void WorldSession::beginPreview(const u64 generation) {
+    void WorldSession::beginPreview(const u64 generation, const Preview preview) {
         beginCandidate(generation);
-        m_preview_job = true;
+        m_preview_job = preview;
     }
 
     std::error_code WorldSession::requestReplacement(
@@ -657,6 +657,14 @@ namespace pP::game {
         }
 
         if (m_preview_job) {
+            if (m_candidate_activated and not m_published) {
+                m_job->commitPublication();
+                m_committed_preview = *m_preview_job;
+                m_job->retire({});
+                m_published = true;
+                return CandidateTurn{.m_job = view, .m_preview_published = true};
+            }
+
             return CandidateTurn{view};
         }
 
@@ -796,6 +804,7 @@ namespace pP::game {
 
     bool WorldSession::driverPublished() {
         m_published = true;
+        m_committed_preview.m_mode = EGridDiagnosticMode::textured;
         if (m_workshop_game_phase != WorkshopGamePhase::generating) {
             return false;
         }

@@ -215,9 +215,13 @@ namespace pP::game {
         game::WorldUpload m_upload{};
         std::optional<EGridDiagnosticMode> m_preview_pending{};
         u32 m_map_size{1024u};
-        EGridDiagnosticMode m_committed_preview_mode{EGridDiagnosticMode::textured};
-        float m_committed_temperature_min_k{200.0f};
-        float m_committed_temperature_max_k{400.0f};
+        struct Preview {
+            EGridDiagnosticMode m_mode{EGridDiagnosticMode::textured};
+            float m_minimum{200.0f};
+            float m_maximum{400.0f};
+        };
+        Preview m_committed_preview{};
+        std::optional<Preview> m_preview_job{};
 
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
@@ -239,7 +243,6 @@ namespace pP::game {
         bool m_published{};
         bool m_frame_presented{};
         bool m_candidate_activated{};
-        bool m_preview_job{};
         bool m_workshop_edit_terrain{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
             m_workshop_closing{};
@@ -270,7 +273,7 @@ namespace pP::game {
         [[nodiscard]] std::error_code settlePresentation(
             const RenderFrameResult &frame, u64 reservation_epoch, colony::ColonyDriver *current,
             colony::MatterRuntime &runtime);
-        void beginPreview(u64 generation);
+        void beginPreview(u64 generation, Preview preview);
         [[nodiscard]] std::error_code requestReplacement(
             u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
             colony::WorldJob::Prepare recover);
@@ -280,6 +283,7 @@ namespace pP::game {
         struct CandidateTurn {
             colony::WorldJobView m_job{};
             ESessionWorldStep m_step{};
+            bool m_preview_published{};
         };
 
         void cancelCandidate() noexcept;
