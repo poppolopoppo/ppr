@@ -89,6 +89,23 @@ namespace pP::tests::detail::harness {
         PPR_TEST_ASSERT(recorder.m_location.line() == line);
     };
 
+    PPR_UNIT_TEST (normal_return_from_crash_probe_is_success_in_child) {
+        const auto suite = UnitTest::Named("suite") / [](UnitTest::IRun &run) {
+            run.recurse(UnitTest::Named("returns", {UnitTest::expect_crash}) / [](UnitTest::IRun &) {});
+        };
+
+        bool failed = false;
+        const auto record = [&](const UnitTest::IRun &, const char *, const std::source_location &) { failed = true; };
+
+        UnitTest::Context child{};
+        child.markAsChildRun();
+        child.m_fail_with.emplace(record);
+        UnitTest::run(child, suite);
+
+        PPR_TEST_ASSERT(child.numExecuted() == 1u);
+        PPR_TEST_ASSERT(not failed);
+    };
+
     PPR_UNIT_TEST (defaults_match_legacy) {
         Diagnostics diagnostics{};
         auto parsed = parse({}, diagnostics);
@@ -299,6 +316,7 @@ namespace pP::tests {
     const UnitTest test_harness = UnitTest::Named("test_harness") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::harness::defaults_match_legacy,
+            detail::harness::normal_return_from_crash_probe_is_success_in_child,
             detail::harness::legacy_selection_flags,
             detail::harness::skip_filter_forms,
             detail::harness::skip_filter_is_subtree_only,

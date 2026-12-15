@@ -284,7 +284,10 @@ namespace pP {
                 run.failWith(failure_message.empty() ? "test failed" : failure_message.c_str());
             }
         } else {
-            if (isExpectedToFail()) {
+            // Only the parent interprets a forked test's exit status. Turning
+            // a normal child return into failure would look like a crash.
+            const bool child = (m_flags & fork) != none and impl.m_context.isChildRun();
+            if (isExpectedToFail() and not child) {
                 run.failWith("test succeeded, but it was expected to fail");
             } else if (impl.m_status == pass) {
                 run.success();
