@@ -1,5 +1,6 @@
 module;
 #include "pP/Macros.h"
+#include <cerrno>
 
 module game.application;
 import engine.app;
@@ -39,14 +40,26 @@ namespace demo {
         double m_cell_metres{};
     };
 
-    [[nodiscard]] std::error_code writeLiveMatterSnapshot(
-        const std::filesystem::path &path, const colony::MatterState &state) {
-        std::ofstream stream{path, std::ios::binary | std::ios::trunc};
-        if (not stream)
-            return std::make_error_code(std::errc::no_such_file_or_directory);
+    static_assert(sizeof(LiveMatterHeader) == 40u);
 
-        // The GPU row mirror can be empty between readbacks; the physical
-        // records are the retained solver inventory and are always available.
+    [[nodiscard]] std::error_code writeReproCapture(
+        const std::filesystem::path &path, const SurfaceFramePixels &pixels, const colony::ColonyDriver *const driver) {
+        auto sidecar = path;
+        sidecar.replace_extension(".pprbasin");
+        PPR_RETURN_ERROR_ON_FAIL(
+            Demo, sidecar != path ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        // Both destinations are evidence. Exclusive creation also rejects aliases
+        // through a pre-existing hard link or symlink before truncating either.
+        PPR_RETURN_ERROR_ON_FAIL(Demo, writeSurfacePng(pixels, path, ESurfacePngWriteMode::exclusive));
+
+        const auto *const snapshot = driver ? driver->matterState() : nullptr;
+        PPR_RETURN_ERROR_ON_FAIL(
+            Demo, snapshot and snapshot->m_particles.size() == snapshot->m_records.size()
+                      ? std::error_code{}
+                      : std::make_error_code(std::errc::state_not_recoverable));
+
+        const auto &state = *snapshot;
         const LiveMatterHeader header{
             .m_gpu_count = static_cast<u32>(state.m_particles.size()),
             .m_record_count = static_cast<u32>(state.m_records.size()),
@@ -54,6 +67,15 @@ namespace demo {
             .m_record_row_size = static_cast<u32>(sizeof(sim::MatterParticle)),
             .m_world_edge = state.m_world_edge,
             .m_cell_metres = state.m_cell_metres};
+        const auto streamError = [] {
+            return errno ? std::error_code{errno, std::generic_category()} : std::make_error_code(std::errc::io_error);
+        };
+
+        errno = 0;
+        std::ofstream stream{sidecar, std::ios::binary | std::ios::noreplace};
+        PPR_RETURN_ERROR_ON_FAIL(Demo, stream ? std::error_code{} : streamError());
+
+        errno = 0;
         stream.write(reinterpret_cast<const char *>(&header), sizeof(header));
         stream.write(
             reinterpret_cast<const char *>(state.m_particles.data()),
@@ -61,8 +83,22 @@ namespace demo {
         stream.write(
             reinterpret_cast<const char *>(state.m_records.data()),
             static_cast<std::streamsize>(state.m_records.size() * sizeof(sim::MatterParticle)));
-        if (not stream)
-            return std::make_error_code(std::errc::io_error);
+        stream.flush();
+        const auto write_error = stream ? std::error_code{} : streamError();
+
+        errno = 0;
+        stream.close();
+        const auto error = write_error ? write_error : (stream ? std::error_code{} : streamError());
+        if (error) {
+            std::error_code removal{};
+            std::filesystem::remove(sidecar, removal);
+            if (removal) {
+                PPR_LOG(Demo, error, "incomplete repro sidecar removal failed", {{"error", removal.message()}});
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Demo, error);
+        }
+
         return {};
     }
 

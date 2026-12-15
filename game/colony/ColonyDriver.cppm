@@ -701,12 +701,6 @@ export namespace pP::colony {
         [[nodiscard]] u32 matterStallCount() const noexcept;
         [[nodiscard]] const MatterState *matterState() const noexcept;
 
-        /// Diagnostic-only view of the live GPU row state. Unlike matterState()
-        /// this does not require the CPU reconstruction snapshot to be current;
-        /// the rows are the exact state the renderer last received.
-        [[nodiscard]] const MatterState *liveMatterState() const noexcept {
-            return m_matter ? &*m_matter : nullptr;
-        }
         [[nodiscard]] std::optional<GridParticleGpuView> particleView() const noexcept;
         [[nodiscard]] std::shared_ptr<const MatterPhysicalLedger> particlePhysicalLedger() const noexcept;
         /// Game adapter binds the acknowledged presentation bundle to the

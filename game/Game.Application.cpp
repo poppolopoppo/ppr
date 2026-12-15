@@ -52,8 +52,8 @@ namespace demo {
     // ------------------------------------------------------------------
 
     [[nodiscard]] int runWorldgenValidation(const game::GameSettings &settings);
-    [[nodiscard]] std::error_code writeLiveMatterSnapshot(
-        const std::filesystem::path &path, const colony::MatterState &state);
+    [[nodiscard]] std::error_code writeReproCapture(
+        const std::filesystem::path &path, const SurfaceFramePixels &pixels, const colony::ColonyDriver *driver);
 
     // ------------------------------------------------------------------
     // interactive editor
@@ -4630,20 +4630,6 @@ namespace demo {
 
                 getTimerManager().scheduleAfter(
                     m_automation.m_auto_exit_seconds.value(), [&](const TimePoint) -> std::error_code {
-                        const auto *const prepared = m_session.driver() ? m_session.driver()->preparedWorld() : nullptr;
-                        if (prepared != nullptr and colony::isLightingLabProfile(prepared->descriptor().m_profile)) {
-                            // Take one demand snapshot so the live-matter companion
-                            // records the presented state rather than the last
-                            // CPU mirror, then exit after the readback settles.
-                            m_session.driver()->setPaused(true);
-                            m_diagnostics.m_inspection_capture_requested = true;
-                            getTimerManager().scheduleAfter(TimeDuration{8.0}, [&](const TimePoint) -> std::error_code {
-                                requestExit();
-                                return default_value_v;
-                            });
-                            return default_value_v;
-                        }
-
                         requestExit();
                         return default_value_v;
                     });
@@ -4795,20 +4781,12 @@ namespace demo {
                 (not result.m_presented or result.m_dropped or result.m_error or not result.m_surface_pixels)) {
                 capture_error = std::make_error_code(std::errc::state_not_recoverable);
             }
-            if (not capture_error) {
-                capture_error = writeSurfacePng(*result.m_surface_pixels, *m_diagnostics.m_capture_frame_path);
 
-                // Best-effort companion snapshot: a capture failure still
-                // reports the PNG, but a live-matter failure is diagnostics only.
-                if (const auto *const matter = m_session.driver()->liveMatterState(); matter != nullptr) {
-                    auto matter_path = *m_diagnostics.m_capture_frame_path;
-                    matter_path.replace_extension(".pprbasin");
-                    if (const auto matter_error = writeLiveMatterSnapshot(matter_path, *matter); matter_error) {
-                        PPR_LOG(
-                            Demo, warning, "live matter snapshot failed",
-                            {{"path", matter_path.string()}, {"error", matter_error.message()}});
-                    }
-                }
+            if (not capture_error) {
+                const auto &path = *m_diagnostics.m_capture_frame_path;
+                capture_error = m_automation.m_repro_capture_pending
+                                    ? writeReproCapture(path, *result.m_surface_pixels, m_session.driver())
+                                    : writeSurfacePng(*result.m_surface_pixels, path);
             }
 
             if (capture_error) {
