@@ -446,13 +446,14 @@ validation requirements; user visual acceptance is separate.
   Offscreen callers must `waitOnHost()` before readback. The submit is fenced like every other path
   (value observable via `lastSubmittedFenceValue`); readback callers use `waitForFenceValue` or the legacy
   `waitOnHost` — completion is GPU-only either way, never a display signal.
-- `renderAndPresent(window, passes)` is the single-pass convenience API, plus a generational overload
-  `(window, passes, SurfaceIdentity)` carrying the packet's surface claim. Surface control reconciles BEFORE
+- `renderAndPresent(window, passes, identity)` accepts an optional generation claim. The snapshot overload
+  fills one `SurfacePresentation` even on error: acquisition, accepted fence and settlement, timing,
+  presentation and optional readback belong to that invocation. Surface control reconciles BEFORE
   acquisition: a drifted extent resizes (minting a fresh generation, revalidating signatures) and the current
   packet proceeds against the surface it just shaped — the same packet is never reconfigured and then rejected
   for the reconfigure. Only a mismatch that predates the frame retires BEFORE acquisition as an explicit
   non-rendering outcome (`resource_unavailable_try_again`, mapped by the Editor to a dropped frame, never an
-  app failure); a missing record (first frame) accepts and assigns. Identity-handle mismatch fails closed
+  app failure); a missing record accepts only an unclaimed generation. Identity-handle mismatch fails closed
   (`invalid_argument`). After acquisition the backend obligation is unconditional — an `AcquiredImageGuard`
   armed immediately post-acquire settles the image exactly once on every path (explicit `settlePresent()` on
   the normal path, best-effort present in the destructor on errors and unwinding, never masking the original
@@ -460,7 +461,7 @@ validation requirements; user visual acceptance is separate.
   extent mismatch, which used to return early) record `first_err` and skip encode/submit, but `present()`
   still runs (debug-layer acquire→present pairing; both backends deadlock the next acquire otherwise).
   Submission acceptance is independent of present: the SUBMIT commits its value before presenting, so the
-  caller stamps ALL participants off the fence advancement even when present fails. A present failure after a
+  Editor uses the submission in `SurfacePresentation` even when present fails. A present failure after a
   successful submit leaves the submission GPU-pending under its fence value until
   completion (or the device-loss teardown path) — never recycled early. It acquires one surface image and renders
   the draws carried by each `SurfaceRenderPass` in order before one present. `SurfaceRenderPass` holds its own

@@ -401,9 +401,7 @@ export namespace pP {
         void traceNoWorld_(const RenderAttempt &attempt);
         void traceStageCapacity_(const RenderFrameRequest &request, u32 dropped_stage, std::error_code error);
 
-        // Submission acceptance is independent of present: every participant
-        // stamps off the accepted SUBMIT value (lastSubmitted advancement),
-        // never off the present verdict.
+        // Submission acceptance is independent of the present verdict.
         // Lane-side stage settlement. Every stage records its own submit fate
         // and accepted value; acceptance commits the stage's owned state once,
         // a definite rejection commits nothing, and a possibly-executed submit
@@ -413,7 +411,7 @@ export namespace pP {
         void settleResolveStage_(
             RenderFrameResult &out, FenceCompletionValue before, std::error_code error,
             PostProcessPass::PictureSource source) noexcept;
-        void settlePresentStage_(RenderFrameResult &out, FenceCompletionValue before, std::error_code error) noexcept;
+        void settlePresentStage_(RenderFrameResult &out) noexcept;
         // Definitely-unsubmitted release for A's armed owners (lighting
         // attempt, reconstruction pending frame, post pending frame).
         void discardUnsubmittedStages_() noexcept;

@@ -48,8 +48,7 @@ export namespace pP {
 
     // P2 lane snapshot: owned copies only (the title borrows packet
     // storage that outlives the call via the lane request). Lets the render
-    // lane drive presentation without touching the live Window; the legacy
-    // overloads snapshot the live Window on the calling lane instead.
+    // lane drive presentation without touching the live Window.
     struct SurfaceWindowSnapshot {
         WindowHandle m_handle{};
         NativeWindowHandle m_native{};
@@ -125,11 +124,6 @@ export namespace pP {
         }
     };
 
-    struct SurfaceTiming {
-        TimePoint m_return{};
-        TimeSpan m_acquire{};
-    };
-
     struct GpuFrameTiming {
         // Identity belongs to the completed submission, not the CPU result
         // carrying this delayed observation back to the client.
@@ -163,6 +157,24 @@ export namespace pP {
         FenceCompletionValue m_submission{kFenceValueNone};
         int2 m_extent{zero_v};
         rhi::Format m_format{rhi::Format::Undefined};
+    };
+
+    // One invocation's facts, including on failure. Acquiring obliges the
+    // backend to present; a submitted fence survives a failed presentation.
+    struct SurfacePresentation {
+        enum class Readback : u8 {
+            none,
+            optional,
+            required
+        };
+
+        std::shared_ptr<const SurfaceFramePixels> m_pixels{};
+        std::error_code m_readback_error{};
+        TimePoint m_return{};
+        TimeSpan m_acquire{};
+        FenceCompletionValue m_submission{kFenceValueNone};
+        FrameSettlement m_settlement{FrameSettlement::kRejected};
+        bool m_timing_acquired{}, m_image_acquired{}, m_presented{};
     };
 
     class Renderer final {
@@ -225,32 +237,22 @@ export namespace pP {
             std::optional<PostRenderCallback> finalize = std::nullopt,
             std::optional<GpuStageIdentity> timing = std::nullopt);
 
+        // A stale generation rejects before acquisition. An empty identity
+        // makes no generation claim and permits first use.
         [[nodiscard]] std::error_code renderAndPresent(
-            const Window &window, std::initializer_list<SurfaceRenderPass> passes);
-
-        // Generational overload: `identity` carries the packet's surface
-        // claim. A generation mismatch against the live record retires the
-        // frame before acquisition (no backend work, no credit held); a
-        // missing record (first frame) accepts and assigns. A "no claim"
-        // identity (kSurfaceGenerationNone) skips the check — the legacy
-        // overload below stays safe for callers without a packet.
-        [[nodiscard]] std::error_code renderAndPresent(
-            const Window &window, std::initializer_list<SurfaceRenderPass> passes, SurfaceIdentity identity);
+            const Window &window, std::initializer_list<SurfaceRenderPass> passes, SurfaceIdentity identity = {});
 
         // Lane overload: identical semantics from a snapshot (no live
         // Window read). Temporary pass descriptors stay synchronous to the
         // encode, as on every other path. Optional readback is startup-capability
         // gated and blocking: same-submit copy, then clean present, then actual
         // fence completion and CPU copy. Every failure leaves the output empty.
-        // image_acquired is a separate fact, including failures: false proves
-        // no acquired-image obligation or copy began during this invocation.
-        // Supplying readback_error separates capture-only errors from frame
-        // failure. Submission and presentation errors are never downgraded.
+        // Optional capture reports copy errors separately. Required capture
+        // propagates them. Submission and presentation errors always propagate.
         [[nodiscard]] std::error_code renderAndPresent(
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
-            bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt, SurfaceTiming *surface_timing = nullptr);
+            SurfacePresentation &result, SurfacePresentation::Readback capture = SurfacePresentation::Readback::none,
+            std::optional<GpuStageIdentity> timing = std::nullopt);
 
         [[nodiscard]] std::error_code waitOnHost();
 
@@ -510,12 +512,6 @@ export namespace pP {
         // exactly once, including rejections and failures.
         [[nodiscard]] std::error_code waitForFrameFence_(FenceCompletionValue value) noexcept;
         void retireFrame_(FenceCompletionValue submitted_value, FrameSettlement settlement) noexcept;
-
-        [[nodiscard]] std::error_code renderAndPresentImpl_(
-            const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
-            bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
-            std::optional<GpuStageIdentity> timing = std::nullopt, SurfaceTiming *surface_timing = nullptr);
 
         [[nodiscard]] std::error_code prepareSurfaceReadback_(rhi::ITexture &image);
         [[nodiscard]] Expected<std::shared_ptr<const SurfaceFramePixels>> completeSurfaceReadback_();

@@ -1340,23 +1340,14 @@ namespace pP {
         return default_value_v;
     }
 
-    std::error_code Renderer::renderAndPresent(
-        const Window &window, const std::initializer_list<SurfaceRenderPass> passes) {
-        return renderAndPresentImpl_(
-            SurfaceWindowSnapshot{
-                .m_handle = window.m_handle,
-                .m_native = window.m_native,
-                .m_display = window.m_display,
-                .m_framebuffer_size = window.m_framebuffer_size,
-                .m_title = window.m_title,
-            },
-            std::span<const SurfaceRenderPass>{passes.begin(), passes.size()},
-            SurfaceIdentity{.m_handle = window.m_handle, .m_generation = kSurfaceGenerationNone});
-    }
+    // ------------------------------------------------------------------
+    // surface presentation
+    // ------------------------------------------------------------------
 
     std::error_code Renderer::renderAndPresent(
         const Window &window, const std::initializer_list<SurfaceRenderPass> passes, const SurfaceIdentity identity) {
-        return renderAndPresentImpl_(
+        SurfacePresentation out{};
+        return renderAndPresent(
             SurfaceWindowSnapshot{
                 .m_handle = window.m_handle,
                 .m_native = window.m_native,
@@ -1364,68 +1355,39 @@ namespace pP {
                 .m_framebuffer_size = window.m_framebuffer_size,
                 .m_title = window.m_title,
             },
-            std::span<const SurfaceRenderPass>{passes.begin(), passes.size()}, identity);
+            std::span<const SurfaceRenderPass>{passes.begin(), passes.size()}, identity, out);
     }
 
     std::error_code Renderer::renderAndPresent(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
-        const SurfaceIdentity identity, bool *const presented,
-        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
-        std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
-        SurfaceTiming *const surface_timing) {
-        return renderAndPresentImpl_(
-            window, passes, identity, presented, readback, image_acquired, readback_error, timing, surface_timing);
-    }
-
-    std::error_code Renderer::renderAndPresentImpl_(
-        const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
-        const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
-        bool *const image_acquired, std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing,
-        SurfaceTiming *const surface_timing) {
-        if (surface_timing) {
-            *surface_timing = {};
-        }
-        if (presented != nullptr) {
-            *presented = false;
-        }
-        if (readback != nullptr) {
-            readback->reset();
-        }
-        if (image_acquired != nullptr) {
-            *image_acquired = false;
-        }
-        if (readback_error != nullptr) {
-            *readback_error = {};
-        }
-
+        const SurfaceIdentity identity, SurfacePresentation &result, const SurfacePresentation::Readback capture,
+        const std::optional<GpuStageIdentity> timing) {
         const hal::ProfileScope scope{"App.Renderer.Present"};
-        // Pre-guard rejections (F1 stale fate): definitely unsubmitted, no
-        // credit taken — stamp kRejected so THIS invocation never inherits
-        // the previous frame's settlement. Only admitted frames ride the
-        // retireFrame_ guard below. The off-thread (affinity) reject above
-        // is the exception: it leaves the owner-confined settlement
-        // untouched (never races an accepted fate the owner stamped) and the
-        // caller classifies it from the returned error alone.
+        // Keep settlement private through callbacks and credit retirement.
+        // Publish the same facts on normal return and exception unwinding.
+        SurfacePresentation out{};
+        PPR_DEFER {
+            result = std::move(out);
+        };
+
+        // Off-thread rejection owns only its result, never the lane's history.
         if (m_rhi_service.isValid() and not onRenderThread_()) [[unlikely]] {
             return std::make_error_code(std::errc::operation_not_permitted);
         }
-        if (readback != nullptr) {
-            if (not m_surface_readback_enabled) {
-                m_last_submit_settlement = FrameSettlement::kRejected;
-                PPR_RETURN_ERROR_ON_FAIL(Renderer, std::make_error_code(std::errc::operation_not_permitted));
-            }
+
+        m_last_submit_settlement = FrameSettlement::kRejected;
+        bool readback = capture != SurfacePresentation::Readback::none;
+        if (readback and not m_surface_readback_enabled) {
+            PPR_RETURN_ERROR_ON_FAIL(Renderer, std::make_error_code(std::errc::operation_not_permitted));
         }
 
         if (not m_graphics_queue or not m_rhi_service.isValid()) [[unlikely]] {
-            m_last_submit_settlement = FrameSettlement::kRejected;
             return std::make_error_code(std::errc::not_connected);
         }
         if (not window.m_handle) [[unlikely]] {
-            m_last_submit_settlement = FrameSettlement::kRejected;
             return std::make_error_code(std::errc::no_such_device_or_address);
         }
         if (identity.m_handle and identity.m_handle != window.m_handle) [[unlikely]] {
-            m_last_submit_settlement = FrameSettlement::kRejected;
             return std::make_error_code(std::errc::invalid_argument);
         }
 
@@ -1435,13 +1397,11 @@ namespace pP {
         // distinct codes. Exactly one settlement per admitted frame rides
         // the defer below, including every rejection and failure path.
         if (const std::error_code err = admitFrame_()) [[unlikely]] {
-            m_last_submit_settlement = FrameSettlement::kRejected;
             return err;
         }
-        FenceCompletionValue submitted_value{kFenceValueNone};
-        FrameSettlement settlement{FrameSettlement::kRejected};
+
         PPR_DEFER {
-            retireFrame_(submitted_value, settlement);
+            retireFrame_(out.m_submission, out.m_settlement);
         };
 
         // Generational gate against the EXISTING record, BEFORE surface
@@ -1531,8 +1491,8 @@ namespace pP {
             const hal::ProfileScope scope_acquire{"App.Renderer.Acquire"};
             const auto start = m_clock->now();
             const auto acquire_error = make_error_code(record->m_surface->acquireNextImage(image.writeRef()));
-            if (surface_timing) {
-                surface_timing->m_acquire = m_clock->now() - start;
+            if (timing) {
+                out.m_acquire = m_clock->now() - start;
             }
 
             if (acquire_error == make_error_code(rhi::errc::pending)) {
@@ -1548,9 +1508,7 @@ namespace pP {
 
             PPR_RETURN_ERROR_ON_FAIL(Renderer, acquire_error);
         }
-        if (image_acquired != nullptr) {
-            *image_acquired = true;
-        }
+        out.m_image_acquired = true;
 
         // Acquired-image settlement guard, armed IMMEDIATELY post-acquire:
         // every failure below (error code or exception from allocations
@@ -1588,7 +1546,7 @@ namespace pP {
         // Inner encoders/commands are destroyed before this guard. Rejected
         // copies may then release; unknown/accepted work keeps its fixed owner.
         PPR_DEFER {
-            if (readback != nullptr and m_surface_readback.m_fate == ReadbackFate::unsubmitted) {
+            if (readback and m_surface_readback.m_fate == ReadbackFate::unsubmitted) {
                 m_surface_readback = {};
             }
         };
@@ -1758,11 +1716,11 @@ namespace pP {
                     }
                 }
 
-                if (not first_err and not deferred and readback != nullptr) {
+                if (not first_err and not deferred and readback) {
                     const auto error = prepareSurfaceReadback_(*image);
-                    if (error and readback_error != nullptr) {
-                        *readback_error = error;
-                        readback = nullptr;
+                    if (error and capture == SurfacePresentation::Readback::optional) {
+                        out.m_readback_error = error;
+                        readback = false;
                     } else if (error) {
                         first_err = error;
                     } else {
@@ -1791,35 +1749,32 @@ namespace pP {
                         // the accepted submission GPU-pending until
                         // completion (or the device-loss teardown path) —
                         // never recycled early.
-                        const auto before_capture_submit = readback != nullptr ? m_frame_fence.lastSubmitted()
-                                                                               : kFenceValueNone;
-                        // Mark BEFORE a possibly executing call. The fence
-                        // frontier detects acceptance even if that call throws.
-                        if (readback != nullptr) {
+                        const auto before = m_frame_fence.lastSubmitted();
+                        const auto submit_start = m_clock->now();
+                        out.m_settlement = FrameSettlement::kSubmitFailed;
+                        if (readback) {
                             m_surface_readback.m_fate = ReadbackFate::unknown;
-                            settlement = FrameSettlement::kSubmitFailed;
                         }
+
+                        // The committed fence decides acceptance even on unwind.
                         PPR_DEFER {
-                            if (readback != nullptr and m_frame_fence.lastSubmitted() > before_capture_submit) {
-                                submitted_value = m_frame_fence.lastSubmitted();
-                                settlement = FrameSettlement::kSubmitted;
-                                m_surface_readback.m_fence = submitted_value;
-                                m_surface_readback.m_fate = ReadbackFate::accepted;
+                            if (m_frame_fence.lastSubmitted() > before) {
+                                out.m_submission = m_frame_fence.lastSubmitted();
+                                out.m_settlement = FrameSettlement::kSubmitted;
+                                out.m_timing_acquired = timing_slot.has_value();
+                                if (readback) {
+                                    m_surface_readback.m_fence = out.m_submission;
+                                    m_surface_readback.m_fate = ReadbackFate::accepted;
+                                }
                             }
                         };
 
-                        const auto submit_start = m_clock->now();
                         const Expected<FenceCompletionValue> submitted = submitAndSignal_(command_buffer.get());
-                        if (submitted) {
-                            submitted_value = *submitted;
-                            if (timing_slot) {
-                                m_surface_probes[*timing_slot] = {submit_start, submit_start};
-                                m_gpu_query_fences[*timing_slot] = *submitted;
-                            }
-                            settlement = FrameSettlement::kSubmitted;
-                        } else {
+                        if (not submitted) {
                             first_err = submitted.error();
-                            settlement = FrameSettlement::kSubmitFailed;
+                        } else if (timing_slot) {
+                            m_surface_probes[*timing_slot] = {submit_start, submit_start};
+                            m_gpu_query_fences[*timing_slot] = *submitted;
                         }
                     }
                 }
@@ -1838,7 +1793,7 @@ namespace pP {
                 // Submission is still accepted, but this image was not presented.
                 // Release our image before the existing fenced reconfiguration path.
                 image.setNull();
-                if (readback != nullptr and not first_err) {
+                if (readback and not first_err) {
                     first_err = std::make_error_code(std::errc::resource_unavailable_try_again);
                 }
                 if (provisioned) {
@@ -1852,23 +1807,21 @@ namespace pP {
 
             PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, present_error);
         }
-        const bool success = not first_err and settlement == FrameSettlement::kSubmitted;
-        if (success and surface_timing) {
-            surface_timing->m_return = m_clock->now();
-        }
-        if (presented != nullptr) {
-            *presented = success;
+
+        out.m_presented = not first_err and out.m_settlement == FrameSettlement::kSubmitted;
+        if (out.m_presented and timing) {
+            out.m_return = m_clock->now();
         }
 
         // Present is settled FIRST. Every failed wait/map/copy/unmap returns
         // no CPU success image; the fixed slot still owns accepted GPU data.
-        if (readback != nullptr and not first_err and settlement == FrameSettlement::kSubmitted) {
+        if (readback and out.m_presented) {
             const auto pixels = completeSurfaceReadback_();
-            if (not pixels and readback_error != nullptr) {
-                *readback_error = pixels.error();
+            if (not pixels and capture == SurfacePresentation::Readback::optional) {
+                out.m_readback_error = pixels.error();
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(Renderer, pixels);
-                *readback = *pixels;
+                out.m_pixels = *pixels;
             }
         }
         return first_err;

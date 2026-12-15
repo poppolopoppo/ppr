@@ -1215,31 +1215,13 @@ namespace pP {
         m_post_process->discardUnsubmitted();
     }
 
-    void ApplicationEditor::settlePresentStage_(
-        RenderFrameResult &out, const FenceCompletionValue before, const std::error_code error) noexcept {
-        RenderStageResult &stage = out.m_stages[kRenderStagePresent];
-        stage.m_error = error;
-        stage.m_settlement = FrameSettlement::kRejected;
-
-        if (error == std::make_error_code(std::errc::operation_not_permitted)) {
-            return;
-        }
-
-        Renderer &renderer = getRenderer();
-        const FenceCompletionValue after = renderer.lastSubmittedFenceValue();
-        const FrameSettlement fate = renderer.lastSubmitSettlement();
-        if (fate == FrameSettlement::kSubmitted and after != kFenceValueNone and after > before) {
-            stage.m_submission = after;
-            stage.m_settlement = FrameSettlement::kSubmitted;
-            stage.m_timing_acquired = renderer.lastSubmitGpuTimed();
+    void ApplicationEditor::settlePresentStage_(RenderFrameResult &out) noexcept {
+        const auto &stage = out.m_stages[kRenderStagePresent];
+        if (stage.m_settlement == FrameSettlement::kSubmitted) {
             if (auto *fence_aware = dynamic_cast<IFenceAwareUiService *>(m_ui_service.get())) {
-                fence_aware->notifyFrameSubmitted(after);
+                fence_aware->notifyFrameSubmitted(stage.m_submission);
             }
-            return;
-        }
-
-        if (fate == FrameSettlement::kSubmitFailed) {
-            stage.m_settlement = FrameSettlement::kSubmitFailed;
+        } else if (stage.m_settlement == FrameSettlement::kSubmitFailed) {
             out.m_submit_possibly_executed = true;
             m_reconstruction->stopAdmission();
         }

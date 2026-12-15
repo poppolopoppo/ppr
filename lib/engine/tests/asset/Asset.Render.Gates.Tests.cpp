@@ -6416,24 +6416,32 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     .m_framebuffer_size = window->m_framebuffer_size,
                     .m_title = window->m_title};
                 const std::array passes{SurfaceRenderPass{}};
-                auto readback = capture;
-                bool presented = true;
-                bool acquired = true;
+                using Readback = SurfacePresentation::Readback;
+                SurfacePresentation result{.m_pixels = capture, .m_image_acquired = true, .m_presented = true};
+                const auto &readback = result.m_pixels;
                 const auto before_rejected_capture = renderer.lastSubmittedFenceValue();
 
                 PPR_TEST_ASSERT(
                     renderer.renderAndPresent(
-                        snapshot, passes, {window->m_handle, restored}, &presented, &readback, &acquired) ==
+                        snapshot, passes, {window->m_handle, restored}, result, Readback::required) ==
                     std::errc::resource_unavailable_try_again);
-                PPR_TEST_ASSERT(not presented and not readback and not acquired);
+                PPR_TEST_ASSERT(not result.m_presented and not readback and not result.m_image_acquired);
+                PPR_TEST_ASSERT(
+                    result.m_settlement == FrameSettlement::kRejected and result.m_submission == kFenceValueNone);
                 PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
                 PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before_rejected_capture);
 
                 // Default-false runtime settings did not disable the startup
                 // capability through vsync, minimize, restore or recreation.
-                PPR_TEST_ASSERT(not renderer.renderAndPresent(snapshot, passes, {}, &presented, &readback, &acquired));
+                PPR_TEST_ASSERT(not renderer.renderAndPresent(snapshot, passes, {}, result, Readback::required));
                 PPR_TEST_ASSERT(
-                    presented and acquired and readback and readback->m_submission > before_rejected_capture);
+                    result.m_presented and
+                    result.m_image_acquired and
+                    readback and
+                    readback->m_submission > before_rejected_capture);
+                PPR_TEST_ASSERT(
+                    result.m_settlement == FrameSettlement::kSubmitted and
+                    result.m_submission == readback->m_submission);
                 PPR_TEST_ASSERT(renderer.completedFenceValue() >= readback->m_submission);
                 PPR_TEST_ASSERT(
                     readback->m_extent.x == window->m_framebuffer_size.x and
@@ -6452,6 +6460,23 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(
                     renderer.lastSurfaceGpuFrameTiming() and
                     renderer.lastSurfaceGpuFrameTiming()->m_submission == retained_surface_timing->m_submission);
+
+                // A failed prepare still owes the acquired image one present.
+                // Reusing the result must not inherit the previous capture or fence.
+                const auto reject = [](const PreRenderContext &) {
+                    return std::make_error_code(std::errc::operation_not_permitted);
+                };
+                auto rejected_passes = passes;
+                rejected_passes.front().m_prepare = PreRenderCallback{reject};
+                const auto before_rejection = renderer.lastSubmittedFenceValue();
+                PPR_TEST_ASSERT(
+                    renderer.renderAndPresent(snapshot, rejected_passes, {}, result, Readback::optional) ==
+                    std::errc::operation_not_permitted);
+                PPR_TEST_ASSERT(result.m_image_acquired and not result.m_presented and not readback);
+                PPR_TEST_ASSERT(not result.m_readback_error and not result.m_timing_acquired);
+                PPR_TEST_ASSERT(
+                    result.m_settlement == FrameSettlement::kRejected and result.m_submission == kFenceValueNone);
+                PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before_rejection);
 
                 // ------------------------------------------------------------------
                 // materialized-extent drift (interactive resize transient)
@@ -6476,27 +6501,24 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     .m_title = window->m_title};
                 const auto before_drift = renderer.lastSubmittedFenceValue();
 #if !defined(_WIN32)
-                bool drift_presented = true;
                 PPR_TEST_ASSERT(
                     renderer.renderAndPresent(
-                        requested_snapshot, passes, {window->m_handle, drifted->m_generation}, &drift_presented) ==
+                        requested_snapshot, passes, {window->m_handle, drifted->m_generation}, result) ==
                     std::errc::resource_unavailable_try_again);
-                PPR_TEST_ASSERT(not drift_presented);
+                PPR_TEST_ASSERT(not result.m_presented and result.m_image_acquired);
                 PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
                 PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before_drift);
 #else
                 // D3D12 honors an explicit resize target, so the drift cannot be
                 // produced here; the pass-level case owns the predicate itself.
-                PPR_TEST_ASSERT(not renderer.renderAndPresent(requested_snapshot, passes, {}));
+                PPR_TEST_ASSERT(not renderer.renderAndPresent(requested_snapshot, passes, {}, result));
                 PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() > before_drift);
 #endif
 
                 // The next frame reconfigures to the window's live extent and
                 // presents there: recovery needs no retry inside the renderer.
-                presented = false;
-                acquired = false;
-                PPR_TEST_ASSERT(not renderer.renderAndPresent(snapshot, passes, {}, &presented, &readback, &acquired));
-                PPR_TEST_ASSERT(presented and acquired and readback);
+                PPR_TEST_ASSERT(not renderer.renderAndPresent(snapshot, passes, {}, result, Readback::required));
+                PPR_TEST_ASSERT(result.m_presented and result.m_image_acquired and readback);
                 PPR_TEST_ASSERT(
                     readback->m_extent.x == window->m_framebuffer_size.x and
                     readback->m_extent.y == window->m_framebuffer_size.y);

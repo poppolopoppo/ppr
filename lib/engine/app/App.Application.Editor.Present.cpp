@@ -159,43 +159,41 @@ namespace pP {
             renderer.setInjectedSubmitFailure(true);
         }
 
-        std::error_code frame_error{};
-        bool image_acquired = false;
-        SurfaceTiming surface_timing{};
-
-        const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
+        SurfacePresentation presentation{};
+        auto &stage = out_result.m_stages[kRenderStagePresent];
         {
             const CpuObservationScope cpu_surface{attempt.m_clock, attempt.m_cpu.m_surface};
             attempt.m_cpu.m_present_start = attempt.m_clock->now();
             try {
-                frame_error = renderer.renderAndPresent(
-                    window_snapshot, passes, packet_surface, &out_result.m_presented,
-                    capture ? &out_result.m_surface_pixels : nullptr, &image_acquired,
-                    capture ? &out_result.m_surface_capture_error : nullptr,
-                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent},
-                    &surface_timing);
+                stage.m_error = renderer.renderAndPresent(
+                    window_snapshot, passes, packet_surface, presentation,
+                    capture ? SurfacePresentation::Readback::optional : SurfacePresentation::Readback::none,
+                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent});
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {
-                frame_error = std::make_error_code(std::errc::state_not_recoverable);
+                stage.m_error = std::make_error_code(std::errc::state_not_recoverable);
             }
         }
-        out_result.m_present_return = surface_timing.m_return;
-        attempt.m_cpu.m_acquire = surface_timing.m_acquire;
-        settlePresentStage_(out_result, before, frame_error);
+
+        stage.m_submission = presentation.m_submission;
+        stage.m_settlement = presentation.m_settlement;
+        stage.m_timing_acquired = presentation.m_timing_acquired;
+        out_result.m_presented = presentation.m_presented;
+        out_result.m_present_return = presentation.m_return;
+        attempt.m_cpu.m_acquire = presentation.m_acquire;
+        settlePresentStage_(out_result);
 
         if (not capture) {
             return;
         }
 
+        const auto frame_error = stage.m_error;
         const bool retryable = not frame_error or
                                frame_error == std::errc::resource_unavailable_try_again or
                                frame_error == std::errc::device_or_resource_busy or
                                frame_error == std::errc::operation_would_block;
-        if (retryable and
-            not image_acquired and
-            out_result.m_stages[kRenderStagePresent].m_settlement == FrameSettlement::kRejected and
-            renderer.lastSubmittedFenceValue() == before) {
+        if (retryable and not presentation.m_image_acquired and stage.m_settlement == FrameSettlement::kRejected) {
             return; // A transient miss before acquisition leaves the sequence armed.
         }
 
@@ -203,10 +201,10 @@ namespace pP {
         out_result.m_surface_capture_attempted = true;
         out_result.m_surface_capture_sequence = request.m_surface_capture_sequence;
 
-        if (frame_error) {
-            out_result.m_surface_capture_error = frame_error;
-        } else if (not out_result.m_surface_capture_error and
-                   (not out_result.m_presented or not out_result.m_surface_pixels)) {
+        out_result.m_surface_pixels = std::move(presentation.m_pixels);
+        out_result.m_surface_capture_error = frame_error ? frame_error : presentation.m_readback_error;
+        if (not out_result.m_surface_capture_error and
+            (not out_result.m_presented or not out_result.m_surface_pixels)) {
             out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
         }
     }
