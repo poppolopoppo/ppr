@@ -345,9 +345,7 @@ namespace pP::game {
     }
 
     [[nodiscard]] bool WorldSession::awaitingWorkshopPicture() const noexcept {
-        return m_workshop_finish_pending and
-               m_transition.m_returning and
-               m_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
+        return returningFromWorkshop() and m_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation;
     }
 
     SessionWorldFacts WorldSession::facts(const bool ready, const bool paused) const noexcept {
@@ -587,6 +585,38 @@ namespace pP::game {
         m_pending_authored_game_source.reset();
         m_workshop_edit_terrain = false;
         m_workshop_game_phase = WorkshopGamePhase::none;
+    }
+
+    void WorldSession::beginWorkshopReturn(colony::ColonyDriver &driver, const u64 reservation_epoch) {
+        m_transition = {};
+        m_transition.m_previous = m_workshop_game_facts;
+        m_transition.m_reservation_epoch = reservation_epoch;
+        m_transition.m_returning = true;
+        m_transition.m_phase = ESessionWorldPhase::resuming;
+
+        // An activated restoration has its own identity. Otherwise the
+        // renderer still holds the original game bundle.
+        if (not m_workshop_restoring) {
+            restoreFacts(m_workshop_game_facts);
+            driver.bindParticlePresentation(identity());
+        }
+
+        driver.setPaused(true);
+        m_frame_presented = false;
+    }
+
+    bool WorldSession::finishWorkshopReturn() noexcept {
+        m_workshop_game_particles.reset();
+        m_workshop_open = false;
+        m_workshop_closing = false;
+        m_workshop_restoring = false;
+        clearWorkshopPictures();
+        m_modal = false;
+        m_published = true;
+        m_upload.reset();
+
+        const bool edit = std::exchange(m_workshop_edit_terrain, false);
+        return edit and m_transition.m_phase == ESessionWorldPhase::complete;
     }
 
     std::error_code WorldSession::settleWorkshopUpload(const GridWorldResult &result) {

@@ -76,7 +76,9 @@ candidate admission and transition policy. Its `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching
 result by kind, sequence, job, generation and fingerprint. The sequence spans
 game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,
-staging and game picture restoration. The host frames each new preview and
+staging and game picture restoration. An open Workshop with a returning
+transition stays in the return path through resume and presentation. Close
+can bypass the picture only after resume. The host frames each new preview and
 dispatches the requested submission, game start or return to play.
 `GamePresentation` retains matching grid acknowledgments during checkpoint
 and diagnostic capture, then applies them when the driver returns.

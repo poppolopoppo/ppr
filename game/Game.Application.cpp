@@ -370,7 +370,7 @@ namespace demo {
             if (m_world.m_workshop_open and
                 m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::generating and
                 not returning) {
-                if (m_world.activationPending() or m_world.m_workshop_finish_pending) {
+                if (m_world.activationPending() or m_world.returningFromWorkshop()) {
                     stage.m_offer = NoWorldScreen{ENoWorldReason::ui_screen};
                 } else if (m_world.m_workshop_displayed and
                            (not m_session.driver() or not m_session.driver()->matterAttached())) {
@@ -383,7 +383,7 @@ namespace demo {
                         stage.m_gpu_particles = game::selectWorkshopRetainedParticles(
                             m_world.m_workshop_game_particles, m_world.m_workshop_game_facts.m_world,
                             stage.m_retain_content, m_world.m_workshop_open, m_world.m_workshop_displayed,
-                            m_world.m_workshop_finish_pending, m_world.activationPending());
+                            m_world.returningFromWorkshop(), m_world.activationPending());
                     }
                 } else {
                     stage.m_offer = NoWorldScreen{ENoWorldReason::ui_screen};
@@ -3150,7 +3150,6 @@ namespace demo {
             m_world.m_workshop_edit_terrain = false;
             m_world.m_workshop_pending = false;
             m_world.m_workshop_closing = false;
-            m_world.m_workshop_restoring = false;
             m_world.m_workshop_focused = false;
             m_world.m_workshop_displayed = false;
             m_world.m_modal = true;
@@ -3185,20 +3184,10 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code finishWorkshop_() {
-            m_world.m_workshop_finish_pending = true;
-            if (m_session.driver() and not m_world.m_transition.m_returning) {
-                m_world.m_transition = {};
-                m_world.m_transition.m_previous = m_world.m_workshop_game_facts;
-                m_world.m_transition.m_reservation_epoch = reservationEpoch_();
-                m_world.m_transition.m_returning = true;
-                m_world.m_transition.m_phase = game::ESessionWorldPhase::resuming;
-                if (not m_world.m_workshop_restoring) {
-                    restoreWorldFacts_(m_world.m_workshop_game_facts);
-                    m_session.driver()->bindParticlePresentation(m_world.identity());
-                }
-
-                m_session.driver()->setPaused(true);
-                m_world.m_frame_presented = false;
+            if (m_session.driver() and not m_world.returningFromWorkshop()) {
+                m_world.beginWorkshopReturn(*m_session.driver(), reservationEpoch_());
+                m_simulation.suspend();
+                m_tools.clearControlInput();
             }
 
             if (m_session.driver() and m_world.m_transition.m_phase != game::ESessionWorldPhase::complete) {
@@ -3215,31 +3204,19 @@ namespace demo {
 
                 // Close may abandon visibility, but never an admitted owner
                 // operation. It proceeds through the same terminal detach/drain.
-                if (m_world.m_transition.m_phase != game::ESessionWorldPhase::awaiting_presentation or
-                    not m_close_requested.load(std::memory_order_acquire)) {
+                if (not m_world.awaitingWorkshopPicture() or not m_close_requested.load(std::memory_order_acquire)) {
                     return {};
                 }
+
+                // Close skips the matching frame that normally restores pause.
+                m_session.driver()->setPaused(m_world.m_workshop_game_facts.m_paused);
             }
 
-            m_world.m_workshop_finish_pending = false;
-            m_world.m_workshop_game_particles.reset();
-            m_world.m_workshop_open = false;
-            m_world.m_workshop_closing = false;
-            m_world.m_workshop_restoring = false;
-            m_world.clearWorkshopPictures();
-            m_world.m_modal = false;
-            m_world.m_published = true;
-            m_world.m_upload.reset();
-            const bool edit_terrain = std::exchange(m_world.m_workshop_edit_terrain, false);
+            const bool edit_terrain = m_world.finishWorkshopReturn();
             if (m_session.driver()) {
-                if (not m_session.driver()->matterAttached() and m_session.driver()->matterState() != nullptr) {
-                    m_session.m_resume_matter = true;
-                }
-
-                m_session.driver()->setPaused(m_world.m_workshop_game_facts.m_paused);
                 m_simulation.suspend();
                 m_tools.clearControlInput();
-                if (edit_terrain and m_world.m_transition.m_phase == game::ESessionWorldPhase::complete) {
+                if (edit_terrain) {
                     // The next client update can already overlap a resident
                     // tick. Arm the exercise recorder while the writer is idle.
                     if (m_automation.m_display_exercise) {
@@ -3900,7 +3877,7 @@ namespace demo {
                 return {};
             }
 
-            if (m_world.m_workshop_finish_pending) {
+            if (m_world.returningFromWorkshop()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, finishWorkshop_());
                 return {};
             }
@@ -4834,10 +4811,10 @@ namespace demo {
                 }
 
                 submitTriangleStage(TrianglePass::TriangleStagedFrame{});
-                if (not m_world.m_workshop_finish_pending) {
+                if (not m_world.returningFromWorkshop()) {
                     drawWorkshop_();
                 }
-                if (m_world.m_workshop_finish_pending or
+                if (m_world.returningFromWorkshop() or
                     m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating) {
                     std::ignore = drawWorldModal_();
                 }

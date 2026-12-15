@@ -247,12 +247,15 @@ namespace pP::game {
         bool m_candidate_activated{};
         bool m_cancel_requested{};
         bool m_preview_job{};
-        bool m_workshop_finish_pending{};
         bool m_workshop_edit_terrain{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
-            m_workshop_closing{}, m_workshop_restoring{};
+            m_workshop_closing{};
         bool m_workshop_focused{}, m_workshop_displayed{};
 
+    private:
+        bool m_workshop_restoring{};
+
+    public:
         [[nodiscard]] bool replacementCommitted() const noexcept;
         [[nodiscard]] bool uploadSettled() const noexcept {
             return not m_upload.pending() and not m_upload.cancelling();
@@ -261,6 +264,9 @@ namespace pP::game {
             return not m_job->busy() and uploadSettled();
         }
         [[nodiscard]] bool activationPending() const noexcept;
+        [[nodiscard]] bool returningFromWorkshop() const noexcept {
+            return m_workshop_open and m_transition.m_returning;
+        }
         [[nodiscard]] bool awaitingWorkshopPicture() const noexcept;
         [[nodiscard]] GridWorldIdentity identity(u64 job) const noexcept {
             return {job, m_candidate_generation, m_candidate_fingerprint};
@@ -293,6 +299,9 @@ namespace pP::game {
         void clearWorkshopPictures() noexcept;
         void cancelWorkshopPreview();
         void abandonWorkshopGame() noexcept;
+        void beginWorkshopReturn(colony::ColonyDriver &driver, u64 reservation_epoch);
+        /// A close can skip visibility, but only a presented return can arm terrain editing.
+        [[nodiscard]] bool finishWorkshopReturn() noexcept;
         [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
             bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
