@@ -121,8 +121,7 @@ namespace demo {
                                not m_world.m_modal and
                                m_world.m_published and
                                m_world.m_frame_presented and
-                               not m_world.m_job->busy() and
-                               not m_world.m_upload.pending();
+                               m_world.jobSettled();
             const auto action = m_automation.m_acceptance.advance(
                 *m_observation_clock, m_diagnostics.startedAt(), ready ? m_session.driver() : nullptr,
                 m_tools.m_pan_controller, renderDiagnostics().m_grid_observations, m_tools.m_ui_state.m_pixel_scale,
@@ -143,7 +142,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code requestPreview_(const EGridDiagnosticMode mode) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_session.driver() and not m_world.m_job->busy() and not m_world.m_upload.pending()
+                Demo, m_session.driver() and m_world.jobSettled()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
             m_tools.clearControlInput();
@@ -179,9 +178,7 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_session.driver() and
                               m_session.driver()->preparedWorld() and
-                              m_world.m_job and
-                              not m_world.m_job->busy() and
-                              not m_world.m_upload.pending() and
+                              m_world.jobSettled() and
                               not m_presentation.deferringGridAcks()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
@@ -345,7 +342,7 @@ namespace demo {
 
             // An admitted activation may already have changed the bundle before
             // its ACK arrives. Never feed the old world's view into that bundle.
-            if (not game::canSelectSessionWorldView(m_world.m_transition) or
+            if (not m_world.canSelectView() or
                 not m_session.driver() or
                 (m_world.m_workshop_open and
                     (m_world.activationPending() or not m_session.driver()->matterAttached()))) {
@@ -378,13 +375,11 @@ namespace demo {
                     stage.m_offer = WorldOffer::live(*boundary);
                 }
 
-                if ((m_world.m_published and m_world.m_candidate_activated) or m_world.m_view.m_id == 0u) {
+                if (m_world.residentPublished() or m_world.identity().m_job_id == 0u) {
                     m_session.driver()->bindParticlePresentation(m_world.identity());
                 }
 
-                if (not m_world.m_workshop_open or
-                    returning or
-                    (m_world.m_published and m_world.m_candidate_activated)) {
+                if (not m_world.m_workshop_open or returning or m_world.residentPublished()) {
                     stage.m_gpu_particles = m_session.driver()->particleView();
                 }
             }
@@ -443,12 +438,10 @@ namespace demo {
             } else if (turn->m_step == game::ESessionWorldStep::publish) {
                 m_session.publish(*m_world.m_job);
                 m_presentation.worldPublished();
-                const bool edit_terrain = m_world.driverPublished();
+                const auto edit_terrain = m_world.driverPublished();
                 m_simulation.suspend();
 
-                // Ownership transfer is mandatory even when its successful
-                // operation also reports an independent transport failure.
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_transition.m_error);
+                PPR_RETURN_ERROR_ON_FAIL(Demo, edit_terrain);
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->setSpeed(m_simulation.m_initial_speed));
 
                 if (const auto *const prepared = m_session.driver()->preparedWorld();
@@ -487,7 +480,7 @@ namespace demo {
                 m_tools.m_dig_issued = 0u;
                 m_tools.m_observed_terrain_refusals = 0u;
                 m_tools.m_ui_state.m_terrain_refusal.clear();
-                if (edit_terrain) {
+                if (*edit_terrain) {
                     selectTool_(m_tools.m_ui_state.m_terrain_tool);
                 }
             } else if (turn->m_capture == Capture::preview_published) {
@@ -553,14 +546,14 @@ namespace demo {
                 .m_job = job,
                 .m_diagnostic = job.m_error and m_world.m_job ? m_world.m_job->diagnosticText() : std::string_view{},
                 .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
-                .m_staged_chunks = m_world.m_upload.stagedChunks(),
+                .m_staged_chunks = m_world.stagedChunks(),
                 .m_total_chunks = job.m_state == colony::EWorldJobState::prepared ? job.m_total : 0u,
                 .m_open = open,
                 .m_closing = closing,
                 .m_terminal = startup and job.unsuccessful(),
                 .m_published = m_world.m_published,
                 .m_activation_pending = m_world.activationPending(),
-                .m_candidate_ready = m_world.m_upload.ready() or m_world.m_candidate_activated};
+                .m_candidate_ready = m_world.candidateReady()};
         }
 
         [[nodiscard]] bool drawWorldModal_() {
@@ -3427,7 +3420,7 @@ namespace demo {
                 m_diagnostics.m_inspection_capture_requested or
                 m_automation.m_repro_target or
                 (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks) or
-                not game::canSelectSessionWorldView(m_world.m_transition) or
+                not m_world.canSelectView() or
                 displayController().admissionSuspended()) {
                 return {};
             }
@@ -3489,8 +3482,7 @@ namespace demo {
             const bool pending = (m_automation.m_repro_target and m_diagnostics.m_inspection_capture_requested) or
                                  (m_session.driver() and (m_session.driver()->matterServicePending() or
                                                              m_session.driver()->editPending())) or
-                                 (m_world.m_job and m_world.m_job->busy()) or
-                                 m_world.m_upload.pending() or
+                                 (m_world.m_job and not m_world.jobSettled()) or
                                  m_world.m_workshop_open or
                                  m_session.m_service.retriesPending();
             const bool playable = m_session.driverReady() and m_world.m_frame_presented and not m_world.m_modal;
@@ -3528,7 +3520,7 @@ namespace demo {
             // The rollback's owned resume may still be queued/running while
             // the old durable driver is detached. Service that exact protocol
             // before ordinary update, including a latched close request.
-            if (game::sessionTransitionOwnsDriverService(m_world.m_transition)) {
+            if (m_world.ownsDriverService()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
 
                 m_simulation.suspend();
@@ -3856,7 +3848,7 @@ namespace demo {
         }
 
         void applyGridWorldResult_(const GridWorldResult &result) {
-            if (m_world.m_upload.acceptResult(result) and m_diagnostics.m_worldgen_report) {
+            if (m_world.acceptResult(result) and m_diagnostics.m_worldgen_report) {
                 m_diagnostics.noteCommand();
             }
         }
@@ -4619,22 +4611,12 @@ namespace demo {
 
             PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_session.m_service.close());
             m_session.clearDeliveries();
-            m_world.m_upload.reset();
+
             // A failed update can skip the normal frame-final packet reset.
             // Release its GPU-view headers only after the proof/drain above.
             m_presentation.releaseStaging();
 
-            if (m_world.m_workshop) {
-                PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_world.m_workshop->shutdown());
-            }
-
-            // Every transferred driver is detached, and no header command can
-            // still borrow the coordinator's catalog/presentation storage.
-            if (m_world.m_job) {
-                PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_world.m_job->shutdown());
-                m_world.m_job.reset();
-            }
-
+            PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_world.shutdown());
             PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_session.shutdownRetiring());
 
             try {

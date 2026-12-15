@@ -348,13 +348,13 @@ namespace pP::game {
 
     [[nodiscard]] bool WorldSession::replacementCommitted() const noexcept {
         using Phase = game::ESessionWorldPhase;
-        return not canSelectSessionWorldView(m_transition) or
+        return not canSelectView() or
                m_transition.m_phase == Phase::awaiting_presentation or
                m_transition.m_phase == Phase::complete;
     }
 
     [[nodiscard]] bool WorldSession::activationPending() const noexcept {
-        return m_upload.activationPending() or (not m_preview_job and not canSelectSessionWorldView(m_transition));
+        return m_upload.activationPending() or (not m_preview_job and not canSelectView());
     }
 
     [[nodiscard]] bool WorldSession::awaitingWorkshopPicture() const noexcept {
@@ -964,18 +964,22 @@ namespace pP::game {
         return {};
     }
 
-    bool WorldSession::driverPublished() {
+    Expected<bool> WorldSession::driverPublished() {
         m_published = true;
         m_committed_preview.m_mode = EGridDiagnosticMode::textured;
-        if (not generatingWorkshopGame()) {
-            return false;
+
+        bool edit{};
+        if (generatingWorkshopGame()) {
+            m_authored_game_source = std::move(m_pending_authored_game_source);
+            m_workshop_open = false;
+            clearWorkshopPictures();
+            m_workshop_displayed = false;
+            edit = std::exchange(m_workshop_edit_terrain, false);
         }
 
-        m_authored_game_source = std::move(m_pending_authored_game_source);
-        m_workshop_open = false;
-        clearWorkshopPictures();
-        m_workshop_displayed = false;
-        return std::exchange(m_workshop_edit_terrain, false);
+        // Transfer and publication must precede any independent transport failure.
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_transition.m_error);
+        return edit;
     }
 
     void WorldSession::abandonWorkshopGame() noexcept {
@@ -1142,5 +1146,26 @@ namespace pP::game {
         }
 
         return WorkshopStep::submit;
+    }
+
+    // ------------------------------------------------------------------
+    // World storage after device quiescence
+    // ------------------------------------------------------------------
+
+    std::error_code WorldSession::shutdown() {
+        // Release borrowed command headers before their catalog and staging owners.
+        m_upload.reset();
+
+        std::error_code first_error;
+        if (m_workshop) {
+            PPR_RETAIN_ERROR_ON_FAIL(WorldSessionLog, first_error, m_workshop->shutdown());
+        }
+
+        if (m_job) {
+            PPR_RETAIN_ERROR_ON_FAIL(WorldSessionLog, first_error, m_job->shutdown());
+            m_job.reset();
+        }
+
+        return first_error;
     }
 }

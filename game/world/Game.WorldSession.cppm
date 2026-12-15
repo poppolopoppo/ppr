@@ -198,8 +198,9 @@ namespace pP::game {
             std::filesystem::path m_root{};
         };
 
-    public:
         game::SessionWorldTransition m_transition{};
+
+    public:
         game::SessionWorldFacts m_workshop_game_facts{};
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
         std::unique_ptr<colony::WorldJob> m_job{};
@@ -207,7 +208,6 @@ namespace pP::game {
         u64 m_requested_seed{42u};
         Array<std::filesystem::path> m_worldgen_roots{};
         std::string m_worldgen_profile{"frontier"};
-        game::WorldUpload m_upload{};
         std::optional<EGridDiagnosticMode> m_preview_pending{};
         u32 m_map_size{1024u};
         struct Preview {
@@ -235,22 +235,41 @@ namespace pP::game {
         bool m_modal{true};
         bool m_published{};
         bool m_frame_presented{};
-        bool m_candidate_activated{};
         bool m_workshop_edit_terrain{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
             m_workshop_closing{};
         bool m_workshop_focused{}, m_workshop_displayed{};
 
     private:
-        bool m_workshop_restoring{}, m_cancel_requested{};
+        bool m_workshop_restoring{}, m_cancel_requested{}, m_candidate_activated{};
 
-    public:
         [[nodiscard]] bool uploadSettled() const noexcept {
             return not m_upload.pending() and not m_upload.cancelling();
         }
+
+    public:
         [[nodiscard]] bool jobSettled() const noexcept {
-            return not m_job->busy() and uploadSettled();
+            return m_job and not m_job->busy() and uploadSettled();
         }
+        [[nodiscard]] bool canSelectView() const noexcept {
+            return canSelectSessionWorldView(m_transition);
+        }
+        [[nodiscard]] bool ownsDriverService() const noexcept {
+            return sessionTransitionOwnsDriverService(m_transition);
+        }
+        [[nodiscard]] bool residentPublished() const noexcept {
+            return m_published and m_candidate_activated;
+        }
+        [[nodiscard]] bool candidateReady() const noexcept {
+            return m_upload.ready() or m_candidate_activated;
+        }
+        [[nodiscard]] u32 stagedChunks() const noexcept {
+            return m_upload.stagedChunks();
+        }
+        [[nodiscard]] bool acceptResult(const GridWorldResult &result) noexcept {
+            return m_upload.acceptResult(result);
+        }
+        [[nodiscard]] std::error_code shutdown();
         [[nodiscard]] bool awaitingStartupRetry() const noexcept {
             return m_modal and
                    not m_workshop_open and
@@ -334,7 +353,7 @@ namespace pP::game {
         [[nodiscard]] bool workshopProfileSelected() const;
         [[nodiscard]] std::error_code requestWorkshopGame(config::Diagnostics &diagnostics);
         /// Only a new driver transfer commits a draft. Rollback may also restore a published world.
-        [[nodiscard]] bool driverPublished();
+        [[nodiscard]] Expected<bool> driverPublished();
         void abandonWorkshopGame() noexcept;
         void beginWorkshopReturn(colony::ColonyDriver &driver, u64 reservation_epoch);
         enum class WorkshopReturn : u8 {
@@ -348,6 +367,7 @@ namespace pP::game {
     private:
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         PreviewPublication m_staged{}, m_queued{};
+        game::WorldUpload m_upload{};
         u64 m_workshop_epoch{1ull << 63u};
         u64 m_candidate_generation{};
         u64 m_candidate_fingerprint{};
