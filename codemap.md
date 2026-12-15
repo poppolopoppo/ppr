@@ -13,7 +13,7 @@ The [engineering simplification campaign](docs/plans/ppr-engineering.md) records
 
 A real-time C++23 engine built on C++20 modules, with eleven production libraries. Core supplies allocators, containers, concurrency, I/O, configuration and HAL; asset supplies named pack indices, descriptor importing and shared asynchronous preparation; shader/RHI supply Slang-based GPU infrastructure. The game reference client exercises seeded colony simulation, physics, tools and generated rendering.
 
-`Application` owns lifecycle/platform/services/renderer and the render worker. `ApplicationEditor` owns window/input/player/camera/viewport, grid/triangle passes and UI. Interactive rendering defaults to the worker; headless hosts render inline. Game code captures owned simulation/pass payloads and acknowledges edits from matching consumed results. Kenney assets remain staged but the interactive demo draws generated grid/debug content rather than a committed fixture scene.
+`Application` owns lifecycle/platform/services/renderer and the render worker. `ApplicationEditor` owns window/input/player/camera/viewport, grid/triangle passes and UI. Interactive rendering defaults to the worker; headless hosts render inline. Game code captures owned simulation/pass payloads and acknowledges edits from matching consumed results. The interactive demo draws generated grid and debug content.
 
 ## System Entry Points
 
