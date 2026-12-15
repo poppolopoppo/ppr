@@ -152,6 +152,7 @@ namespace pP::game {
         std::optional<u64> &sequence, const RenderFrameResult &frame) noexcept;
 
     struct GameDiagnostics {
+    private:
         struct PendingScreenshot {
             std::filesystem::path m_destination{};
             std::string m_reproduction{};
@@ -160,11 +161,13 @@ namespace pP::game {
             u64 m_sequence{};
         };
 
+        std::optional<PendingScreenshot> m_screenshot{};
+        std::string m_saved_screenshot_path{};
+
+    public:
         game::GameTelemetry m_telemetry{};
         std::optional<std::filesystem::path> m_capture_frame_path{};
         std::optional<u64> m_capture_frame_sequence{};
-        std::optional<PendingScreenshot> m_screenshot{};
-        std::string m_saved_screenshot_path{};
         std::unique_ptr<game::ProfileCapture> m_profile_capture{};
         std::unique_ptr<game::IProfileCaptureSdk> m_profile_sdk{};
         std::filesystem::path m_profile_output{};
@@ -173,13 +176,24 @@ namespace pP::game {
         float m_main_ms_last{0.0f};
         bool m_worldgen_report{};
         bool m_profile_backend_noted{};
-        bool m_screenshot_failed{};
         std::atomic<bool> m_capture_frame_complete{};
         bool m_inspection_capture_requested{};
 
         [[nodiscard]] bool capturePending() const noexcept {
-            return m_screenshot or m_capture_frame_sequence;
+            return screenshotPending() or m_capture_frame_sequence;
         }
+        [[nodiscard]] bool screenshotPending() const noexcept {
+            return m_screenshot.has_value();
+        }
+        [[nodiscard]] const std::string &savedScreenshotPath() const noexcept {
+            return m_saved_screenshot_path;
+        }
+        [[nodiscard]] pP::ui::EScreenshotState screenshotStatus(bool readback, bool exercising) const noexcept;
+        [[nodiscard]] bool bindScreenshot(
+            pP::ui::EScreenshotState status, std::optional<std::chrono::sys_seconds> requested, u64 frame,
+            const pP::ui::ReproductionInfo &reproduction, std::string_view text,
+            std23::function_ref<Expected<u64>()> admit);
+        void settleScreenshot(const RenderFrameResult &result, std23::function_ref<std::error_code(u64)> rearm);
         [[nodiscard]] bool deferCaptureExit() const noexcept;
         [[nodiscard]] bool takeCaptureRequest() noexcept {
             return m_capture_deferred.exchange(false, std::memory_order_acq_rel) and
@@ -203,6 +217,7 @@ namespace pP::game {
         }
 
     private:
+        bool m_screenshot_failed{};
         mutable std::atomic<bool> m_capture_deferred{};
         SdkResult m_sdk_result{};
         std::unique_ptr<RenderLaneOperation> m_sdk_work{};

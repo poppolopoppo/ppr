@@ -2221,8 +2221,9 @@ namespace demo {
                 .m_agent_needs = m_tools.m_agent_needs_rows,
                 .m_pinned_screen = pinned_screen,
                 .m_reproduction_text = reproduction_text,
-                .m_screenshot = screenshotStatus_(),
-                .m_saved_screenshot_path = m_diagnostics.m_saved_screenshot_path,
+                .m_screenshot = m_diagnostics.screenshotStatus(
+                    surfaceReadbackEnabled(), m_automation.m_display_exercise.has_value()),
+                .m_saved_screenshot_path = m_diagnostics.savedScreenshotPath(),
             };
 
             const colony::ColonyUiFrame frame = colony::drawColonyUi(
@@ -2235,10 +2236,7 @@ namespace demo {
                 .m_left = frame.m_chrome_left};
 
             const bool screenshot = frame.m_intent and frame.m_intent->m_kind == colony::EColonyIntent::save_screenshot;
-            if (screenshot) {
-                requestScreenshot_(reproduction);
-            }
-            bindScreenshotFrame_(reproduction);
+            bindScreenshotFrame_(screenshot, view.m_screenshot, reproduction, reproduction_text);
 
             if (frame.m_intent and not screenshot) {
                 dispatchIntent_(*frame.m_intent);
@@ -3750,92 +3748,21 @@ namespace demo {
         // actual frame settlement
         // ------------------------------------------------------------------
 
-        [[nodiscard]] ui::EScreenshotState screenshotStatus_() const noexcept {
-            if (m_diagnostics.capturePending()) {
-                return ui::EScreenshotState::pending;
-            }
-            // Automated capture modes reserve the same one-shot admission.
-            if (m_automation.m_display_exercise or m_diagnostics.m_capture_frame_path or not surfaceReadbackEnabled()) {
-                return ui::EScreenshotState::unavailable;
-            }
-            return m_diagnostics.m_screenshot_failed ? ui::EScreenshotState::failed : ui::EScreenshotState::ready;
-        }
-
-        void requestScreenshot_(const ui::ReproductionInfo &reproduction) {
-            const auto status = screenshotStatus_();
-            if (status != ui::EScreenshotState::ready and status != ui::EScreenshotState::failed) {
-                return;
+        void bindScreenshotFrame_(
+            const bool clicked, const ui::EScreenshotState status, const ui::ReproductionInfo &reproduction,
+            const std::string_view text) {
+            std::optional<std::chrono::sys_seconds> requested;
+            if (clicked) {
+                requested = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
             }
 
-            const auto utc = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-            const auto executable = hal::process::currentExecutablePath();
-            auto path = game::makeScreenshotPath(executable.parent_path() / "captures", utc, reproduction);
-            std::error_code error{};
-            if (executable.empty()) {
-                error = std::make_error_code(std::errc::not_connected);
-            } else {
-                auto absolute = std::filesystem::absolute(path, error);
-                if (not error) {
-                    path = std::move(absolute);
-                }
+            if (m_diagnostics.bindScreenshot(
+                    status, requested, getFrameIndex(), reproduction, text, [this]() -> Expected<u64> {
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, requestFrameCapture());
+                        return currentFrameCaptureSequence();
+                    })) {
+                setFrameCaptureEligible(true);
             }
-            if (not error) {
-                error = requestFrameCapture();
-            }
-
-            m_diagnostics.m_saved_screenshot_path.clear();
-            m_diagnostics.m_screenshot_failed = static_cast<bool>(error);
-            if (error) {
-                game::logScreenshotFailure(path, error);
-                return;
-            }
-
-            m_diagnostics.m_screenshot.emplace(
-                game::GameDiagnostics::PendingScreenshot{
-                    .m_destination = std::move(path), .m_utc = utc, .m_sequence = currentFrameCaptureSequence()});
-        }
-
-        void bindScreenshotFrame_(const ui::ReproductionInfo &reproduction) {
-            if (not m_diagnostics.m_screenshot or m_diagnostics.m_screenshot->m_frame) {
-                return;
-            }
-
-            // Exactly one frame may carry this request at a time. A
-            // never-attempted frame can be retried with its replacement's
-            // metadata; later frames cannot overwrite the in-flight stamp.
-            auto &capture = *m_diagnostics.m_screenshot;
-            capture.m_destination = game::makeScreenshotPath(
-                capture.m_destination.parent_path(), capture.m_utc, reproduction);
-            capture.m_reproduction = ui::formatReproduction(reproduction);
-            capture.m_frame = getFrameIndex();
-            setFrameCaptureEligible(true);
-        }
-
-        void settleScreenshot_(const RenderFrameResult &result) {
-            if (not m_diagnostics.m_screenshot or m_diagnostics.m_screenshot->m_frame != result.m_frame_id) {
-                return;
-            }
-
-            auto &capture = *m_diagnostics.m_screenshot;
-            if (not result.m_surface_capture_attempted) {
-                capture.m_frame.reset();
-                return;
-            }
-            if (result.m_surface_capture_sequence != capture.m_sequence) {
-                return;
-            }
-
-            const auto saved = game::writeScreenshotResult(result, capture.m_destination, capture.m_reproduction);
-            m_diagnostics.m_screenshot_failed = not saved;
-            if (saved) {
-                m_diagnostics.m_saved_screenshot_path = game::screenshotPathText(*saved);
-            }
-
-            if (const auto error = rearmSettledFrameCapture(capture.m_sequence)) {
-                game::logScreenshotFailure(saved ? *saved : capture.m_destination, error);
-                m_diagnostics.m_screenshot_failed = true;
-            }
-            m_diagnostics.m_screenshot.reset();
         }
 
         /// Arms the one-shot capture request exactly once. The base request
@@ -3899,7 +3826,8 @@ namespace demo {
                     m_automation.m_terrain_exercise.presented(result);
                 }
             }
-            settleScreenshot_(result);
+            m_diagnostics.settleScreenshot(
+                result, [this](const u64 sequence) { return rearmSettledFrameCapture(sequence); });
             settleCaptureFrame_(result);
             m_diagnostics.m_telemetry.observe(result);
             if (m_diagnostics.m_worldgen_report) {
@@ -4072,7 +4000,7 @@ namespace demo {
             if (m_diagnostics.takeCaptureRequest()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, armCaptureFrame_());
             }
-            setFrameCaptureEligible(not m_diagnostics.m_screenshot);
+            setFrameCaptureEligible(not m_diagnostics.screenshotPending());
             PPR_RETURN_ERROR_ON_FAIL(Demo, advanceAcceptanceTrace_());
 
             if (m_automation.m_display_exercise) {

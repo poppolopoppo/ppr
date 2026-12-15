@@ -4,6 +4,7 @@ module;
 module game.application;
 import :diagnostics;
 import engine.rhi;
+import game.display;
 import std;
 
 namespace pP::game {
@@ -728,6 +729,91 @@ namespace pP::game {
                 phases[phase]);
         }
         m_performance_widget.observeProfileScopes(frame, scopes.frame());
+    }
+
+    // ------------------------------------------------------------------
+    // Interactive screenshots
+    // ------------------------------------------------------------------
+
+    pP::ui::EScreenshotState GameDiagnostics::screenshotStatus(
+        const bool readback, const bool exercising) const noexcept {
+        using State = pP::ui::EScreenshotState;
+        if (capturePending()) {
+            return State::pending;
+        }
+        if (not readback or exercising or m_capture_frame_path) {
+            return State::unavailable;
+        }
+        return m_screenshot_failed ? State::failed : State::ready;
+    }
+
+    bool GameDiagnostics::bindScreenshot(
+        const pP::ui::EScreenshotState status, const std::optional<std::chrono::sys_seconds> requested, const u64 frame,
+        const pP::ui::ReproductionInfo &reproduction, const std::string_view text,
+        const std23::function_ref<Expected<u64>()> admit) {
+        if (m_screenshot) {
+            // Only a never-attempted frame can be replaced. Keep the original
+            // request time, but label the image with the new frame's metadata.
+            if (m_screenshot->m_frame) {
+                return false;
+            }
+            m_screenshot->m_destination = makeScreenshotPath(
+                m_screenshot->m_destination.parent_path(), m_screenshot->m_utc, reproduction);
+        } else {
+            using State = pP::ui::EScreenshotState;
+            if (not requested or (status != State::ready and status != State::failed)) {
+                return false;
+            }
+
+            m_saved_screenshot_path.clear();
+            const auto executable = hal::process::currentExecutablePath();
+            const auto destination = makeScreenshotPath(
+                executable.parent_path() / "captures", *requested, reproduction);
+            std::error_code error{};
+            if (executable.empty()) {
+                error = std::make_error_code(std::errc::not_connected);
+            }
+            auto path = error ? std::filesystem::path{} : std::filesystem::absolute(destination, error);
+
+            const Expected<u64> sequence = error ? std::unexpected{error} : admit();
+            m_screenshot_failed = not sequence;
+            if (not sequence) {
+                logScreenshotFailure(error ? destination : path, sequence.error());
+                return false;
+            }
+            m_screenshot.emplace(
+                PendingScreenshot{.m_destination = std::move(path), .m_utc = *requested, .m_sequence = *sequence});
+        }
+
+        m_screenshot->m_reproduction = text;
+        m_screenshot->m_frame = frame;
+        return true;
+    }
+
+    void GameDiagnostics::settleScreenshot(
+        const RenderFrameResult &result, const std23::function_ref<std::error_code(u64)> rearm) {
+        if (not m_screenshot or m_screenshot->m_frame != result.m_frame_id) {
+            return;
+        }
+        if (not result.m_surface_capture_attempted) {
+            m_screenshot->m_frame.reset();
+            return;
+        }
+        if (result.m_surface_capture_sequence != m_screenshot->m_sequence) {
+            return;
+        }
+
+        const auto saved = writeScreenshotResult(result, m_screenshot->m_destination, m_screenshot->m_reproduction);
+        m_screenshot_failed = not saved;
+        if (saved) {
+            m_saved_screenshot_path = screenshotPathText(*saved);
+        }
+
+        if (const auto error = rearm(m_screenshot->m_sequence)) {
+            logScreenshotFailure(saved ? *saved : m_screenshot->m_destination, error);
+            m_screenshot_failed = true;
+        }
+        m_screenshot.reset();
     }
 
     // ------------------------------------------------------------------
