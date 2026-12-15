@@ -365,6 +365,35 @@ namespace pP::tests::detail {
             return default_value_v;
         }
 
+        void checkTexturedBox_(const GatePixels &pixels) {
+            const std::array<u8, 4u> center_texel = gateTexel_(pixels, 128u, 128u);
+            PPR_TEST_ASSERT(spread_(center_texel) > 12u);
+
+            // Dark-sage center (debugger-measured 38,56,46) is mid-gradient,
+            // never a saturated primary: calibrate against the read-back
+            // background corner (25,25,51 live) instead of a hardcoded clear
+            // color. Observed dist is 31; the bar sits between readback noise
+            // (<5) and signal.
+            const std::array<u8, 4u> background_texel = gateTexel_(pixels, 8u, 8u);
+            PPR_TEST_ASSERT(texelDist_(center_texel, background_texel) > 20u);
+
+            u32 chromatic = 0u;
+            const u32 sample_at[] = {64u, 128u, 192u};
+
+            for (const u32 y: sample_at) {
+                for (const u32 x: sample_at) {
+                    if (spread_(gateTexel_(pixels, x, y)) > 10u) {
+                        ++chromatic;
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(chromatic >= 5u);
+            PPR_TEST_ASSERT(
+                texelDist_(gateTexel_(pixels, 64u, 64u), gateTexel_(pixels, 192u, 192u)) > 12u or
+                texelDist_(gateTexel_(pixels, 64u, 192u), gateTexel_(pixels, 192u, 64u)) > 12u);
+        }
+
         // Final gate: textured glTF through the bindless pass with
         // MULTI-pixel DISTINCTIVE texels — the gradient texture is chromatic
         // everywhere a base-color fallback renders grayscale.
@@ -413,29 +442,7 @@ namespace pP::tests::detail {
 
             const Expected<GatePixels> pixels = readback_(device, targetRef_(target), 256u);
             PPR_TEST_ASSERT(pixels.has_value());
-            const std::array<u8, 4u> center_texel = gateTexel_(*pixels, 128u, 128u);
-            PPR_TEST_ASSERT(spread_(center_texel) > 12u);
-            // Dark-sage center (debugger-measured 38,56,46) is mid-gradient,
-            // never a saturated primary: calibrate against the read-back
-            // background corner (25,25,51 live) instead of a hardcoded clear
-            // color. Observed dist is 31; the bar sits between readback noise
-            // (<5) and signal.
-            const std::array<u8, 4u> background_texel = gateTexel_(*pixels, 8u, 8u);
-            PPR_TEST_ASSERT(texelDist_(center_texel, background_texel) > 20u);
-
-            u32 chromatic = 0u;
-            const u32 sample_at[] = {64u, 128u, 192u};
-            for (const u32 y: sample_at) {
-                for (const u32 x: sample_at) {
-                    if (spread_(gateTexel_(*pixels, x, y)) > 10u) {
-                        ++chromatic;
-                    }
-                }
-            }
-            PPR_TEST_ASSERT(chromatic >= 5u);
-            PPR_TEST_ASSERT(
-                texelDist_(gateTexel_(*pixels, 64u, 64u), gateTexel_(*pixels, 192u, 192u)) > 12u or
-                texelDist_(gateTexel_(*pixels, 64u, 192u), gateTexel_(*pixels, 192u, 64u)) > 12u);
+            checkTexturedBox_(*pixels);
 
             PPR_TEST_ASSERT(not pass.releaseScene(*uploaded));
         };
@@ -5958,36 +5965,12 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(not test_app.loadScene(gateMeshDir(), "textured_box.gltf"));
             PPR_TEST_ASSERT(not test_app.tick(frame_delta));
 
-            // The editor camera sits at (0,0,-2) facing the box's unlit -Z
-            // face straight-on (debugger: center texel 19,18,19, spread 1 —
-            // outside the box, but viewing its dark side). Drive the pass with
-            // the same calibrated snapshot as the box gate (camera outside at
-            // +Z, box framed, lit face visible). Instances submitted by tick()
-            // persist — TrianglePass::update only re-snapshots the camera.
-            const Expected<mesh::SceneAsset> bounds_scene = mesh::importAndConvert(gateMeshDir(), "textured_box.gltf");
-            PPR_TEST_ASSERT(bounds_scene.has_value());
-            const float3 box_center = bounds_scene->m_meshes.front().m_bounds.center();
-            const float3 box_size = bounds_scene->m_meshes.front().m_bounds.size();
-            const float box_max = std::max({box_size.x, box_size.y, box_size.z});
-            const float3 box_eye{
-                box_center.x + 0.25f * box_max, box_center.y + 0.2f * box_max, box_center.z + 2.2f * box_max};
-            PPR_TEST_ASSERT(not test_app.getTrianglePass().update(
-                TimeSpan{}, gateCamera_(box_eye, box_center, float2{256.0f, 256.0f})));
-
             const auto rhi = test_app.getServices().get<IRhiService>();
             PPR_TEST_ASSERT(rhi.isValid());
             rhi::IDevice &device = rhi->getDevice();
             Expected<rhi::ComPtr<rhi::ITexture>> target = makeRenderTarget_(device, 256u);
             PPR_TEST_ASSERT(target.has_value());
             Renderer &renderer = test_app.getRenderer();
-            PPR_TEST_ASSERT(not renderer.renderToTexture(
-                targetRef_(target), {DrawSubmission{test_app.getTrianglePass()}}, ColorAttachmentOps{}));
-            PPR_TEST_ASSERT(not renderer.waitOnHost());
-            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
-
-            const Expected<GatePixels> pixels = readback_(device, targetRef_(target), 256u);
-            PPR_TEST_ASSERT(pixels.has_value());
-            PPR_TEST_ASSERT(spread_(gateTexel_(*pixels, 128u, 128u)) > 12u);
 
             const auto stage_capture_catalog = [&] {
                 // Install the fixture catalog through the first owned frame,
@@ -6047,6 +6030,30 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             PPR_TEST_ASSERT(not renderer.waitOnHost());
             PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+
+            // Only a consumed editor draw replays the staged instances. Reframe
+            // that same geometry from the lit side for the calibrated box gate.
+            const Expected<mesh::SceneAsset> bounds_scene = mesh::importAndConvert(gateMeshDir(), "textured_box.gltf");
+            PPR_TEST_ASSERT(bounds_scene.has_value());
+            PPR_TEST_ASSERT(bounds_scene->m_meshes.size() == 1u);
+
+            const float3 box_center = bounds_scene->m_meshes.front().m_bounds.center();
+            const float3 box_size = bounds_scene->m_meshes.front().m_bounds.size();
+            const float box_max = std::max({box_size.x, box_size.y, box_size.z});
+            const float3 box_eye{
+                box_center.x + 0.25f * box_max, box_center.y + 0.2f * box_max, box_center.z + 2.2f * box_max};
+            PPR_TEST_ASSERT(not test_app.getTrianglePass().update(
+                TimeSpan{}, gateCamera_(box_eye, box_center, float2{256.0f, 256.0f})));
+
+            PPR_TEST_ASSERT(not renderer.renderToTexture(
+                targetRef_(target), {DrawSubmission{test_app.getTrianglePass()}}, ColorAttachmentOps{}));
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+
+            const Expected<GatePixels> pixels = readback_(device, targetRef_(target), 256u);
+            PPR_TEST_ASSERT(pixels.has_value());
+            checkTexturedBox_(*pixels);
+
             PPR_TEST_ASSERT(not test_app.tick(frame_delta));
             GridStagedFrame eligible_frame{};
             eligible_frame.m_retain_content = true;
