@@ -1,5 +1,400 @@
 # Live session pacing — 2026-12-14
 
+## Uncapped frame pairing investigation
+
+Nsight Systems, 1080p Lighting Lab overview, 2× uncapped, three seconds
+starting 13 seconds after launch. `frame_summary` found alternating
+`vkQueuePresentKHR` return intervals (even median 16.029 ms, odd
+median 0.206 ms, overall p95 17.771 ms). In the 19.55 ms frame 210,
+`graphics_api_summary` showed 0.329 ms total for the top Vulkan CPU
+API, `vkUpdateDescriptorSets`. `thread_scheduling` reported 8.759 ms
+blocked for RenderLane. `thread_concurrency` found at most three
+concurrent threads. `callstack_summary` had no blocked stacks and
+18/19 samples with broken backtraces; `frame_scan` had no ETW data.
+This confirms pairing but does not identify a particular blocking call.
+
+Separate Release traces added an admission event at the transition
+into pending physics. Compare admission of the next resident tick with
+the first render claim for the committed boundary in [1,14) seconds.
+At 2×, all 774 matched samples admitted the next tick before the claim;
+772 were followed by a retained picture, median gap 0.14 ms. At 3×
+all 802 admitted before claim, versus only one of 391 at 1×.
+
+A diagnostic trial gave the first picture up to 12 ms after release
+before admitting another tick, ending the delay on successful return.
+Using [1,8) seconds, two 2× runs reduced return p95 to 10.75 and
+11.78 ms, but only achieved 38.9 and 35.4 ticks/s. In the first,
+every one of 273 displayed boundaries incurred two fresh renders.
+Reject waiting for presentation: it transfers the stall to gameplay.
+
+Ending that delay at enqueue instead of return exposed a different
+failure. The main thread could seal the next tick before the queued
+frame claimed its live permit (`writer_sealed`). The two 2× runs reached
+60.0 and 59.9 commits/s but only 17.7 and 18.1 distinct presentations/s;
+3× reached 79.9 commits/s but only 2.6 distinct presentations/s. Reject
+this approach. The first cold control only had 2.5 seconds of active
+ticks and is excluded.
+
+To isolate the duplicate-render cost, the return-wait trial reused the
+picture for a second request for the same in-flight boundary. At 2×
+this reached 200.0 returns/s and 11.87 ms p95, versus 119.1 and 18.50 ms
+for the interleaved original-order control. Commits fell from 59.9 to
+50.3/s. The trade is unacceptable. These are diagnostic runs with
+different GPU load (mean warm HRC 6.85 vs 6.11 ms), not release claims.
+
+With the same duplicate suppression and 500 µs retirement checks, 2×
+returned 226.3/218.3 pictures/s (p95 10.56/10.65 ms), but committed
+56.7/54.9 ticks/s against the original-order control's 60.0. At 3×
+it committed only 55.0 ticks/s. The 2 ms comparison had only 2.9 s
+of active ticks, so it cannot isolate the polling contribution.
+Removed the experimental wait, reuse policy, admission trace and timer.
+
+## Session owner extraction — Release checks
+
+### Ownership handoff
+
+`ad0c6b47` reduced direct application fields from 171 to 16. The
+lifetime/dispatch review passed, but the application still contains
+about 131 methods. The following acceptance criteria track decisions,
+not member counts. Items marked open remain architectural work.
+
+| Owner | Decision and interface | Observable check and open work |
+|---|---|---|
+| `GameSession` | Active/retiring driver lifetime via `publish`, `restore`, `shutdownActive`; delivery ordering via `dispatch` | Empty delivery turn and retained-write tests; open: service and resume sequencing in `serviceSimulation` |
+| `WorldSession` | Replacement and restoration via `beginReplacement`, `restoreFacts`, `queueCommand`, `takeResult` | Frontier/Hollows reload, cancellation and upload retry; open: candidate progression in `advanceWorldJob_` and workshop transitions |
+| `SimulationController` | Wall credit, pause, step and selected speed via `admit`, `select`, `schedule`; debt priority via `canYieldToScene` | Injected-clock debt and 30/60/90 tick checks, measured achieved rates; sustained 90 unproven |
+| `GamePresentation` | Staging, pose history, snapshot permit and redraw eligibility via `stageScene`, `take`, `stageOverlap`, `settle` | Stale epoch, dropped frame, exact capture, world change, pan and commit-to-return traces; open: host still interprets refresh and settlement flags |
+| `GameTools` | Input ownership and inspection via `applyControlInput`, `pickAgent`, `refreshSelection` | Selection, terrain exercise and gesture checks; open: build validation, gesture refusal, terrain and panel decisions in the host |
+| `GameDiagnostics` | Observations, latency correlation and SDK completion via `observeFrame`, `GameTelemetry`, `pollProfileSdkOperation` | First-return and independent fence tests; open: screenshot and profile orchestration in the host, live Details check |
+| `GameAutomation` | Acceptance progression via `WorldAcceptance::advance`, exercise capture via `settleExerciseCapture` | Seed 42 acceptance and display exercise; open: display action and replay decisions in the host |
+| `GameApplication` | Framework lifetime, composition, clock, window and external service dispatch | Startup, teardown and regression checks. Open until subsystem policy above leaves the host; `update`, `advanceWorldJob_`, `drawPanel_` are the largest mixed callbacks. |
+
+### Runtime checks
+
+The first extraction yielded on any pending runtime request, even with
+an empty delivery batch. This prevented the world coordinator from
+collecting a ready request. Frontier never reached phase 1; the control
+completed in 23.8 s. `GameSession::dispatch` now reports a yield only
+after applying a delivery. `empty_delivery_turn_allows_ready_runtime_collection`
+exercises both turns with an inline runtime drain.
+
+Format Fix, Check, semantic style, `clang-rel` build and seven focused
+CTest entries passed. The first corrected Frontier run reached phase 4
+and failed allocating the HRC interval pyramid (Slang out of memory).
+With 4,580 MiB free before launch, the same binary passed Frontier and
+Hollows, seed 42. Each reported peak retained atlases 2 and texture
+entries 356. Display exercise returned 3: 100 passed, zero failed,
+two incomplete. Both minimize and restore transitions completed, but
+`minimized_suspension_1` and `_2` observed presentation advancement.
+
+Both observations retained positive framebuffer dimensions (1024×768)
+for the entire iconified window sample on X11. The presented frame
+advanced from 15324 to 15342 and 15345 to 15360 in the respective
+600 ms checks. `makeFramePacket` copied the positive extent verbatim,
+so `hasRenderTarget` kept the presentation clock and submission active.
+The correction maps iconification to a zero target extent in the owned
+packet, preserving native window metadata for restore.
+
+Verification (`minimize59`, Release Vulkan, RTX 2080, Lighting Lab
+seed 42): Format Fix, Check, touched-file semantic style, build,
+seven focused CTest entries and `--exercise-display` all exited 0.
+All 102 cases passed. With native framebuffer still 1024×768,
+the two 600 ms waits held frames 17112 and 17134 respectively.
+Restore advanced to frames 17134 and 17159. The packet snapshot test
+also checks that iconification and restore cannot mutate older packets.
+
+Post-extraction Lighting Lab overview, `clang-rel`, 1920×1080 at
+(300,120), uncapped without VSync, [1,8) seconds from first return.
+ABBA with `origin/main` at `aee26778` and the working tree at `f8824f19`
+plus the owner extraction. All four runs had visible X11 samples and
+zero dropped trace events. Rates measure host returns, not scanout.
+
+| Run | Returns/s | p50/p95/p99 ms | Fresh/retained | Distinct/s | Joint commits/s |
+|---|---:|---|---|---:|---:|
+| Main A | 186.3 | 4.71/10.49/11.20 | 402/902 | 43.7 | unavailable |
+| 2× B | 115.4 | 0.98/19.12/20.99 | 404/404 | 57.7 | 57.7 |
+| 2× B | 116.6 | 0.67/18.93/21.42 | 408/408 | 58.3 | 58.3 |
+| Main A | 196.4 | 4.55/9.48/11.00 | 430/945 | 44.0 | unavailable |
+
+All 812 local fresh→retained pairs returned less than 1 ms apart
+(median 0.151/0.142 ms), versus zero of 612 on main (4.227/4.245 ms).
+All 812 commits matched a first return. Commit→return mean 11.32/11.56 ms,
+p95 14.22/14.12 ms; mean commit→enqueue 8.97/9.30 ms and acquisition
+0.02/0.03 ms. Mean fence bounds 12.21–14.84/12.31–14.76 ms.
+The presentation regression remains a release blocker. This comparison
+measures the branch against main, not the incremental cost of extraction.
+
+### Moving camera and frame credit
+
+The full-tick reservation trial withheld a second client frame while
+physics was pending without a staged scene. It reduced commit→enqueue
+to 0.38/0.34 ms but delivered only 93.6/115.9 returns/s, p95 19.25/14.09 ms
+in the [1,8) window. The interleaved control stopped committing at 6.9 s;
+exclude it from paired comparisons.
+
+In the 1080p uncapped zoomed vertical pan, the unmodified owner build
+and main both maintained camera movement for seven seconds at the same
+depth (−68.9463). The owner build showed 840 different successive poses
+(420 live, 420 released redraws, zero retained) for 420 joint commits.
+Main showed 1,241 successive poses. Return p95 was 16.57 vs 9.40 ms.
+On the owner build the median gap within a boundary was 0.96 ms and
+across boundaries 16.12 ms, vs 5.58 and 7.22 ms on main. Pairing persists
+when the second frame redraws the scene for a changed camera. In the
+earlier unzoomed pan the camera stopped partway through one run; exclude
+the stationary tail from motion comparisons.
+
+The narrower trial deferred the second request only until CPU settlement
+of the first. The first cold trial did not begin presenting until 31.08 s;
+discard its motion window. Start movement after the grid shaders load.
+In a slower run the trial/control showed 77.0/76.6 different positions/s,
+21.50/21.01 ms p95 and 54.3/53.1 commits/s. In the common [15,21) s
+window, 184 trial redraws were obsolete at claim and one at enqueue,
+compared to 184 total stale requests on the control. The wheel input
+landed at different depths (−119.14 vs −99.28), so these figures do
+not isolate the cost of the gate. There is no demonstrated gain.
+
+Nsight Systems Vulkan batch captures (2 s starting 12 s after launch)
+contained 741/417 `vkQueueSubmit` workload records on main/local.
+451/250 had a duration of exactly 1 ns. Local first presented at 12.17 s
+vs 6.68 s on main. These are not matched steady-state GPU stage timings;
+do not use them to attribute a stall to a specific pass.
+
+An uncapped trial yielded tick admission for up to 12 ms while a staged
+scene or queued frame awaited pickup. Both 2× runs reached 163 returns/s
+(9.06/9.19 ms p95), versus 125/s (17.09 ms) on the interleaved owner
+control. Both committed only 41 ticks/s versus 60 on the control.
+In each trial 282 of 287 distinct boundaries rendered twice, compared
+with 10 of 418 on the control. This is a queue occupancy hint, not a
+claim acknowledgment. Exclude the trial from production.
+
+`--worldgen-report` recorded 1,324 owner and 348 queue-hint solver
+samples, valid with no queries skipped. Mean GPU duration over each run
+was 6.024/6.226 ms per tick, including 4.917/5.099 ms in fused stages.
+In the final 60 samples, GPU durations were 5.465/6.694 ms and host
+submit→ready observations 6.979/16.907 ms. Host observations include
+queueing and delayed polling. Both final records had 12,288 particles,
+eight substeps and five iterations. The trial started presenting at
+33.50 s versus 6.51 s for the owner; these are diagnostic windows.
+The cached main Release build uses `PPR_LOGGING_LEVEL=WARNING` versus
+`INFO` locally. Its emphasis-level GPU summaries were compiled out.
+
+Suppressing the second scene encoding during the bounded queue-hint
+trial gave 235.0 returns/s and 9.96 ms p95 vs 127.9 and 17.15 ms for
+the interleaved owner control in [1,8) s. All 414 commits had a
+matching first return (mean 2.30 ms); 59.1 vs 60.0 commits/s.
+The first trial stopped committing at 6.4 s, so exclude its [1,8)
+summary. Over [1,14) s in the warm trial, return/camera capture p95
+was 9.84/10.42 ms, distinct changes and commits both 59.5/s. Two
+bursts per tick remain. In the first five measured seconds all 588
+live enqueues across the two trials used the commit's client turn.
+
+With vertical movement at verified depth −68.9463 the reuse trial
+returned 169.9 different positions/s at 9.47 ms p95 vs 120.7 at
+16.48 ms on the owner control. It committed 56.6 vs 60.0 ticks/s.
+117 requests had no compatible picture. Main never received input
+because its build omitted the shader startup log used by this script.
+At 3× stationary the trial gave 258.1 returns/s at 8.72 ms p95 but
+only 64.7 commits/s vs 83.4 on the control. At 1× it achieved 30.0
+commits/s. Reject the 12 ms rule.
+
+The next trial offers only the commit turn and, if already captured,
+one immediately adjacent queued turn. Full two-tick debt takes priority.
+Over [1,14) s two owner trials delivered 202.8/218.8 returns/s, p95
+9.02/8.94 ms, 60.0 commits/s and 60.0/59.9 distinct changes/s. The
+owner control delivered 138.2/s, p95 16.54 ms, 60.0 commits/s and
+58.8 distinct changes/s. The control window moved during startup.
+The 3× trial committed 76.1/s. The moving trial stopped panning partway
+through; in the common [9.4,11.4) s after launch every return changed
+pose (depth −68.9463). Trial/control: 143.5/131.0 positions/s,
+16.08/16.15 ms p95, 59.5/60.0 commits/s. This brief interval does
+not demonstrate a recovery of moving-camera p95.
+
+### Logging-matched Release comparison
+
+Separate `clang-rel` tree with `PPR_LOGGING_LEVEL=WARNING`, debug info
+on, `-O3 -DNDEBUG` like the main binary. Same 1080p uncapped workload,
+turn-limited trial, ABBA, [1,8) s from first return.
+
+| Run | Returns/s | p50/p95/p99 ms | Fresh/retained | Distinct/s | Joint commits/s |
+|---|---:|---|---|---:|---:|
+| Main A | 245.9 | 4.34/8.16/8.64 | 482/1239 | 43.4 | unavailable |
+| Trial B | 239.9 | 4.40/8.85/9.92 | 420/1259 | 60.1 | 60.0 |
+| Trial B | 232.3 | 4.38/8.89/9.14 | 422/1204 | 60.1 | 60.0 |
+| Main A | 245.9 | 4.33/8.13/8.59 | 481/1240 | 43.4 | unavailable |
+
+All 840 commits matched; mean commit→return was 2.21/2.22 ms. Across
+[1,14) s, estimated wait to the next return for uniformly timed arrivals
+(`sum(gap²)/(2 sum(gap))`) was 4.09/4.03 vs 2.63/2.64 ms on main.
+This measures clustering, not input latency or physical display time.
+
+Vertical pan at depth −68.9463: trial 149.0/145.3 returns/s at
+16.13/16.19 ms p95, 60.0 commits/s. Focused main 194.6 at 8.89 ms;
+the first main run was unfocused. In 7 s starting 900 ms after crossing
+the zoom threshold, 45 duplicate live claims followed a skipped iteration
+between release and first capture and 36 followed a gap between captures.
+In both cases the one-iteration overlap test missed the second capture.
+Of 834 first returns, 524 were both denied credit on the commit turn
+and subsequently claimed under a sealed writer.
+
+Of the first returns under a sealed writer, 218/233 per run followed
+gaps over 12 ms. Mean gap components in ms, using the same frame's
+camera and claim events:
+
+| Run | Previous return → camera | Camera → claim | Claim → return | Total |
+|---|---:|---:|---:|---:|
+| B1 | 10.80 | 3.01 | 1.77 | 15.59 |
+| B2 | 10.48 | 2.73 | 2.14 | 15.35 |
+
+These are host events. They locate the largest delay before the
+camera sample without assigning it to a particular GPU pass.
+Replacing picture-only overlap with held-scene redraw removed the
+unavailable-picture requests in two unfocused pan samples, but p95
+remained 16.14/16.09 ms versus 16.13 ms with picture-only overlap.
+
+### Redraw keyed to the captured release
+
+The next trial bound the second offer to the same released boundary
+even across denied client turns. Scheduling still yielded only the
+release turn and one queued overlap. All three pans were unfocused,
+with throttling disabled, depth −68.9463, at least 94 different poses
+per half second, no stale poses and no trace loss. In the 7 s window
+starting 900 ms after crossing the zoom threshold:
+
+| Run | Poses/s | Pose p95/p99 ms | Camera p95 ms | Distinct boundaries | Joint commits |
+|---|---:|---|---:|---:|---:|
+| Trial | 237.6 | 8.95/9.40 | 8.75 | 420 | 420 |
+| Main | 197.0 | 8.80/9.81 | 9.10 | 324 | unavailable |
+| Trial | 228.4 | 9.05/11.03 | 8.96 | 421 | 420 |
+
+Mean commit→return was 2.59/3.21 ms for 419/420 in-window matches,
+with exactly 420 live renders in each trial. The stationary comparison
+still failed: 160.4 vs 219.6 returns/s, p95 16.98 vs 8.66 ms over
+[1,8) s. Over [1,14) s 281 fresh returns were claimed under a sealed
+writer. 1× achieved 30.0 commits/s, 2× 60.0, 3× 68.8 versus 68.5
+for the INFO owner control. These are separate workloads; the pan
+improvement does not clear the stationary regression.
+
+### Half-interval credit trial
+
+Let a release survive denied turns until 1.5 ticks of accumulated
+credit. In two 1080p stationary runs this still produced 170.6/157.4
+returns/s at 16.53/17.39 ms p95 vs main 234.3 at 8.55 ms. In trial
+two, seconds [3,7) contained 127/117/124/118 returns with 53/59/58/59
+fresh frames claimed under the next writer. Mean lighting GPU time
+was 5.34–5.47 ms in those seconds vs 6.17–6.52 ms during [9,14)
+when the same run reached 235–240 returns/s with no sealed fresh
+claims. Lighting time alone does not explain the two regimes.
+
+Pan: 161.9 poses/s at 16.10 ms p95 vs 186.3 at 9.30 ms, different
+focus states. Follow VSync: 119.9 returns/s at 8.76 ms p95, Paced 120:
+101.4 at 18.53 ms; both 60.0 commits/s. Uncapped 3840×2160 window:
+117.0 at 18.68 ms and 58.6 commits/s. Uncapped 1080p 3×: 73.4
+commits/s. The compact panel opened, but the Details click did not
+switch modes. No trace loss in the stationary or display runs. Both
+Release builds and seven focused tests passed. Reject this threshold.
+
+### Full carry interval — rejected
+
+The same eligibility window extended to `nextTickDelay + wallPeriod`
+lost simulation throughput too. In 1080p ABBA, main returned 208.0/211.9
+frames/s (8.98/8.87 ms p95), trial 134.3/144.0 (18.50/18.27 ms p95)
+at 57.1/57.9 commits/s. At 3× the trial achieved 65.9 vs 64.4 commits/s
+for the INFO owner control. In focused pans the trial delivered
+126.4/129.4 positions/s at 17.03/16.85 ms p95 vs 162.6 at 10.84 ms
+on main. The two runs included 291/269 consecutive sealed-to-sealed
+first-return intervals averaging 17.42/17.36 ms. End the wait-for-credit
+experiment. Format, semantic style, both builds and focused tests passed.
+
+In a separate Paced 120 run, F3 → Details showed 60 matched ticks,
+8.83 ms mean and 12.64 ms p95 commit to return. Pausing showed
+`No matched ticks` while surface fences continued to update. The
+live font rendered the range separator as `?` (`7.14?9.25 ms`);
+use `to` for the fence range.
+
+### Single-release coalescing pilot
+
+Yield only on the release turn and one adjacent queued turn. If the
+next writer has already started, use the renderer's redraw permit for
+the preceding release when the snapshot has no terrain work. Older
+backing needs the current snapshot. The tick schedule does not wait
+for frame credit. INFO vs INFO owner control, 1080p uncapped:
+
+| Workload | Returns/s | p95 ms | Commits/s | Distinct/s |
+|---|---:|---:|---:|---:|
+| Trial 2× stationary | 183.9 | 9.99 | 59.7 | 54.9 |
+| Owner 2× stationary | 124.4 | 17.96 | 60.1 | 59.9 |
+| Trial 3× stationary | 170.7 | 12.70 | 81.1 | 40.3 |
+| Trial 2× pan | 187.4 | 10.78 | 59.9 | 48.1 |
+| Owner 2× pan | 121.4 | 16.32 | 60.0 | 59.7 |
+
+The control window moved during startup and pan focus differed.
+The pan window began 900 ms after crossing the zoom threshold.
+Trial vs control: 187.3 vs 121.3 distinct poses/s, 336 vs 417
+in-window first matches at 2.70 vs 10.19 ms mean. Fewer rendered
+world samples mean more intervening commits have no latency sample.
+This pilot alone cannot establish parity with main.
+
+### Coalescing across display modes — rejected
+
+Matched WARNING Release ABBA, [1,8) s, 1080p stationary, no trace loss:
+
+| Run | Returns/s | p95/p99 ms | Distinct/s | Commits/s |
+|---|---:|---|---:|---:|
+| Main | 238.4 | 8.25/8.73 | 44.6 | unavailable |
+| Trial | 179.6 | 9.09/10.02 | 58.7 | 60.0 |
+| Trial | 191.6 | 9.46/11.19 | 56.3 | 59.9 |
+| Main | 231.3 | 8.54/9.03 | 43.9 | unavailable |
+
+Last main window moved at startup. Trial: 389/284 live claims rejected
+as writer sealed, 411/394 first returns (2.33/2.34 ms mean). Pan:
+199.0/196.9 poses/s at 9.16/9.53 ms p95. Exclude the main pan:
+after a focus change the last nine half-second bins had zero new poses.
+
+Follow VSync returned 119.7/s at 8.71 ms p95, but coalescing reduced
+world updates to 30.1/s at 60 commits/s. Paced 120 returned 97.7/s
+at 16.94 ms p95 and 39.1 updates/s. The paced runs need the ordinary
+snapshot path. Uncapped 1×/3× achieved 30.0/80.4 commits/s; 4K 2×
+achieved 58.7 commits/s at 159.1 returns/s and 10.71 ms p95.
+Details showed `5.45 to 7.91 ms` with the corrected range separator.
+Both builds, formatting, style and seven focused tests passed.
+
+### Uncapped-only coalescing with read-only overlap
+
+Follow VSync restored 59.9 distinct world changes/s at 119.7 returns/s
+(8.80 ms p95), 60 commits/s. Paced 120 measured 109.1/s at 16.65 ms
+p95 vs main 118.7/s at 10.47 ms. During [1,8) s the trial dropped
+53 released redraws at claim with stale boundary and writer sealed.
+For example frame 2417 offered release 155 at 10783.111 ms, then
+failed claim at 10783.460 ms. No deadline or credit change here.
+
+In the matched uncapped 1080p ABBA, [1,14) s:
+
+| Run | Returns/s | p95 ms | Expected wait ms | Distinct/s |
+|---|---:|---:|---:|---:|
+| Main | 237.9 | 8.30 | 2.74 | 43.2 |
+| Trial | 238.0 | 9.88 | 4.10 | 59.8 |
+| Trial | 209.8 | 9.97 | 3.75 | 58.5 |
+| Main | 216.4 | 8.75 | 3.02 | 45.5 |
+
+The first main window moved at startup. The trial sustained 59.9/60.0
+commits/s. Read-only overlap reduced writer-sealed claim rejections
+to 0/4 over [1,8) s, but still produced paired returns. The matching
+focused pan gave 183.4 vs 177.3 poses/s, p95 11.20 vs 9.17 ms.
+Second trial pan unfocused (173.6/s, 11.68 ms). Formatting, semantic
+style, both builds and seven focused tests passed. Pacing gate open.
+
+### Render-lane retry ordering — rejected
+
+Servicing a frame wake before retrying an already pending operation
+reduced Paced 120 stale redraw claims to 34/29 in the two seven-second
+windows. Still only 111.1/113.1 returns/s, p95 14.74/13.66 ms vs main
+118.6/s and 10.31 ms. Follow VSync regressed to 77.3/s at 24.28 ms
+p95, 51.0 commits/s and 347 stale redraw claims. Reverted the change
+to `runLane_`. The next check isolates admission of renderer-owned
+backing between solver publication and joint release. The packed
+particle identity, slab, lighting and actor resources belong to the
+released scene, independently of live solver views.
+
 ## Post-cleanup Release comparison
 
 `6c67dd52` versus `origin/main` at `aee26778`, Linux `clang-rel`,
