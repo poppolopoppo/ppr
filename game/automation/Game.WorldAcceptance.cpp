@@ -383,7 +383,12 @@ namespace pP::game {
         }
     }
 
-    DisplayExerciseObservation GameAutomation::displayObservation(const TerrainExercise::Inputs &inputs) {
+    DisplayExerciseObservation GameAutomation::displayObservation(
+        const TerrainExercise::Inputs &inputs, const bool stopping) {
+        if (not stopping) {
+            m_terrain_exercise.advance(inputs);
+        }
+
         auto observation = m_evidence;
         const auto &state = inputs.m_ui_state;
         observation.m_ack_settled = not state.m_display.m_watch_ack;
@@ -397,6 +402,37 @@ namespace pP::game {
         m_terrain_exercise.observe(inputs, observation);
         observeDisplayError(observation, state);
         return observation;
+    }
+
+    Expected<std::optional<DisplayExerciseAction>> GameAutomation::advanceDisplay(
+        const TerrainExercise::Inputs &inputs, const DisplayExerciseObservation &observation, const TimePoint now,
+        colony::ColonyUiState &state) {
+        auto action = m_display_exercise->advance(observation, now);
+        if (not action or not *action) {
+            return action;
+        }
+
+        m_terrain_exercise.reset(inputs);
+        m_evidence.m_action_submitted = false;
+        m_evidence.m_action_error = {};
+        m_evidence.m_action_message.clear();
+        state.m_notice = {};
+        state.m_display.m_last_error.clear();
+
+        using Action = EDisplayExerciseActionKind;
+        switch ((**action).m_kind) {
+            case Action::terrain_toolbar_roundtrip: m_terrain_exercise.startToolbar(); break;
+            case Action::terrain_brush_surface: m_terrain_exercise.startSurface(); break;
+            case Action::terrain_continuous_replay: m_terrain_exercise.startReplay(); break;
+            case Action::wait_suspension: break;
+            default: return action;
+        }
+        return std::nullopt;
+    }
+
+    void GameAutomation::recordDisplayFrame(const u64 frame) {
+        m_terrain_exercise.uiFrame().m_items.clear();
+        m_exercise_frames.record(frame, m_evidence.m_live_revision);
     }
 
     void GameAutomation::noteDisplaySubmission(const colony::ColonyUiState &state) {
@@ -427,21 +463,39 @@ namespace pP::game {
         m_evidence.m_reload_post = invocation->m_post.m_value;
     }
 
-    bool GameAutomation::settleExerciseCapture(const RenderFrameResult &result) {
-        const auto capture = takeFrameCapture(m_exercise_capture_sequence, result);
-        if (not capture) {
-            return false;
-        }
-
-        const auto error = *capture ? *capture : writeSurfacePng(*result.m_surface_pixels, m_exercise_capture_target);
-
+    void GameAutomation::noteExerciseCapture(
+        const std::string &image, const std::error_code error, const u64 sequence) {
+        m_evidence.m_capture_complete = static_cast<bool>(error);
         m_evidence.m_capture_error = error;
-        m_evidence.m_capture_complete = true;
-
+        m_evidence.m_capture_path.clear();
         if (not error) {
-            m_evidence.m_capture_path = m_exercise_capture_target.string();
+            m_exercise_capture_target = m_display_exercise->output() / image;
+            m_exercise_capture_sequence = sequence;
+        }
+    }
+
+    void GameAutomation::settleDisplayFrame(
+        const RenderFrameResult &result, const std23::function_ref<std::error_code()> rearm) {
+        const auto capture = takeFrameCapture(m_exercise_capture_sequence, result);
+        if (capture) {
+            const auto error = *capture ? *capture
+                                        : writeSurfacePng(*result.m_surface_pixels, m_exercise_capture_target);
+            const auto settled = error ? error : rearm();
+
+            // A timed-out readback can outlive a subsequent rejected request.
+            if (not m_evidence.m_capture_complete) {
+                m_evidence.m_capture_complete = true;
+                m_evidence.m_capture_error = settled;
+                if (not error) {
+                    m_evidence.m_capture_path = m_exercise_capture_target.string();
+                }
+            } else if (settled) {
+                PPR_LOG(WorldAcceptanceLog, warning, "late exercise capture failed", {{"error", settled.message()}});
+            }
         }
 
-        return not error;
+        if (m_exercise_frames.settle(result, m_evidence)) {
+            m_terrain_exercise.presented(result);
+        }
     }
 }

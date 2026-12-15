@@ -109,16 +109,33 @@ namespace pP::game {
         std::optional<game::DisplayExercise> m_display_exercise{};
         game::TerrainExercise m_terrain_exercise{};
         game::DisplayExerciseObservation m_evidence{.m_live_revision = 1u};
+
+    private:
         game::ExerciseFrames m_exercise_frames{};
         std::filesystem::path m_exercise_capture_target{};
         std::optional<u64> m_exercise_capture_sequence{};
+
+    public:
         std::optional<u64> m_repro_ticks{};
         std::optional<ReproTarget> m_repro_target{};
 
         [[nodiscard]] std::error_code beginDisplayExercise(const GameInvocation &invocation, TimePoint now);
-        [[nodiscard]] DisplayExerciseObservation displayObservation(const TerrainExercise::Inputs &inputs);
+        [[nodiscard]] DisplayExerciseObservation displayObservation(
+            const TerrainExercise::Inputs &inputs, bool stopping);
+        [[nodiscard]] Expected<std::optional<DisplayExerciseAction>> advanceDisplay(
+            const TerrainExercise::Inputs &inputs, const DisplayExerciseObservation &observation, TimePoint now,
+            colony::ColonyUiState &state);
+        void recordDisplayFrame(u64 frame);
+        void noteDisplaySave(std::error_code error) noexcept {
+            m_evidence.m_save_complete = true;
+            m_evidence.m_save_error = error;
+        }
+        void noteLivePicture() noexcept {
+            ++m_evidence.m_live_revision;
+        }
         void noteDisplaySubmission(const colony::ColonyUiState &state);
         void reloadExerciseOverlay(const std::filesystem::path &path);
-        bool settleExerciseCapture(const RenderFrameResult &result);
+        void noteExerciseCapture(const std::string &image, std::error_code error, u64 sequence);
+        void settleDisplayFrame(const RenderFrameResult &result, std23::function_ref<std::error_code()> rearm);
     };
 }

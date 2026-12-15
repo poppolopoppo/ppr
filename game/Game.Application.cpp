@@ -1477,22 +1477,21 @@ namespace demo {
                 .m_world_frame_presented = m_world.visible(),
                 .m_workshop_open = m_world.m_workshop_open,
                 .m_available = terrainUnavailable_().empty()};
-            if (not isExitRequested() and not m_close_requested.load(std::memory_order_acquire)) {
-                m_automation.m_terrain_exercise.advance(inputs);
-            }
 
             const auto observation = buildDisplayExerciseObservation_(inputs);
-            auto action = m_automation.m_display_exercise->advance(observation, now);
+            const auto action = m_automation.advanceDisplay(inputs, observation, now, m_tools.m_ui_state);
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
-            if (action and action->has_value()) {
-                executeDisplayExerciseAction_(**action, inputs);
+            if (*action) {
+                PPR_RETURN_ERROR_ON_FAIL(Demo, executeDisplayExerciseAction_(**action));
             }
+            m_automation.recordDisplayFrame(getFrameIndex());
             return {};
         }
 
         [[nodiscard]] game::DisplayExerciseObservation buildDisplayExerciseObservation_(
             const game::TerrainExercise::Inputs &inputs) {
-            auto observation = m_automation.displayObservation(inputs);
+            auto observation = m_automation.displayObservation(
+                inputs, isExitRequested() or m_close_requested.load(std::memory_order_acquire));
 
             if (m_automation.m_display_exercise->needsCapabilities()) {
                 if (auto capabilities = displayCapabilities()) {
@@ -1533,15 +1532,7 @@ namespace demo {
             return observation;
         }
 
-        void executeDisplayExerciseAction_(
-            const game::DisplayExerciseAction &action, const game::TerrainExercise::Inputs &inputs) {
-            m_automation.m_terrain_exercise.reset(inputs);
-            m_automation.m_evidence.m_action_submitted = false;
-            m_automation.m_evidence.m_action_error = {};
-            m_automation.m_evidence.m_action_message.clear();
-            m_tools.m_ui_state.m_notice = {};
-            m_tools.m_ui_state.m_display.m_last_error.clear();
-
+        [[nodiscard]] std::error_code executeDisplayExerciseAction_(const game::DisplayExerciseAction &action) {
             using Action = game::EDisplayExerciseActionKind;
             using Intent = colony::EColonyIntent;
             const auto submit = [&](const Intent intent) {
@@ -1564,19 +1555,18 @@ namespace demo {
                 case Action::keep_display: applyIntent_({0u, Intent::display_keep, false}); break;
                 case Action::save_display:
                     applyIntent_({0u, Intent::display_save, false});
-                    m_automation.m_evidence.m_save_complete = true;
-                    m_automation.m_evidence.m_save_error = m_tools.m_ui_state.m_notice.m_error;
+                    m_automation.noteDisplaySave(m_tools.m_ui_state.m_notice.m_error);
                     break;
                 case Action::live_picture:
                 case Action::restore_live_baseline:
                     m_tools.m_ui_state.m_world_light = action.m_world_light;
                     m_tools.m_ui_state.m_pixel_scale = action.m_pixel.m_pixel_scale;
                     m_tools.m_ui_state.m_post = action.m_post;
-                    ++m_automation.m_evidence.m_live_revision;
+                    m_automation.noteLivePicture();
                     break;
                 case Action::reset_live_picture:
                     applyIntent_({0u, Intent::reset_lighting_post, false});
-                    ++m_automation.m_evidence.m_live_revision;
+                    m_automation.noteLivePicture();
                     break;
                 case Action::minimize_window:
                 case Action::restore_window: {
@@ -1599,32 +1589,15 @@ namespace demo {
                     break;
                 }
                 case Action::reload_overlay: m_automation.reloadExerciseOverlay(m_display_session.overlayPath()); break;
-                case Action::capture_image: armExerciseCapture_(action.m_image); break;
-                case Action::terrain_toolbar_roundtrip: m_automation.m_terrain_exercise.startToolbar(); break;
-                case Action::terrain_brush_surface: m_automation.m_terrain_exercise.startSurface(); break;
-                case Action::terrain_continuous_replay: m_automation.m_terrain_exercise.startReplay(); break;
-                case Action::wait_suspension: break;
+                case Action::capture_image: {
+                    const auto error = requestFrameCapture();
+                    m_automation.noteExerciseCapture(action.m_image, error, currentFrameCaptureSequence());
+                    break;
+                }
                 case Action::quit: applyIntent_({0u, Intent::quit, false}); break;
+                default: return std::make_error_code(std::errc::invalid_argument);
             }
-        }
-
-        void armExerciseCapture_(const std::string_view image) {
-            m_automation.m_evidence.m_capture_complete = false;
-            m_automation.m_evidence.m_capture_error = {};
-            m_automation.m_evidence.m_capture_path.clear();
-            m_automation.m_exercise_capture_target = m_automation.m_display_exercise->output() / std::string{image};
-            if (const std::error_code error = requestFrameCapture()) {
-                m_automation.m_evidence.m_capture_complete = true;
-                m_automation.m_evidence.m_capture_error = error;
-                return;
-            }
-            m_automation.m_exercise_capture_sequence = currentFrameCaptureSequence();
-        }
-
-        void settleExerciseCapture_(const RenderFrameResult &result) {
-            if (m_automation.settleExerciseCapture(result)) {
-                m_automation.m_evidence.m_capture_error = rearmFrameCapture();
-            }
+            return {};
         }
 
         /// Tool selection keeps the dig invariant (armed == tool == dig).
@@ -3713,10 +3686,7 @@ namespace demo {
 
             m_diagnostics.observeProfileFrame(result);
             if (m_automation.m_display_exercise) {
-                settleExerciseCapture_(result);
-                if (m_automation.m_exercise_frames.settle(result, m_automation.m_evidence)) {
-                    m_automation.m_terrain_exercise.presented(result);
-                }
+                m_automation.settleDisplayFrame(result, [this] { return rearmFrameCapture(); });
             }
             m_diagnostics.settleScreenshot(
                 result, [this](const u64 sequence) { return rearmSettledFrameCapture(sequence); });
@@ -3897,8 +3867,6 @@ namespace demo {
 
             if (m_automation.m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(m_observation_clock->now()));
-                m_automation.m_terrain_exercise.uiFrame().m_items.clear();
-                m_automation.m_exercise_frames.record(getFrameIndex(), m_automation.m_evidence.m_live_revision);
             }
 
             PPR_DEFER {
