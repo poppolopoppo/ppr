@@ -2808,24 +2808,15 @@ namespace demo {
             m_automation.m_auto_exit_seconds = seconds;
         }
 
-        /// One-shot final-frame PNG destination. Enables the startup surface
-        /// readback capability, so it must run before initialize()/run(). The
-        /// first graceful exit captures one presented frame to this path before
-        /// the process actually exits; an unset path leaves the run unchanged.
         void setReproTicks(const u64 ticks) noexcept {
             m_automation.m_repro_ticks = ticks;
         }
 
+        /// Enable surface readback before startup for one final presented frame.
         [[nodiscard]] std::error_code setCaptureFramePath(std::filesystem::path path) {
             PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             m_diagnostics.m_capture_frame_path = std::move(path);
             return {};
-        }
-
-        /// Focus-throttle opt-out: forwards to Application so profiling and
-        /// bounded runs keep full frame rate when the window loses focus.
-        void setNoFocusThrottle(const bool enabled) noexcept {
-            Application::setNoFocusThrottle(enabled);
         }
 
         /// Startup picture baseline: the lower-precedence reset target with
