@@ -51,6 +51,7 @@ export namespace pP::game {
         [[nodiscard]] TimePoint deadline(const colony::ColonyDriver &driver, TimePoint now) const noexcept;
 
         [[nodiscard]] double deferredTicks(const colony::ColonyDriver &driver, TimePoint now) const noexcept;
+        [[nodiscard]] bool canYieldToScene(const colony::ColonyDriver &driver, TimePoint now) const noexcept;
         [[nodiscard]] bool measured() const noexcept {
             return m_measured;
         }

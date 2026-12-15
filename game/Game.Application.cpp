@@ -4019,23 +4019,10 @@ namespace demo {
                 return {};
             }
 
-            if (m_session.driver()->contentCatalog() and
-                not m_session.driver()->matterAttached() and
-                not m_session.driver()->particleView()) {
-                if (m_presentation.m_live_seed_boundary != boundary) {
-                    auto seeds = m_presentation.m_particles.capture(*m_session.driver());
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, seeds);
-                    m_presentation.m_live_seeds = std::move(*seeds);
-                    m_presentation.m_live_seed_boundary = boundary;
-                }
-            } else {
-                m_presentation.m_live_seeds.clear();
-                m_presentation.m_live_seed_boundary.reset();
-            }
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, m_presentation.provision(
+                          *m_session.driver(), *boundary, liveTerrainMode_(), gridStageForProvisioning()));
 
-            colony::provisionLiveGridStage(
-                *m_session.driver(), m_presentation.m_present_full_refresh, liveTerrainMode_(),
-                m_presentation.m_live_seeds.size(), m_presentation.m_packet, gridStageForProvisioning());
             const auto agents = m_session.driver()->agentSummaries().size();
             provisionTriangleStage(
                 agents * (1u + colony::kMaxPathPts) +
@@ -4371,10 +4358,41 @@ namespace demo {
                 return {};
             }
 
+            if (offerReleasedScene_(now)) {
+                return {};
+            }
+
             const auto elapsed = m_simulation.admit(*m_session.driver(), now);
             PPR_RETURN_ERROR_ON_FAIL(Demo, elapsed);
 
             return updateDriver_(*elapsed, now);
+        }
+
+        [[nodiscard]] bool uncappedPresentation_() const noexcept {
+            return not presentationVsyncRequested() and getTargetFrameTime().value_or(TimeSpan{}) == TimeSpan{};
+        }
+
+        [[nodiscard]] bool offerReleasedScene_(const TimePoint now) noexcept {
+            return uncappedPresentation_() and
+                   m_presentation.offerTurn(getFrameIndex(), renderLane() and renderLane()->hasQueuedFrames()) and
+                   m_simulation.canYieldToScene(*m_session.driver(), now);
+        }
+
+        [[nodiscard]] bool requiresExactSample_(const colony::ColonyDriver &driver) const noexcept {
+            return driver.paused() or
+                   driver.matterStalled() or
+                   m_presentation.m_grid_reset_pending or
+                   m_diagnostics.m_inspection_capture_requested or
+                   m_automation.m_repro_capture_pending or
+                   (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks);
+        }
+
+        [[nodiscard]] bool canReuseScene_(const colony::ColonyDriver &driver) const noexcept {
+            return uncappedPresentation_() and
+                   not requiresExactSample_(driver) and
+                   not m_presentation.m_present_full_refresh and
+                   not m_diagnostics.m_screenshot and
+                   not m_diagnostics.m_capture_exit_pending;
         }
 
         [[nodiscard]] std::error_code applySessionDelivery_(
@@ -5131,9 +5149,8 @@ namespace demo {
                     // The last tick before detachment may never have reached
                     // the screen. Retained terrain cannot prove that boundary.
                     auto &stage = beginGridStage();
-                    const auto captured = colony::captureLiveGridStage(
-                        getFrameIndex(), *m_session.driver(), m_presentation.m_present_full_refresh, liveTerrainMode_(),
-                        std::nullopt, m_presentation.m_packet, stage);
+                    const auto captured = m_presentation.captureResumed(
+                        *m_session.driver(), getFrameIndex(), liveTerrainMode_(), stage);
                     if (captured == std::errc::no_buffer_space) {
                         deferClientFrame();
                     } else {
@@ -5170,14 +5187,9 @@ namespace demo {
             const auto *const driver = m_session.driver();
             const auto readable = driver ? driver->presentationBoundary() : std::nullopt;
             if (readable and not m_world.m_modal and not m_world.m_initial_presentation) {
-                const bool exact = driver->paused() or
-                                   driver->matterStalled() or
-                                   m_presentation.m_grid_reset_pending or
-                                   m_diagnostics.m_inspection_capture_requested or
-                                   m_automation.m_repro_capture_pending or
-                                   (m_automation.m_repro_ticks and driver->tickCount() >= *m_automation.m_repro_ticks);
-                const auto delay = exact ? TimeSpan{}
-                                         : TimeSpan{std::chrono::seconds{1}} / (driver->tickHz() * driver->speed());
+                const auto delay = requiresExactSample_(*driver)
+                                       ? TimeSpan{}
+                                       : TimeSpan{std::chrono::seconds{1}} / (driver->tickHz() * driver->speed());
                 m_presentation.sample(
                     *readable, driver->tickCount(), driver->lastCoverageRevision(), observation_begin, delay,
                     driver->agentSummaries());
@@ -5217,13 +5229,16 @@ namespace demo {
             }
 
             const auto boundary = m_session.driver()->presentationBoundary();
+            const bool reuse = canReuseScene_(*driver);
             if (not boundary) {
                 const auto writer = m_session.m_matter_runtime.worldWriterTicket();
                 auto &grid = gridStageForProvisioning();
                 if (not writer or
                     not driver->physicsPending() or
                     driver->matterStalled() or
-                    not m_presentation.take(*writer, grid, beginTriangleStage())) {
+                    not m_presentation.take(
+                        *writer, grid, beginTriangleStage(),
+                        reuse and renderLane() ? renderLane()->releasedRedrawPermit(*writer) : std::nullopt)) {
                     submitSessionGridStage_({});
                 }
 
@@ -5242,33 +5257,24 @@ namespace demo {
                 return {};
             }
 
+            auto &frame_stage = beginGridStage();
+            if (m_presentation.stageOverlap(getFrameIndex(), *boundary, frame_stage, not reuse, *getMainCamera())) {
+                super_t::submitGridStage(std::move(frame_stage));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
+                return drawPanel_({}, false);
+            }
+
             // Capture the readable initial install or latest release, with its
             // world generation as the upload acknowledgement seed.
-            m_presentation.discardPending();
-            auto &frame_stage = beginGridStage();
-            const auto seeds = m_presentation.m_live_seed_boundary and
-                                       m_presentation.m_live_seed_boundary == m_session.driver()->presentationBoundary()
-                                   ? std::optional{std::span<const GridParticleBatch>{m_presentation.m_live_seeds}}
-                                   : std::nullopt;
-            // Reset intent and revision acknowledgments belong only to
-            // actual terrain captures, never the retained static stage.
-            const auto captured = colony::captureLiveGridStage(
-                getFrameIndex(), *m_session.driver(), m_presentation.m_present_full_refresh, liveTerrainMode_(), seeds,
-                m_presentation.m_packet, frame_stage);
+            const auto captured = m_presentation.capture(
+                *m_session.driver(), getFrameIndex(), liveTerrainMode_(), frame_stage, boundary == readable);
             std::span<const sim::ChunkPos> present_chunks;
-            if (captured == std::errc::no_buffer_space) {
+            if (not captured and captured.error() == std::errc::no_buffer_space) {
                 deferClientFrame();
-            } else if (captured) {
-                m_presentation.m_present_full_refresh = true;
-                PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
             } else {
-                frame_stage.m_reset_caches = std::exchange(m_presentation.m_grid_reset_pending, false);
-                if (frame_stage.m_gpu_particles and boundary == readable) {
-                    m_presentation.apply(*frame_stage.m_gpu_particles);
-                }
-
+                PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
                 submitSessionGridStage_(std::move(frame_stage));
-                present_chunks = m_presentation.m_packet.m_present_chunks;
+                present_chunks = *captured;
             }
             tick_phase.reset();
 
@@ -5285,7 +5291,7 @@ namespace demo {
                 refreshHover_();
             }
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
-            if (not captured) {
+            if (captured) {
                 const auto debug_staged = m_presentation.m_actor_stage.stageActors(
                     beginTriangleStage(), *m_session.driver(), m_presentation, present_chunks,
                     m_tools.m_pan_controller ? m_tools.m_pan_controller->getLogicalMetresPerPixel() : 0.5f,
@@ -5458,9 +5464,7 @@ namespace demo {
             m_world.clearCommands();
             // A failed update can skip the normal frame-final packet reset.
             // Release its GPU-view headers only after the proof/drain above.
-            m_presentation.m_packet = {};
-            m_presentation.m_live_seeds = {};
-            m_presentation.m_live_seed_boundary.reset();
+            m_presentation.releaseStaging();
 
             if (m_world.m_workshop) {
                 PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_world.m_workshop->shutdown());

@@ -3362,15 +3362,37 @@ namespace pP::game::tests::detail::checkpoint {
 
         TrianglePass::TriangleStagedFrame actors{};
         const WorldUpdateTicket writer{*boundary, boundary->m_released_sequence + 1u};
-        presentation.publish(*boundary);
+        auto previous = *boundary;
+        --previous.m_released_sequence;
+        const ReleasedRedrawPermit redraw{{previous, 1u}, writer};
+        presentation.sample(previous, prior - 1u, 1u, TimePoint{}, period, {});
+        presentation.sample(*boundary, prior, 1u, TimePoint{} + period, period, {});
+
+        // Even a matching redraw cannot replace a pending terrain upload.
+        presentation.publish(*boundary, 1u);
         colony::provisionLiveGridStage(driver, false, tiles, 0u, scratch, grid);
-        PPR_TEST_ASSERT(presentation.take(writer, grid, actors));
+        PPR_TEST_ASSERT(presentation.take(writer, grid, actors, redraw));
         PPR_TEST_ASSERT(grid.uploads().size() == uploads);
-        PPR_TEST_ASSERT(not presentation.take(writer, grid, actors));
+        PPR_TEST_ASSERT(not presentation.take(writer, grid, actors, std::nullopt));
+
+        // A clean snapshot can yield to the previous scene once. A scene
+        // two releases behind must get a fresh particle snapshot instead.
+        GridStagedFrame clean{};
+        clean.m_offer = WorldOffer::live(*boundary);
+        clean.m_gpu_particles = driver.particleView();
+        presentation.publish(*boundary, 2u);
+        PPR_TEST_ASSERT(not presentation.take(writer, clean, actors, redraw));
+        PPR_TEST_ASSERT(liveInput(clean.m_offer)->m_snapshot_writer_sequence == 0u);
+
+        auto older = redraw;
+        --older.m_scene.m_content.m_released_sequence;
+        presentation.publish(*boundary, 3u);
+        PPR_TEST_ASSERT(presentation.take(writer, clean, actors, older));
+        PPR_TEST_ASSERT(liveInput(clean.m_offer)->m_snapshot_writer_sequence == writer.m_sequence);
 
         // A queued sample that misses its epoch cannot read recycled solver rows.
         grid.m_offer = WorldOffer::live(*boundary);
-        presentation.publish(*boundary);
+        presentation.publish(*boundary, 4u);
         PPR_TEST_ASSERT(not driver.update(2 * period));
         PPR_TEST_ASSERT(not driver.setSpeed(1u, 2 * period));
         for (u32 i = 0; i < 7u; ++i) {
@@ -3382,7 +3404,7 @@ namespace pP::game::tests::detail::checkpoint {
             release();
             PPR_TEST_ASSERT(driver.tickCount() == prior + i + 1u);
             if (i == 0u) {
-                PPR_TEST_ASSERT(not presentation.take(writer, grid, actors));
+                PPR_TEST_ASSERT(not presentation.take(writer, grid, actors, std::nullopt));
             }
         }
 

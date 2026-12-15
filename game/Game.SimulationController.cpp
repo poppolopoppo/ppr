@@ -107,6 +107,16 @@ namespace pP::game {
         return driver.deferredTicks() + time::seconds(pending) / time::seconds(period);
     }
 
+    bool SimulationController::canYieldToScene(const colony::ColonyDriver &driver, const TimePoint now) const noexcept {
+        // Use the same one-period carry limit as admit(). After that,
+        // more waiting would discard wall time. Edits and steps never wait.
+        return m_anchor and
+               m_world == driver.worldGeneration() and
+               driver.admitsElapsed() and
+               now >= *m_anchor and
+               now - *m_anchor < driver.nextTickDelay() + wallPeriod(driver);
+    }
+
     Expected<TimeSpan> SimulationController::admit(const colony::ColonyDriver &driver, const TimePoint now) noexcept {
         observe(driver, now);
         if (not driver.admitsElapsed()) {

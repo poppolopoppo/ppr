@@ -64,17 +64,18 @@ export namespace pP::game {
         Sample m_previous{}, m_current{};
         TrianglePass::TriangleStagedFrame m_actors{};
         std::optional<WorldBoundary> m_pending{};
+        u64 m_offer_frame{};
         float m_alpha{1.0f};
+        bool m_captured{};
 
-    public:
-        game::GameActors m_actor_stage{};
-        // P0 serial-explicit owned sim packet (same-thread build/consume;
-        // engine.app must not link sim, so the sim-carrying packet lives
-        // here). Single-use per frame; cleared after the overlay phase.
+        // Scratch belongs to the publisher. Only owned stages reach the lane.
         colony::SimFramePacket m_packet{};
         Array<GridParticleBatch> m_live_seeds{};
         std::optional<WorldBoundary> m_live_seed_boundary{};
         colony::ParticlePresentationCache m_particles{};
+
+    public:
+        game::GameActors m_actor_stage{};
         // A present failure or world regeneration invalidates the pass cache, so
         // the next frame's packet must carry every resident chunk's cells.
         bool m_present_full_refresh{false};
@@ -83,6 +84,16 @@ export namespace pP::game {
         // re-arms this on any non-applied outcome. No side-array ack book:
         // the per-slot RenderFrameResult carries the ack manifest.
         bool m_grid_reset_pending{false};
+
+        [[nodiscard]] std::error_code provision(
+            const colony::ColonyDriver &driver, WorldBoundary boundary, colony::ETerrainPresentation terrain,
+            GridStagedFrame &grid);
+        [[nodiscard]] Expected<std::span<const sim::ChunkPos>> capture(
+            const colony::ColonyDriver &driver, u64 frame, colony::ETerrainPresentation terrain, GridStagedFrame &grid,
+            bool sampled);
+        [[nodiscard]] std::error_code captureResumed(
+            const colony::ColonyDriver &driver, u64 frame, colony::ETerrainPresentation terrain, GridStagedFrame &grid);
+        void releaseStaging() noexcept;
 
         void resetSamples() noexcept {
             m_previous = {};
@@ -104,14 +115,17 @@ export namespace pP::game {
             m_actors.m_instances.clear();
             return m_actors;
         }
-        void publish(WorldBoundary boundary) noexcept {
+        void publish(WorldBoundary boundary, u64 frame) noexcept {
             m_pending = boundary;
+            m_offer_frame = frame;
+            m_captured = false;
         }
-        void discardPending() noexcept {
-            m_pending.reset();
-        }
+        [[nodiscard]] bool offerTurn(u64 frame, bool queued) const noexcept;
+        [[nodiscard]] bool stageOverlap(
+            u64 frame, WorldBoundary boundary, GridStagedFrame &grid, bool exact, const Camera &camera) noexcept;
         [[nodiscard]] bool take(
-            WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors) noexcept;
+            WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors,
+            const std::optional<ReleasedRedrawPermit> &redraw) noexcept;
         void settle(const RenderFrameResult &result, u64 epoch) noexcept;
 
         void sample(

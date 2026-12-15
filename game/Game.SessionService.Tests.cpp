@@ -18,6 +18,7 @@ import game.colony.tools;
 import game.ui;
 import engine.app;
 import engine.core;
+import engine.math;
 import engine.sim;
 import engine.asset;
 import engine.image;
@@ -110,6 +111,65 @@ namespace pP::game::tests::detail {
         presentation.sample(boundary, 5u, 2u, start + 4 * delay, delay, agents);
         presentation.apply(particles);
         PPR_TEST_ASSERT(particles.m_interpolation == 1.0f);
+    };
+
+    PPR_UNIT_TEST (scene_handoff_expires_without_credit_and_redraws_only_the_same_release) {
+        GamePresentation presentation;
+        const WorldBoundary boundary{1u, 2u, 3u, EWorldBoundaryPhase::released};
+        GridStagedFrame grid{};
+        Camera camera{};
+        CameraModel model{};
+        const Viewport viewport{PixelRect{int2{0, 0}, int2{800, 600}}, ViewportLayout{}};
+        const auto dt = std::chrono::milliseconds{16};
+        camera.updateModel(dt, model, viewport);
+
+        presentation.publish(boundary, 10u);
+        PPR_TEST_ASSERT(presentation.offerTurn(10u, false));
+        PPR_TEST_ASSERT(not presentation.offerTurn(11u, true));
+        PPR_TEST_ASSERT(not presentation.stageOverlap(11u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(presentation.offerTurn(12u, true));
+        PPR_TEST_ASSERT(not presentation.offerTurn(14u, true));
+        camera.updateModel(dt, model, viewport);
+        PPR_TEST_ASSERT(presentation.stageOverlap(14u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(std::holds_alternative<PictureReadOnly>(std::get<WorldOffer>(grid.m_offer).m_access));
+
+        grid.resetForReuse();
+        presentation.publish(boundary, 20u);
+        PPR_TEST_ASSERT(not presentation.stageOverlap(20u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(presentation.offerTurn(21u, true));
+        model.m_origin.y += 1.0f;
+        camera.updateModel(dt, model, viewport);
+        PPR_TEST_ASSERT(presentation.stageOverlap(21u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(liveInput(grid.m_offer) and liveInput(grid.m_offer)->m_boundary == boundary);
+        PPR_TEST_ASSERT(grid.m_retain_content and grid.m_particle_presentation == EParticlePresentation::held);
+        PPR_TEST_ASSERT(not grid.m_gpu_particles and grid.uploads().empty());
+        PPR_TEST_ASSERT(not presentation.offerTurn(22u, true));
+
+        grid.resetForReuse();
+        presentation.publish(boundary, 30u);
+        PPR_TEST_ASSERT(not presentation.stageOverlap(30u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(presentation.offerTurn(31u, true));
+        auto successor = boundary;
+        ++successor.m_released_sequence;
+        PPR_TEST_ASSERT(not presentation.stageOverlap(31u, successor, grid, false, camera));
+
+        presentation.publish(boundary, 40u);
+        PPR_TEST_ASSERT(not presentation.stageOverlap(40u, boundary, grid, false, camera));
+        PPR_TEST_ASSERT(presentation.offerTurn(41u, true));
+        PPR_TEST_ASSERT(not presentation.stageOverlap(41u, boundary, grid, true, camera));
+
+        presentation.publish(boundary, 50u);
+        PPR_TEST_ASSERT(not presentation.stageOverlap(50u, boundary, grid, false, camera));
+        RenderFrameResult dropped{};
+        dropped.m_reservation_epoch = 1u;
+        dropped.m_frame_id = 50u;
+        dropped.m_dropped = true;
+        presentation.settle(dropped, 1u);
+        PPR_TEST_ASSERT(not presentation.stageOverlap(51u, boundary, grid, false, camera));
+
+        presentation.publish(boundary, 60u);
+        presentation.resetSamples();
+        PPR_TEST_ASSERT(not presentation.offerTurn(60u, false));
     };
 
     PPR_UNIT_TEST (presentation_counts_returns_independently_of_updates_and_drops) {
@@ -303,6 +363,12 @@ namespace pP::game::tests::detail {
         };
 
         service();
+
+        const auto due = pacing.deadline(driver, now);
+        const auto carry_limit = due + (due - now);
+        PPR_TEST_ASSERT(pacing.canYieldToScene(driver, due));
+        PPR_TEST_ASSERT(pacing.canYieldToScene(driver, carry_limit - TimeSpan{1}));
+        PPR_TEST_ASSERT(not pacing.canYieldToScene(driver, carry_limit));
 
         // A slow device must not change the selection or invent completed time.
         for (u32 window = 0u; window < 2u; ++window) {
@@ -1607,6 +1673,7 @@ namespace pP::game::tests {
         _.recurse({
             detail::terrain_toolbar_waits_for_presentation_and_scopes_failures_to_one_action,
             detail::presentation_tracks_identity_and_rejects_stale_samples,
+            detail::scene_handoff_expires_without_credit_and_redraws_only_the_same_release,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
             detail::empty_delivery_turn_allows_ready_runtime_collection,
             detail::world_upload_waits_for_activation_and_preserves_cancellation_during_append,

@@ -13,15 +13,89 @@ namespace pP::game {
     // Single-use committed scene handoff
     // ------------------------------------------------------------------
 
+    bool GamePresentation::offerTurn(const u64 frame, const bool queued) const noexcept {
+        // A denied turn also advances the frame index. Never wait for credit.
+        return m_pending and (m_captured ? queued and frame - m_offer_frame == 1u : frame == m_offer_frame);
+    }
+
+    static bool unchangedView_(const Camera &camera) noexcept {
+        const auto &previous = camera.getPreviousSnapshot();
+        const auto &current = camera.getSnapshot();
+        if (not previous or current.m_has_camera_cut) {
+            return false;
+        }
+
+        for (u32 row = 0u; row < 4u; ++row) {
+            for (u32 column = 0u; column < 4u; ++column) {
+                if (previous->m_view[row][column] != current.m_view[row][column] or
+                    previous->m_projection[row][column] != current.m_projection[row][column]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool GamePresentation::stageOverlap(
+        const u64 frame, const WorldBoundary boundary, GridStagedFrame &grid, const bool exact,
+        const Camera &camera) noexcept {
+        if (exact or m_pending != boundary) {
+            m_pending.reset();
+            return false;
+        }
+
+        // A credit denial advances the loop index but captures nothing.
+        // Anchor the overlap to the first actual capture of this release.
+        if (not m_captured) {
+            m_offer_frame = frame;
+            m_captured = true;
+            return false;
+        }
+
+        // Let the renderer reuse a matching picture or redraw its own scene
+        // for a changed camera. Do not recapture live particles or edit ACKs.
+        m_pending.reset();
+        if (unchangedView_(camera)) {
+            // Read-only requests survive the next writer. The renderer
+            // still checks the complete picture key, including settings.
+            grid.m_offer = WorldOffer{boundary.scope(), PictureReadOnly{}};
+            return true;
+        }
+
+        grid.m_offer = WorldOffer::live(boundary);
+        grid.m_retain_content = true;
+        grid.m_particle_presentation = EParticlePresentation::held;
+        return true;
+    }
+
     bool GamePresentation::take(
-        const WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors) noexcept {
+        const WorldUpdateTicket writer, GridStagedFrame &grid, TrianglePass::TriangleStagedFrame &actors,
+        const std::optional<ReleasedRedrawPermit> &redraw) noexcept {
         const auto pending = std::exchange(m_pending, std::nullopt);
         const auto *const live = liveInput(grid.m_offer);
         if (pending != writer.m_source or
+            m_captured or
             not live or
             live->m_boundary != writer.m_source or
             not grid.m_gpu_particles or
             not grid.m_gpu_particles->current()) {
+            return false;
+        }
+
+        // The next tick is already writing. Coalesce only a clean sample
+        // with its immediate predecessor, never consecutive releases.
+        if (redraw and
+            redraw->m_writer == writer and
+            redraw->m_scene.m_content == m_previous.m_boundary and
+            m_previous.m_boundary.scope() == writer.m_source.scope() and
+            m_current.m_boundary == writer.m_source and
+            m_current.m_tick == m_previous.m_tick + 1u and
+            m_current.m_terrain == m_previous.m_terrain and
+            not grid.m_full_refresh and
+            not grid.m_reset_caches and
+            grid.m_ack_chunk_ids.empty() and
+            grid.uploads().empty() and
+            not grid.slabPublication()) {
             return false;
         }
 
@@ -32,6 +106,13 @@ namespace pP::game {
     }
 
     void GamePresentation::settle(const RenderFrameResult &result, const u64 epoch) noexcept {
+        if (result.m_reservation_epoch == epoch and
+            m_captured and
+            result.m_frame_id == m_offer_frame and
+            (not result.m_presented or result.m_dropped or result.m_error)) {
+            m_pending.reset();
+        }
+
         if (result.m_reservation_epoch == epoch and
             result.m_presented and
             not result.m_error and
@@ -351,6 +432,66 @@ namespace pP::game {
 
     PPR_DEFINE_LOG_CATEGORY(SceneStage, info, none)
 
+    // ------------------------------------------------------------------
+    // Live grid staging and upload retry
+    // ------------------------------------------------------------------
+
+    std::error_code GamePresentation::provision(
+        const colony::ColonyDriver &driver, const WorldBoundary boundary, const colony::ETerrainPresentation terrain,
+        GridStagedFrame &grid) {
+        if (driver.contentCatalog() and not driver.matterAttached() and not driver.particleView()) {
+            if (m_live_seed_boundary != boundary) {
+                auto seeds = m_particles.capture(driver);
+                PPR_RETURN_ERROR_ON_FAIL(SceneStage, seeds);
+                m_live_seeds = std::move(*seeds);
+                m_live_seed_boundary = boundary;
+            }
+        } else {
+            m_live_seeds.clear();
+            m_live_seed_boundary.reset();
+        }
+
+        colony::provisionLiveGridStage(driver, m_present_full_refresh, terrain, m_live_seeds.size(), m_packet, grid);
+        return {};
+    }
+
+    Expected<std::span<const sim::ChunkPos>> GamePresentation::capture(
+        const colony::ColonyDriver &driver, const u64 frame, const colony::ETerrainPresentation terrain,
+        GridStagedFrame &grid, const bool sampled) {
+        const auto seeds = m_live_seed_boundary and m_live_seed_boundary == driver.presentationBoundary()
+                               ? std::optional{std::span<const GridParticleBatch>{m_live_seeds}}
+                               : std::nullopt;
+        const auto error = colony::captureLiveGridStage(
+            frame, driver, m_present_full_refresh, terrain, seeds, m_packet, grid);
+        if (error) {
+            if (error != std::errc::no_buffer_space) {
+                m_present_full_refresh = true;
+            }
+            return std::unexpected(error);
+        }
+
+        grid.m_reset_caches = std::exchange(m_grid_reset_pending, false);
+        if (grid.m_gpu_particles and sampled) {
+            apply(*grid.m_gpu_particles);
+        }
+
+        return std::span<const sim::ChunkPos>{m_packet.m_present_chunks};
+    }
+
+    std::error_code GamePresentation::captureResumed(
+        const colony::ColonyDriver &driver, const u64 frame, const colony::ETerrainPresentation terrain,
+        GridStagedFrame &grid) {
+        return colony::captureLiveGridStage(
+            frame, driver, m_present_full_refresh, terrain, std::nullopt, m_packet, grid);
+    }
+
+    void GamePresentation::releaseStaging() noexcept {
+        m_packet = {};
+        m_live_seeds = {};
+        m_live_seed_boundary.reset();
+        m_pending.reset();
+    }
+
     Expected<bool> GamePresentation::stageScene(
         colony::ColonyDriver &driver, GridStagedFrame &grid, const u64 frame, const WorldBoundary boundary,
         const TimePoint now, const colony::ETerrainPresentation terrain, const float scale, const bool show_grid,
@@ -383,7 +524,7 @@ namespace pP::game {
         }
         PPR_RETURN_UNEXPECTED_ON_FAIL(SceneStage, staged);
 
-        publish(boundary);
+        publish(boundary, frame);
         return true;
     }
 }
