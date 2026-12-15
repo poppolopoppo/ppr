@@ -281,7 +281,9 @@ actor start without procedural rasterization, then constructs the normal
 
 Permanent walls use non-diggable `lab_seal`, an opaque cell material with no
 particle form. The `lab_wall` coupon at `(724,40)` remains an ordinary dig and
-rebuild target outside the rooms. The pillar room has an amber 5×5 lamp at
+rebuild target outside the rooms. Worldgen acceptance digs `(511,276)` and
+`(512,276)` across the chunk seam in the second metal swatch.
+The pillar room has an amber 5×5 lamp at
 `(906,571)` and teal and violet 3×3 lamps at `(898,565)` and `(910,561)`.
 Each of its two rings has eight pillars around `(904,568)`. The inner 5×5
 translucent pillars use offsets `(±14,±6)` and `(±6,±14)` so filtered light

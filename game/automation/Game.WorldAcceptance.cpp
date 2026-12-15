@@ -159,10 +159,10 @@ namespace pP::game {
             return {};
         };
 
-        // The authored lab's specified barrier straddles x=128 at y=344.
-        // Exercise that exact byte-scale seam rather than a generic floor cell.
+        // The lab's room barriers are permanent. Its second metal swatch crosses x=512.
         if (colony::isLightingLabWorld(prepared->catalog(), prepared->descriptor().m_profile)) {
-            constexpr sim::GlobalCellPos lab_seam{127u, 344u};
+            constexpr sim::GlobalCellPos lab_seam{511u, 276u};
+            static_assert((lab_seam.m_x + 1u) % sim::kChunkEdge == 0u);
             const auto a = driver.grid().getCell(lab_seam);
             const auto b = driver.grid().getCell({lab_seam.m_x + 1u, lab_seam.m_y});
             PPR_RETURN_ERROR_ON_FAIL(WorldAcceptanceLog, a ? std::error_code{} : a.error());

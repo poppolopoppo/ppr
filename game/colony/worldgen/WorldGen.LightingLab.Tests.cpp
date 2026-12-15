@@ -317,6 +317,8 @@ namespace pP::game::tests::detail::lighting_lab {
             red_material->m_numeric_id == red and
             green_material->m_numeric_id == green);
         PPR_TEST_ASSERT(wall_material->m_diggable == true);
+        expectCell(world, 127u, 344u, wall, 300.0f);
+        expectCell(world, 128u, 344u, wall, 300.0f);
         expectCell(world, 724u, 40u, wall_material->m_numeric_id, 300.0f);
         expectCell(world, 725u, 55u, wall_material->m_numeric_id, 300.0f);
         expectVacuum(world, 726u, 55u);
@@ -346,6 +348,9 @@ namespace pP::game::tests::detail::lighting_lab {
             lighting::receiveOnlyCell(
                 kGridSurfaceOpticalBlend, static_cast<float>(water_material->m_emissive_strength)));
 
+        PPR_TEST_ASSERT(hot_material->m_diggable == true);
+        expectCell(world, 511u, 276u, hot, 1500.0f);
+        expectCell(world, 512u, 276u, hot, 1500.0f);
         expectLinearColor(hot_material->m_color_rgba, 0.7, 0.7, 0.7);
         PPR_TEST_ASSERT(hot_material->m_metallic == 1.0 and hot_material->m_roughness == 0.4);
 
