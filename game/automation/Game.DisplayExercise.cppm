@@ -164,11 +164,6 @@ export namespace pP::game {
         bool m_close_requested{};
         std::error_code m_shutdown_error{};
 
-        // startup baseline, reported for reset/revert comparisons:
-        DisplaySettings m_startup_display{};
-        WorldLightDisplaySettings m_startup_world_light{};
-        PixelDisplaySettings m_startup_pixel{};
-        PostDisplaySettings m_startup_post{};
         Array<std::string> m_cli_assignments{};
 
         // host identity:

@@ -88,7 +88,6 @@ namespace pP::game::tests::detail::display_exercise {
             .m_reset = true};
         observation.m_live_revision = 1u;
         observation.m_presented_live_revision = 1u;
-        observation.m_startup_display = observation.m_committed;
         observation.m_backend = "test";
         observation.m_gpu = "test";
         observation.m_executable_path = "test";
@@ -499,6 +498,33 @@ namespace pP::game::tests::detail::display_exercise {
         action = exercise.advance(observation, t0 + std::chrono::seconds{4});
         PPR_TEST_ASSERT(action.has_value() and action->has_value());
         PPR_TEST_ASSERT(caseStatus(exercise, "reset") == EDisplayExerciseStatus::passed);
+    };
+
+    PPR_UNIT_TEST (restore_live_picture_uses_the_recorded_baseline) {
+        DisplayExercise exercise{};
+        const std::array steps{
+            step(EDisplayExerciseActionKind::save_display, "save"),
+            step(EDisplayExerciseActionKind::restore_live_baseline, "restore")};
+        const auto now = startTime();
+        PPR_TEST_ASSERT(not exercise.beginForTest(exerciseDirectory("live-restore"), now, steps));
+
+        auto observation = readyObservation();
+        observation.m_live_world_light.m_sky_hour = 7;
+        observation.m_live_pixel = PixelDisplaySettings{3u};
+        observation.m_live_post.m_exposure_ev = 1.5f;
+        const auto save = exercise.advance(observation, now + std::chrono::seconds{1});
+        PPR_TEST_ASSERT(save and *save and (**save).m_kind == EDisplayExerciseActionKind::save_display);
+
+        observation.m_save_complete = true;
+        observation.m_live_world_light.m_sky_hour = 18;
+        observation.m_live_pixel = PixelDisplaySettings{2u};
+        observation.m_live_post.m_exposure_ev = -1.0f;
+        const auto restore = exercise.advance(observation, now + std::chrono::seconds{2});
+        PPR_TEST_ASSERT(
+            restore and *restore and (**restore).m_kind == EDisplayExerciseActionKind::restore_live_baseline);
+        PPR_TEST_ASSERT((**restore).m_world_light.m_sky_hour == 7);
+        PPR_TEST_ASSERT((**restore).m_pixel.m_pixel_scale == 3u);
+        PPR_TEST_ASSERT((**restore).m_post.m_exposure_ev == 1.5f);
     };
 
     PPR_UNIT_TEST (save_and_reload_compare_acknowledged_values) {
@@ -928,6 +954,7 @@ namespace pP::game::tests {
             detail::display_exercise::user_close_during_pending_resize_stops_actions_and_preserves_evidence,
             detail::display_exercise::revert_restores_the_prior_acknowledged_values,
             detail::display_exercise::reset_restores_startup_display_values,
+            detail::display_exercise::restore_live_picture_uses_the_recorded_baseline,
             detail::display_exercise::save_and_reload_compare_acknowledged_values,
             detail::display_exercise::invalid_draft_never_reaches_native_submission,
             detail::display_exercise::policy_only_apply_does_not_wait_for_a_surface_change,

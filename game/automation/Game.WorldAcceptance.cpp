@@ -361,10 +361,6 @@ namespace pP::game {
         PPR_RETURN_ERROR_ON_FAIL(WorldAcceptanceLog, exercise.begin(*invocation.m_game.m_value.m_exercise_output, now));
         m_display_exercise.emplace(std::move(exercise));
 
-        m_evidence.m_startup_world_light = invocation.m_world_light.m_value;
-        m_evidence.m_startup_pixel = invocation.m_pixel.m_value;
-        m_evidence.m_startup_post = invocation.m_post.m_value;
-
         if (const auto executable = hal::process::currentExecutablePath(); not executable.empty()) {
             m_evidence.m_executable_path = executable.string();
             std::error_code size_error{};

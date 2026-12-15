@@ -74,9 +74,6 @@ export namespace pP::game {
         void setOverlayPath(std::filesystem::path path) {
             m_display_overlay_path = std::move(path);
         }
-        [[nodiscard]] const auto &baseline() const noexcept {
-            return m_display_baseline;
-        }
         [[nodiscard]] const auto &overlayPath() const noexcept {
             return m_display_overlay_path;
         }

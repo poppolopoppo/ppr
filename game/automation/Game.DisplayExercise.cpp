@@ -1358,6 +1358,11 @@ namespace pP::game {
                 action.m_pixel = step.m_keep_pixel ? observed.m_live_pixel : step.m_pixel;
                 action.m_post = step.m_keep_post ? observed.m_live_post : step.m_post;
                 break;
+            case EDisplayExerciseActionKind::restore_live_baseline:
+                action.m_world_light = m_baseline_world_light;
+                action.m_pixel = m_baseline_pixel;
+                action.m_post = m_baseline_post;
+                break;
             default: break;
         }
 

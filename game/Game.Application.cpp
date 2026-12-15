@@ -1549,7 +1549,6 @@ namespace demo {
             observation.m_close_requested = m_close_requested.load(std::memory_order_acquire);
             observation.m_shutdown_error = m_tools.m_input_error;
 
-            observation.m_startup_display = m_display_session.baseline().m_value;
             return observation;
         }
 
@@ -1588,6 +1587,7 @@ namespace demo {
                     m_automation.m_evidence.m_save_error = m_tools.m_ui_state.m_notice.m_error;
                     break;
                 case Action::live_picture:
+                case Action::restore_live_baseline:
                     m_tools.m_ui_state.m_world_light = action.m_world_light;
                     m_tools.m_ui_state.m_pixel_scale = action.m_pixel.m_pixel_scale;
                     m_tools.m_ui_state.m_post = action.m_post;
@@ -1595,12 +1595,6 @@ namespace demo {
                     break;
                 case Action::reset_live_picture:
                     applyIntent_({0u, Intent::reset_lighting_post, false});
-                    ++m_automation.m_evidence.m_live_revision;
-                    break;
-                case Action::restore_live_baseline:
-                    m_tools.m_ui_state.m_world_light = m_automation.m_evidence.m_startup_world_light;
-                    m_tools.m_ui_state.m_pixel_scale = m_automation.m_evidence.m_startup_pixel.m_pixel_scale;
-                    m_tools.m_ui_state.m_post = m_automation.m_evidence.m_startup_post;
                     ++m_automation.m_evidence.m_live_revision;
                     break;
                 case Action::minimize_window:
