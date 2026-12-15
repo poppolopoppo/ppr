@@ -774,7 +774,6 @@ export namespace pP {
         u64 m_dispatch_commands{};
         u64 m_atlas_uploaded_bytes{};
         u64 m_atlas_writes{};
-        u64 m_atlas_serializations{};
         u64 m_atlas_deferrals{};
         u64 m_growth_waits{};
         u64 m_table_builds{};
@@ -1589,11 +1588,8 @@ export namespace pP {
             return {m_world.m_job_id, m_world.m_world_generation, m_world.m_content_fingerprint};
         }
 
-        [[nodiscard]] u32 retainedAtlasCountForTest() const noexcept;
         [[nodiscard]] GridPassObservations observations() const noexcept;
-        [[nodiscard]] u64 atlasDeferredCount() const noexcept {
-            return m_atlas_deferred_count;
-        }
+
         [[nodiscard]] u64 atlasUploadedBytes() const noexcept {
             return m_atlas_uploaded_bytes;
         }
@@ -1611,11 +1607,6 @@ export namespace pP {
         // overwritten before any later use).
         void notifyFrameSubmitted(FenceCompletionValue submit_value, bool released_scene = false) noexcept;
 
-        // The retired queue-idle preparation path leaves zero serializations.
-        // Keep that historical telemetry query alongside actual writes/growth waits.
-        [[nodiscard]] u64 atlasSerializationCount() const noexcept {
-            return 0u;
-        }
         [[nodiscard]] u64 atlasWriteCount() const noexcept {
             return m_atlas_write_count;
         }
@@ -1626,9 +1617,7 @@ export namespace pP {
         [[nodiscard]] u64 residentTableUploadCount() const noexcept {
             return m_resident_table_upload_count;
         }
-        [[nodiscard]] u64 growthWaitCount() const noexcept {
-            return m_growth_wait_count;
-        }
+
         // Last-use completion per shared render slot.
         [[nodiscard]] std::array<FenceCompletionValue, 3u> slotCompletionValues() const noexcept {
             return m_tile_slot_values;
@@ -1649,6 +1638,8 @@ export namespace pP {
 
     private:
         friend class ApplicationEditor;
+
+        [[nodiscard]] u32 retainedAtlasCount_() const noexcept;
 
         // The editor's synchronous owner execution holds the request slot
         // until stage A settles and releases any embedded slab borrow.

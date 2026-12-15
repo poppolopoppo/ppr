@@ -107,7 +107,7 @@ namespace pP::game {
             WorldAcceptanceLog, snapshot ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
         const auto &now = *snapshot;
         std::println(
-            "[worldgen-acceptance] phase={} elapsed_ms={:.6f} presented_acks={} draws={} dispatches={} atlas_bytes={} atlas_writes={} serializations={} deferrals={} growth_waits={} table_builds={} table_uploads={} retained_atlases={} texture_entries={} texture_slots={}",
+            "[worldgen-acceptance] phase={} elapsed_ms={:.6f} presented_acks={} draws={} dispatches={} atlas_bytes={} atlas_writes={} deferrals={} growth_waits={} table_builds={} table_uploads={} retained_atlases={} texture_entries={} texture_slots={}",
             static_cast<u32>(state.m_acceptance_phase),
             time::seconds(clock.now() - state.m_acceptance_phase_start) * 1000.0,
             state.m_acceptance_presentations - state.m_acceptance_phase_presentations,
@@ -115,7 +115,6 @@ namespace pP::game {
             now.m_dispatch_commands - state.m_acceptance_baseline.m_dispatch_commands,
             now.m_atlas_uploaded_bytes - state.m_acceptance_baseline.m_atlas_uploaded_bytes,
             now.m_atlas_writes - state.m_acceptance_baseline.m_atlas_writes,
-            now.m_atlas_serializations - state.m_acceptance_baseline.m_atlas_serializations,
             now.m_atlas_deferrals - state.m_acceptance_baseline.m_atlas_deferrals,
             now.m_growth_waits - state.m_acceptance_baseline.m_growth_waits,
             now.m_table_builds - state.m_acceptance_baseline.m_table_builds,
@@ -127,7 +126,6 @@ namespace pP::game {
                 WorldAcceptanceLog,
                 now.m_atlas_uploaded_bytes == state.m_acceptance_baseline.m_atlas_uploaded_bytes and
                         now.m_atlas_writes == state.m_acceptance_baseline.m_atlas_writes and
-                        now.m_atlas_serializations == state.m_acceptance_baseline.m_atlas_serializations and
                         now.m_table_builds == state.m_acceptance_baseline.m_table_builds and
                         now.m_table_uploads == state.m_acceptance_baseline.m_table_uploads and
                         now.m_draw_commands > state.m_acceptance_baseline.m_draw_commands and

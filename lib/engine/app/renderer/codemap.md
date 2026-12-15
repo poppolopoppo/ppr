@@ -108,9 +108,10 @@ the resident table. Deferral retains the previous terrain and pending edit
 acknowledgments. Identical retries preserve partial progress. Reference fixtures,
 smoke and frozen headless capture drive this same bounded publication path and
 refresh renderer fence observations after explicit boundary waits. The synchronous
-GridPass preparation API is retired; its historical internal-serialization telemetry
-is zero by construction, without mutable counter state. External diagnostic-host
-waits are separate and are not represented by that compatibility field.
+GridPass preparation API is retired. Capture manifests dropped `atlas_serializations`
+and acceptance reports dropped `serializations`. Use uploaded bytes, writes,
+deferrals and resident-table activity to assess publication. A gated GPU reader
+tests nonblocking preparation separately from explicit host waits.
 
 World-specific terrain, atlas mappings and retained draw state live in one
 `GridPass::WorldResources` value. Owner-lane candidate staging/preparation keeps

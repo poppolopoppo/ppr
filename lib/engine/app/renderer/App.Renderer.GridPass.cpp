@@ -2711,7 +2711,6 @@ namespace pP {
             .m_dispatch_commands = m_dispatch_commands,
             .m_atlas_uploaded_bytes = m_atlas_uploaded_bytes,
             .m_atlas_writes = m_atlas_write_count,
-            .m_atlas_serializations = 0u,
             .m_atlas_deferrals = m_atlas_deferred_count,
             .m_growth_waits = m_growth_wait_count,
             .m_table_builds = m_resident_table_build_count,
@@ -2723,7 +2722,7 @@ namespace pP {
             .m_texture_uploads = m_texture_uploads,
             .m_texture_uploaded_bytes = m_texture_uploaded_bytes,
             .m_candidate_advances = m_candidate_advances,
-            .m_retained_atlases = retainedAtlasCountForTest(),
+            .m_retained_atlases = retainedAtlasCount_(),
         };
 
         out.m_particle_surface_unavailable = particleSurfaceUnavailable();
@@ -2852,7 +2851,7 @@ namespace pP {
         return out;
     }
 
-    u32 GridPass::retainedAtlasCountForTest() const noexcept {
+    u32 GridPass::retainedAtlasCount_() const noexcept {
         const std::array<const WorldResources *, 3u> worlds{&m_world, m_candidate_world.get(), m_retiring_world.get()};
         // Each world can own a cell atlas and a slab backing. Tile roots can
         // also retain atlases whose world no longer names them.

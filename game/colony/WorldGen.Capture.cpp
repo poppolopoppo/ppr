@@ -281,12 +281,12 @@ namespace pP::colony {
                     }
                 }
 
-                manifest << std::format(
-                    "atlas_uploaded_bytes={} atlas_writes={} atlas_serializations={} atlas_deferred={} growth_waits={} resident_table_builds={} resident_table_uploads={} cached_tiles={}\n",
-                    m_pass.atlasUploadedBytes(), m_pass.atlasWriteCount(), m_pass.atlasSerializationCount(),
-                    m_pass.atlasDeferredCount(), m_pass.growthWaitCount(), m_pass.residentTableBuildCount(),
-                    m_pass.residentTableUploadCount(), m_pass.cachedTileCount());
                 const auto observations = m_pass.observations();
+                manifest << std::format(
+                    "atlas_uploaded_bytes={} atlas_writes={} atlas_deferred={} growth_waits={} resident_table_builds={} resident_table_uploads={} cached_tiles={}\n",
+                    observations.m_atlas_uploaded_bytes, observations.m_atlas_writes, observations.m_atlas_deferrals,
+                    observations.m_growth_waits, observations.m_table_builds, observations.m_table_uploads,
+                    m_pass.cachedTileCount());
                 manifest << std::format(
                     "texture_entries={} texture_slots={} texture_decoded_bytes={} particle_instances={} particle_buffer_bytes={} particle_uploads={} particle_uploaded_bytes={} background_targets={} background_target_bytes={} draw_commands={} dispatch_commands={} retained_atlases={}\n",
                     observations.m_texture_entries, observations.m_texture_slots, observations.m_texture_decoded_bytes,

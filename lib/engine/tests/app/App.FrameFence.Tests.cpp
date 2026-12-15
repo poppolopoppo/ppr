@@ -13,6 +13,8 @@ import engine.shader;
 import engine.mesh;
 import std;
 
+#include "pP/TestQueueGate.h"
+
 namespace pP::tests::detail {
     namespace FrameFence {
         // ------------------------------------------------------------------
@@ -863,7 +865,9 @@ namespace pP::tests::detail {
                     .m_cell_materials = std::span<const u16>{cell_materials.data(), cell_materials.size()},
                 });
             PPR_TEST_ASSERT(cell_uploaded.has_value());
-            const u64 serializations_before = grid.atlasSerializationCount();
+            const u64 bytes_before = grid.atlasUploadedBytes();
+            const u64 writes_before = grid.atlasWriteCount();
+
             for (;;) {
                 PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
 
@@ -876,8 +880,8 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not renderer.waitOnHost());
             }
 
-            PPR_TEST_ASSERT(grid.atlasSerializationCount() == serializations_before);
-            PPR_TEST_ASSERT(grid.atlasWriteCount() >= 1u);
+            PPR_TEST_ASSERT(grid.atlasUploadedBytes() == bytes_before + GridPass::kCellWordsPerChunk * sizeof(u32));
+            PPR_TEST_ASSERT(grid.atlasWriteCount() == writes_before + 1u);
         };
 
         PPR_UNIT_TEST (triangle_payload_growth_and_variant_roots_encode) {
@@ -1381,30 +1385,6 @@ namespace pP::tests::detail {
             renderer_torn_down = true;
         };
 
-        // Closes a queue gate on the Renderer's production queue: subsequent
-        // production submits are ACCEPTED (fence values assigned) but cannot
-        // execute until the host signals the gate fence to 1.
-        [[nodiscard]] std::error_code closeQueueGate_(
-            rhi::IDevice &device, rhi::ICommandQueue &queue, rhi::ComPtr<rhi::IFence> &out_gate) {
-            rhi::FenceDesc gate_desc{};
-            gate_desc.initialValue = 0u;
-            gate_desc.isShared = false;
-            gate_desc.label = "test queue gate";
-            if (const std::error_code ec = make_error_code(device.createFence(gate_desc, out_gate.writeRef()))) {
-                return ec;
-            }
-            // Wait-only submit field names mirror the signal side
-            // (signalFences/signalFenceValues/signalFenceCount, as used by
-            // Renderer::submitAndSignal_); zero command buffers is legal.
-            rhi::IFence *wait_fences[] = {out_gate.get()};
-            const u64 wait_values[] = {1u};
-            rhi::SubmitDesc gate_submit{};
-            gate_submit.waitFences = wait_fences;
-            gate_submit.waitFenceValues = wait_values;
-            gate_submit.waitFenceCount = 1u;
-            return make_error_code(queue.submit(gate_submit));
-        }
-
         PPR_UNIT_TEST (two_frames_pending_behind_queue_gate_with_execution_proof) {
             // B3 two-frames test: gate closed → 2 production submits with
             // nonempty offscreen draws and distinguishable outputs → both
@@ -1518,7 +1498,7 @@ namespace pP::tests::detail {
             // Close the gate on the SAME queue the Renderer uses.
             rhi::ICommandQueue *queue = renderer.graphicsQueue();
             PPR_TEST_ASSERT(queue != nullptr);
-            PPR_TEST_ASSERT(not closeQueueGate_(device, *queue, gate));
+            PPR_TEST_ASSERT(not closeQueueGate(device, *queue, gate));
 
             // Two production submits: nonempty grid draws, distinguishable
             // clear outputs. No uploads or waits run behind the closed gate.
@@ -1893,7 +1873,7 @@ namespace pP::tests::detail {
             // pending with no uploads or waits behind the closed gate.
             rhi::ICommandQueue *queue = renderer.graphicsQueue();
             PPR_TEST_ASSERT(queue != nullptr);
-            PPR_TEST_ASSERT(not closeQueueGate_(device, *queue, editor.m_gate));
+            PPR_TEST_ASSERT(not closeQueueGate(device, *queue, editor.m_gate));
             PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws, triangle_draws}));
             editor.m_first = renderer.lastSubmittedFenceValue();
             editor.m_grid.notifyFrameSubmitted(editor.m_first);

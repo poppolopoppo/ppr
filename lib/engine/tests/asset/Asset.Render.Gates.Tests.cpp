@@ -20,6 +20,7 @@ import std;
 
 #include "pP/TestImageMipFixture.h"
 #include "pP/TestImageDdsFixture.h"
+#include "pP/TestQueueGate.h"
 
 #include "../DisplayCH.TestSupport.h"
 
@@ -4201,7 +4202,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(settled.m_texture_entries == stable.m_texture_entries);
                 PPR_TEST_ASSERT(settled.m_texture_decoded_bytes == stable.m_texture_decoded_bytes);
                 PPR_TEST_ASSERT(settled.m_background_target_bytes == empty.m_background_target_bytes);
-                PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 1u);
+                PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 1u);
             }
         };
 
@@ -5316,7 +5317,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             // ring slot has received it once. Atlas work remains quiescent.
             const u64 table_builds = grid.residentTableBuildCount();
             const u64 atlas_writes = grid.atlasWriteCount();
-            const u64 atlas_waits = grid.atlasSerializationCount();
+            const u64 atlas_bytes = grid.atlasUploadedBytes();
+
             for (u32 frame = 0u; frame < 6u; ++frame) {
                 CameraModel moving_model{};
                 moving_model.m_camera_mode = ECameraProjection::orthographic;
@@ -5327,17 +5329,24 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(not grid.update(TimeSpan{}, moving_camera.getSnapshot()));
                 PPR_TEST_ASSERT(not grid.submitTiles(tiles));
                 const u64 uploads = grid.residentTableUploadCount();
+                const auto before_draw = grid.observations();
+
                 PPR_TEST_ASSERT(not renderer->renderToTexture(
                     targetRef_(target), {DrawSubmission{"persistent grid", draw}}, {}, PreRenderCallback{prepare}));
                 grid.notifyFrameSubmitted(renderer->lastSubmittedFenceValue());
                 PPR_TEST_ASSERT(not renderer->waitOnHost());
+
+                const auto after_draw = grid.observations();
+                PPR_TEST_ASSERT(after_draw.m_draw_commands > before_draw.m_draw_commands);
+                PPR_TEST_ASSERT(after_draw.m_dispatch_commands > before_draw.m_dispatch_commands);
                 PPR_TEST_ASSERT(grid.residentTableBuildCount() == table_builds);
                 if (frame >= 3u) {
                     PPR_TEST_ASSERT(grid.residentTableUploadCount() == uploads);
                 }
             }
+
             PPR_TEST_ASSERT(grid.atlasWriteCount() == atlas_writes);
-            PPR_TEST_ASSERT(grid.atlasSerializationCount() == atlas_waits);
+            PPR_TEST_ASSERT(grid.atlasUploadedBytes() == atlas_bytes);
 
             // A clean submission can change bounds even with a cached payload.
             auto moved_tiles = tiles;
@@ -5421,11 +5430,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(new_pixels.has_value());
             PPR_TEST_ASSERT(gateTexel_(*new_pixels, 32u, 96u) != old_texel);
             PPR_TEST_ASSERT(gateTexel_(*new_pixels, 96u, 96u)[0u] < 80u);
-            PPR_TEST_ASSERT(grid.atlasSerializationCount() == 0u);
 
-            // Fill both physical generations. A conservative completion frontier
-            // must defer a third generation without copying or waiting; an actual
-            // completion proof then permits reuse of the retired generation.
+            // Hold a real reader of generation one while publishing generation
+            // two. Only this thread can release the queue after the third defers.
             // This phase needs a fresh atlas generation history: the earlier
             // phases already consumed table slots, so a new pass lifetime is
             // part of the assertion, not a fixture reset.
@@ -5441,31 +5448,84 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                         .m_dirty_mask = 1u, .m_tile_range = {x, y, x + 128, y + 128}, .m_chunk_id = chunk});
             }
             PPR_TEST_ASSERT(not grid.submitTiles(atlas_tiles));
-            for (const u16 material: {u16{1u}, u16{2u}}) {
+
+            const auto queue_generation = [&](const u16 material) {
                 for (u32 chunk = 0u; chunk < GridPass::kGridTileCacheCapacity; ++chunk) {
                     PPR_TEST_ASSERT(queue_cells(chunk, material).has_value());
                 }
-                published = grid.tryPrepareCellUploads(device, kFenceValueNone, GridPass::kGridTileCacheCapacity);
-                PPR_TEST_ASSERT(published and *published);
-                PPR_TEST_ASSERT(not renderer->renderToTexture(
-                    targetRef_(target), {DrawSubmission{"full atlas generation", draw}}, {},
-                    PreRenderCallback{prepare}));
-                grid.notifyFrameSubmitted(renderer->lastSubmittedFenceValue());
-                PPR_TEST_ASSERT(not renderer->waitOnHost());
-                // The host wait proves GPU completion; refresh the renderer's
-                // observed fence before testing physical-slot reuse.
-                PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
-            }
-            for (u32 chunk = 0u; chunk < GridPass::kGridTileCacheCapacity; ++chunk) {
-                PPR_TEST_ASSERT(queue_cells(chunk, 3u).has_value());
-            }
-            const u64 full_bytes = grid.atlasUploadedBytes();
-            published = grid.tryPrepareCellUploads(device, kFenceValueNone, GridPass::kGridTileCacheCapacity);
-            PPR_TEST_ASSERT(published and not *published);
-            PPR_TEST_ASSERT(grid.atlasUploadedBytes() == full_bytes);
-            published = grid.tryPrepareCellUploads(
-                device, renderer->completedFenceValue(), GridPass::kGridTileCacheCapacity);
+            };
+            const auto prepare_generation = [&] {
+                return grid.tryPrepareCellUploads(
+                    device, renderer->completedFenceValue(), GridPass::kGridTileCacheCapacity);
+            };
+
+            queue_generation(1u);
+            published = prepare_generation();
             PPR_TEST_ASSERT(published and *published);
+            PPR_TEST_ASSERT(not renderer->renderToTexture(
+                targetRef_(target), {DrawSubmission{"warm atlas", draw}}, {}, PreRenderCallback{prepare}));
+            grid.notifyFrameSubmitted(renderer->lastSubmittedFenceValue());
+            PPR_TEST_ASSERT(not renderer->waitOnHost());
+            PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
+
+            const auto warm = readback_(device, targetRef_(target), 128u);
+            PPR_TEST_ASSERT(warm.has_value());
+            const auto warm_texel = gateTexel_(*warm, 32u, 96u);
+
+            rhi::ComPtr<rhi::IFence> gate;
+            auto *const queue = renderer->graphicsQueue();
+            PPR_TEST_ASSERT(queue != nullptr);
+            PPR_TEST_ASSERT(not closeQueueGate(device, *queue, gate));
+            bool released = false;
+            PPR_DEFER {
+                if (not released) {
+                    std::ignore = make_error_code(gate->setCurrentValue(1u));
+                    std::ignore = renderer->waitOnHost();
+                }
+            };
+
+            PPR_TEST_ASSERT(not renderer->renderToTexture(
+                targetRef_(target), {DrawSubmission{"held atlas reader", draw}}, {}, PreRenderCallback{prepare}));
+            const auto reader = renderer->lastSubmittedFenceValue();
+            grid.notifyFrameSubmitted(reader);
+
+            queue_generation(2u);
+            published = prepare_generation();
+            PPR_TEST_ASSERT(published and *published);
+
+            queue_generation(3u);
+
+            const auto full = grid.observations();
+            for (u64 attempt = 1u; attempt <= 2u; ++attempt) {
+                published = prepare_generation();
+                PPR_TEST_ASSERT(published and not *published);
+
+                const auto held = grid.observations();
+                PPR_TEST_ASSERT(held.m_atlas_deferrals == full.m_atlas_deferrals + attempt);
+                PPR_TEST_ASSERT(held.m_atlas_uploaded_bytes == full.m_atlas_uploaded_bytes);
+                PPR_TEST_ASSERT(held.m_atlas_writes == full.m_atlas_writes);
+                PPR_TEST_ASSERT(held.m_table_builds == full.m_table_builds);
+            }
+
+            PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
+            PPR_TEST_ASSERT(renderer->completedFenceValue() < reader);
+            PPR_TEST_ASSERT(not make_error_code(gate->setCurrentValue(1u)));
+            released = true;
+            PPR_TEST_ASSERT(not renderer->waitForFenceValue(reader));
+            PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
+
+            const auto held_pixels = readback_(device, targetRef_(target), 128u);
+            PPR_TEST_ASSERT(held_pixels.has_value());
+            PPR_TEST_ASSERT(gateTexel_(*held_pixels, 32u, 96u) == warm_texel);
+
+            published = prepare_generation();
+            PPR_TEST_ASSERT(published and *published);
+            PPR_TEST_ASSERT(grid.atlasWriteCount() == full.m_atlas_writes + 1u);
+            PPR_TEST_ASSERT(
+                grid.atlasUploadedBytes() == full.m_atlas_uploaded_bytes + GridPass::kGridTileCacheCapacity *
+                                                                               GridPass::kCellWordsPerChunk *
+                                                                               sizeof(u32));
+
             // No render preparation between this full publication and a new
             // edit: retirement of table pins must not depend on frame admission.
             PPR_TEST_ASSERT(queue_cells(0u, 4u).has_value());
@@ -5698,7 +5758,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             PPR_TEST_ASSERT(render() == before);
             PPR_TEST_ASSERT(render() == before);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 1u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 1u);
 
             // A temperature-only replacement reaches the device buffer after
             // the previous reader fence and the new queue-ordered copy.
@@ -5726,7 +5786,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(grid.activateWorldCandidate(10u, 20u, 77u) == std::errc::operation_not_permitted);
             prepared = grid.advanceWorldCandidate(device, renderer->completedFenceValue(), 1u);
             PPR_TEST_ASSERT(prepared and not *prepared);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 2u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 2u);
             PPR_TEST_ASSERT(render() == before);
             prepared = grid.advanceWorldCandidate(device, renderer->completedFenceValue(), 1u);
             PPR_TEST_ASSERT(prepared and *prepared);
@@ -5739,8 +5799,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(grid.stageWorldCandidate(11u, 21u, candidate) == std::errc::device_or_resource_busy);
             const auto after = render();
             PPR_TEST_ASSERT(after[1] > 160u and after[0] < 80u);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 1u);
-            PPR_TEST_ASSERT(grid.atlasSerializationCount() == 0u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 1u);
 
             // Completed old readers permit another candidate. A stale cancel
             // cannot discard it; a matching cancel preserves the active world.
@@ -5751,14 +5810,14 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(grid.worldCandidateMatches(11u, 21u, 77u));
             prepared = grid.advanceWorldCandidate(device, renderer->completedFenceValue(), 1u);
             PPR_TEST_ASSERT(prepared and not *prepared);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 2u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 2u);
             grid.cancelWorldCandidate(11u);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 2u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 2u);
             PPR_TEST_ASSERT(grid.stageWorldCandidate(12u, 22u, candidate) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(render() == after);
             const auto absent = grid.advanceWorldCandidate(device, renderer->completedFenceValue());
             PPR_TEST_ASSERT(not absent and absent.error() == std::errc::operation_not_permitted);
-            PPR_TEST_ASSERT(grid.retainedAtlasCountForTest() == 1u);
+            PPR_TEST_ASSERT(grid.observations().m_retained_atlases == 1u);
             auto invalid = candidate;
             invalid.m_cell_size_m = 2.0f;
             PPR_TEST_ASSERT(grid.stageWorldCandidate(12u, 22u, invalid) == std::errc::invalid_argument);
