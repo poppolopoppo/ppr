@@ -852,6 +852,44 @@ namespace pP::game::tests::detail::checkpoint {
         return result;
     }
 
+    void compareReplayTerrain(
+        const sim::ChunkGrid &reference, const sim::ChunkGrid &actual, std::span<u32> words,
+        std::span<u64> native_words) {
+        const u32 edge = reference.edge();
+        PPR_TEST_ASSERT(actual.edge() == edge and words.size() == std::size_t{edge} * edge);
+        PPR_TEST_ASSERT(native_words.size() == words.size());
+
+        // Inspect both directories, independent of dirty flags. Only mutually absent
+        // chunks are known to match the zero-initialized native and packed images.
+        const u32 across = reference.chunksPerEdge();
+        for (u32 index = 0u; index < reference.chunkCount(); ++index) {
+            const sim::ChunkPos pos{index % across, index / across};
+            const auto expected = reference.residentCells(pos);
+            const auto observed = actual.residentCells(pos);
+            if (not expected and not observed) {
+                continue;
+            }
+
+            PPR_TEST_ASSERT(not expected or expected->size() == sim::kCellsPerChunk);
+            PPR_TEST_ASSERT(not observed or observed->size() == sim::kCellsPerChunk);
+            for (u32 i = 0u; i < sim::kCellsPerChunk; ++i) {
+                const auto cell = expected ? (*expected)[i] : sim::Cell{};
+                const auto native = observed ? (*observed)[i] : sim::Cell{};
+                const auto temperature = std::bit_cast<u32>(cell.m_temperature);
+                PPR_TEST_ASSERT(native.m_element == cell.m_element);
+                PPR_TEST_ASSERT(std::bit_cast<u32>(native.m_temperature) == temperature);
+
+                const auto global = sim::globalOf(pos, {i % sim::kChunkEdge, i / sim::kChunkEdge});
+                const std::size_t offset = std::size_t{global.m_y} * edge + global.m_x;
+                native_words[offset] = (u64{temperature} << 16u) | cell.m_element;
+
+                const auto packed = lighting::packCell(cell.m_element, static_cast<double>(cell.m_temperature));
+                PPR_TEST_ASSERT(packed.has_value());
+                words[offset] = *packed;
+            }
+        }
+    }
+
     PPR_UNIT_TEST (released_terrain_matches_independent_showcase_replay) {
         struct PreparationClock final : ITimerClock {
             [[nodiscard]] TimePoint now() const noexcept override {
@@ -1494,23 +1532,7 @@ namespace pP::game::tests::detail::checkpoint {
 
                 Array<u32> words(std::size_t{edge} * edge, 0u);
                 Array<u64> native_words(words.size(), 0u);
-                for (u32 y = 0u; y < edge; ++y) {
-                    const std::size_t row_offset = std::size_t{y} * edge;
-                    for (u32 x = 0u; x < edge; ++x) {
-                        const auto cell = reference.getCell({x, y});
-                        PPR_TEST_ASSERT(cell.has_value());
-                        const auto native = driver.grid().getCell({x, y});
-                        PPR_TEST_ASSERT(native and native->m_element == cell->m_element);
-                        PPR_TEST_ASSERT(
-                            std::bit_cast<u32>(native->m_temperature) == std::bit_cast<u32>(cell->m_temperature));
-                        native_words[row_offset + x] = (u64{std::bit_cast<u32>(cell->m_temperature)} << 16u) |
-                                                       cell->m_element;
-                        const auto packed = lighting::packCell(
-                            cell->m_element, static_cast<double>(cell->m_temperature));
-                        PPR_TEST_ASSERT(packed.has_value());
-                        words[row_offset + x] = *packed;
-                    }
-                }
+                compareReplayTerrain(reference, driver.grid(), words, native_words);
 
                 if (not previous_native.empty() and native_words != previous_native) {
                     ++terrain_revision;
