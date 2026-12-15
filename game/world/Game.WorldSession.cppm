@@ -268,7 +268,7 @@ namespace pP::game {
         bool m_workshop_edit_terrain{};
         bool m_workshop_startup{}, m_workshop_pending{}, m_workshop_open{}, m_workshop_capturing{},
             m_workshop_closing{}, m_workshop_restoring{};
-        bool m_workshop_pause{}, m_workshop_focused{}, m_workshop_displayed{};
+        bool m_workshop_focused{}, m_workshop_displayed{};
 
         [[nodiscard]] bool replacementCommitted() const noexcept;
         [[nodiscard]] bool activationPending() const noexcept;

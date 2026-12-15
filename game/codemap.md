@@ -63,7 +63,9 @@ selection. `--repro-ticks` stops at the requested joint release.
 
 `GameSession` in `session/Game.SessionService.*` owns the active and retiring
 drivers, matter runtime and delivery queues. It transfers exclusive driver
-ownership to `WorldJob` for preview, checkpoint and retirement.
+ownership to `WorldJob` for preview, checkpoint and retirement. It pauses the
+driver for capture, restores its pause state on rejected admission and keeps
+it unavailable while held by a job or draining for disposal.
 `WorldSession` in `world/Game.WorldSession.*` owns jobs, workshop restoration,
 candidate admission and transition policy. Its `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching

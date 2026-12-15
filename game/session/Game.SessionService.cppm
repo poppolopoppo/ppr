@@ -171,12 +171,13 @@ export namespace pP::game {
         Array<SessionDelivery> m_retained_deliveries{};
         std::size_t m_delivery_cursor{};
 
+        [[nodiscard]] std::error_code capture_(std23::function_ref<std::error_code()> admit);
+
     public:
         colony::MatterRuntime m_matter_runtime{};
         std::optional<colony::MatterRequest> m_runtime_request{};
         Array<game::SessionDelivery> m_frame_acknowledgments{};
         game::SessionService m_service{};
-        bool m_driver_ready{false};
         bool m_resume_matter{};
 
         void collectAcknowledgments();
@@ -251,13 +252,17 @@ export namespace pP::game {
             return m_active.get();
         }
 
+        [[nodiscard]] bool driverReady() const noexcept {
+            return m_active and not m_disposing;
+        }
+
         [[nodiscard]] colony::ColonyDriver *retiring() const noexcept {
             return m_retiring.get();
         }
 
         void publish(colony::WorldJob &job);
         void retire(colony::WorldJob &job);
-        void dispose(colony::WorldJob &job);
+        [[nodiscard]] Expected<bool> advanceDisposal(colony::WorldJob &job);
         void restore(colony::WorldJob &job, bool retain_presentation);
         [[nodiscard]] std::error_code preview(
             colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);
@@ -266,5 +271,8 @@ export namespace pP::game {
 
         [[nodiscard]] std::error_code shutdownRetiring();
         [[nodiscard]] std::error_code shutdownActive();
+
+    private:
+        bool m_disposing{};
     };
 }

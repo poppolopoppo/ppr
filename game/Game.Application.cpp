@@ -116,8 +116,7 @@ namespace demo {
             if (not m_automation.m_worldgen_acceptance or m_automation.m_acceptance.complete()) {
                 return {};
             }
-            const bool ready = m_session.driver() and
-                               m_session.m_driver_ready and
+            const bool ready = m_session.driverReady() and
                                m_session.driver()->captureReady() and
                                not m_world.m_modal and
                                m_world.m_published and
@@ -148,18 +147,15 @@ namespace demo {
                           : std::make_error_code(std::errc::device_or_resource_busy));
             m_tools.clearControlInput();
             cancelToolGesture_();
+
             m_world.m_pause_before_job = m_session.driver()->paused();
-            m_session.driver()->setPaused(true);
             const auto generation = m_session.driver()->worldGeneration();
-            const auto error = m_session.preview(
-                *m_world.m_job, mode, m_tools.m_ui_state.m_temperature_min_k, m_tools.m_ui_state.m_temperature_max_k);
-            if (error) {
-                m_session.driver()->setPaused(m_world.m_pause_before_job);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, error);
-            }
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, m_session.preview(
+                          *m_world.m_job, mode, m_tools.m_ui_state.m_temperature_min_k,
+                          m_tools.m_ui_state.m_temperature_max_k));
 
             m_world.beginPreview(generation);
-            m_session.m_driver_ready = false;
             return {};
         }
 
@@ -209,19 +205,13 @@ namespace demo {
             // that cannot advance. End input without discarding that work.
             endTerrainGesture_(game::ESessionTerrainInput::release);
             clearToolGesture_();
+
             m_world.m_pause_before_job = m_session.driver()->paused();
             const auto generation = m_session.driver()->worldGeneration();
-            m_session.driver()->setPaused(true);
-
-            const auto admitted = m_session.checkpoint(*m_world.m_job, m_world.m_checkpoint_slot);
-            if (admitted) {
-                m_session.driver()->setPaused(m_world.m_pause_before_job);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, admitted);
-            }
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, m_world.m_checkpoint_slot));
 
             m_world.m_checkpoint_job_id = m_world.m_job->view().m_id;
             m_world.m_capture_acks.emplace(generation);
-            m_session.m_driver_ready = false;
             m_world.m_modal = true;
             return {};
         }
@@ -363,12 +353,11 @@ namespace demo {
         }
 
         [[nodiscard]] game::SessionWorldFacts currentWorldFacts_() const noexcept {
-            return m_world.facts(m_session.m_driver_ready, m_session.driver() and m_session.driver()->paused());
+            return m_world.facts(m_session.driverReady(), m_session.driver() and m_session.driver()->paused());
         }
 
         void restoreWorldFacts_(const game::SessionWorldFacts &facts) {
             m_world.restoreFacts(facts);
-            m_session.m_driver_ready = facts.m_ready;
 
             if (m_session.driver()) {
                 m_session.driver()->bindParticlePresentation(facts.m_world);
@@ -492,7 +481,6 @@ namespace demo {
 
         void resumeCapturedWorld_(const bool retain_presentation) {
             m_session.restore(*m_world.m_job, retain_presentation);
-            m_session.m_driver_ready = true;
             m_session.m_resume_matter = not m_session.driver()->matterAttached();
             m_simulation.suspend();
 
@@ -608,7 +596,6 @@ namespace demo {
                 } else if (*step == game::ESessionWorldStep::publish) {
                     m_session.publish(*m_world.m_job);
                     m_presentation.resetSamples();
-                    m_session.m_driver_ready = true;
                     m_world.m_published = true;
                     m_world.m_initial_presentation = false;
                     m_simulation.suspend();
@@ -655,10 +642,6 @@ namespace demo {
                         {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
                             {"content_fingerprint", m_world.m_candidate_fingerprint}});
 
-                    m_session.m_driver_ready = true;
-                    m_world.m_published = true;
-                    m_world.m_initial_presentation = false;
-
                     Array<colony::ColonyDriver::DirtyChunk> acknowledged{};
                     acknowledged.reserve(presentation.m_ack_chunk_ids.size());
                     for (std::size_t index = 0u; index < presentation.m_ack_chunk_ids.size(); ++index) {
@@ -701,13 +684,11 @@ namespace demo {
                     if (m_session.driver()) {
                         cancelToolGesture_();
                         m_tools.clearAgentSelection();
-                        m_session.m_driver_ready = false;
-                        const auto detached = m_session.driver()->advanceDetachMatter();
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, detached);
-                        if (not *detached) {
+                        const auto disposed = m_session.advanceDisposal(*m_world.m_job);
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, disposed);
+                        if (not *disposed) {
                             return {};
                         }
-                        m_session.dispose(*m_world.m_job);
                     } else {
                         m_defer_close.store(false, std::memory_order_release);
                         requestExit();
@@ -734,8 +715,6 @@ namespace demo {
                         m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview_mode;
                         m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_temperature_min_k;
                         m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_temperature_max_k;
-                    }
-                    if (m_world.m_preview_job) {
                         m_session.driver()->setPaused(m_world.m_pause_before_job);
                     }
 
@@ -845,7 +824,7 @@ namespace demo {
             if (m_world.m_workshop_open or
                 m_world.m_workshop_pending or
                 m_world.m_modal or
-                not m_session.m_driver_ready or
+                not m_session.driverReady() or
                 not m_world.m_frame_presented) {
                 return "Wait for the game world to be presented.";
             }
@@ -1140,7 +1119,7 @@ namespace demo {
         }
 
         void applyBuildOrder_(const game::SessionBuildOrder &order, const TimePoint now) {
-            if (not m_session.driver() or not m_session.m_driver_ready) {
+            if (not m_session.driverReady()) {
                 return;
             }
 
@@ -1771,7 +1750,7 @@ namespace demo {
                 .m_stroke = m_tools.m_tool.m_terrain ? std::optional{m_tools.m_tool.m_terrain->m_stroke} : std::nullopt,
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
                 .m_held = m_tools.m_tool.m_held,
-                .m_driver_ready = m_session.m_driver_ready,
+                .m_driver_ready = m_session.driverReady(),
                 .m_world_frame_presented = m_world.m_frame_presented,
                 .m_workshop_open = m_world.m_workshop_open,
                 .m_available = terrainUnavailable_().empty()};
@@ -1836,10 +1815,7 @@ namespace demo {
             observation.m_background_priority = display_view.m_background_priority;
             observation.m_throttle_active = display_view.m_throttle_active;
 
-            observation.m_world_ready = m_session.driver() and
-                                        m_session.m_driver_ready and
-                                        not m_world.m_modal and
-                                        m_world.m_published;
+            observation.m_world_ready = m_session.driverReady() and not m_world.m_modal and m_world.m_published;
 
             observation.m_live_world_light = m_tools.m_ui_state.m_world_light;
             observation.m_live_pixel = game::PixelDisplaySettings{m_tools.m_ui_state.m_pixel_scale};
@@ -2973,10 +2949,7 @@ namespace demo {
             observation.m_active_presentation_seconds = std::exchange(
                 m_diagnostics.m_profile_frames.m_active_seconds, 0.0);
 
-            observation.m_world_admitted = m_session.driver() and
-                                           m_session.m_driver_ready and
-                                           not m_world.m_modal and
-                                           m_world.m_published;
+            observation.m_world_admitted = m_session.driverReady() and not m_world.m_modal and m_world.m_published;
             observation.m_simulation_paused = m_session.driver() and m_session.driver()->paused();
             observation.m_tick = m_session.driver() ? m_session.driver()->tickCount()
                                                     : m_diagnostics.m_profile_last_tick;
@@ -3183,7 +3156,6 @@ namespace demo {
             m_world.m_workshop_game_facts = currentWorldFacts_();
             m_world.m_transition = {};
 
-            m_world.m_workshop_pause = m_session.driver() and m_session.driver()->paused();
             const auto final_particles = m_session.driver() ? m_session.driver()->particleView() : std::nullopt;
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, not m_session.driver() or (final_particles and final_particles->current())
@@ -3196,17 +3168,13 @@ namespace demo {
                 m_world.m_workshop_game_follow = m_tools.m_pan_controller->getFollowTarget();
                 m_tools.m_pan_controller->resetInputState();
             }
+
             if (m_session.driver() and not m_world.m_documents.exiting()) {
-                m_session.driver()->setPaused(true);
-                const auto error = m_session.preview(
-                    *m_world.m_job, m_world.m_committed_preview_mode, m_world.m_committed_temperature_min_k,
-                    m_world.m_committed_temperature_max_k);
-                if (error) {
-                    m_session.driver()->setPaused(m_world.m_workshop_pause);
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, error);
-                }
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Demo, m_session.preview(
+                              *m_world.m_job, m_world.m_committed_preview_mode, m_world.m_committed_temperature_min_k,
+                              m_world.m_committed_temperature_max_k));
                 m_world.m_workshop_capturing = true;
-                m_session.m_driver_ready = false;
             }
 
             m_world.m_workshop_game_particles = final_particles;
@@ -3273,7 +3241,6 @@ namespace demo {
                 if (*step == game::ESessionWorldStep::render_return) {
                     m_world.m_published = true;
                     m_world.m_candidate_activated = true;
-                    m_session.m_driver_ready = true;
                     m_world.m_modal = true;
                     PPR_RETURN_ERROR_ON_FAIL(Demo, restoreWorkshopCamera_());
                 }
@@ -3304,7 +3271,7 @@ namespace demo {
                     m_session.m_resume_matter = true;
                 }
 
-                m_session.driver()->setPaused(m_world.m_workshop_pause);
+                m_session.driver()->setPaused(m_world.m_workshop_game_facts.m_paused);
                 m_simulation.suspend();
                 m_tools.clearControlInput();
                 if (edit_terrain and m_world.m_transition.m_phase == game::ESessionWorldPhase::complete) {
@@ -3470,7 +3437,6 @@ namespace demo {
                 }
 
                 m_session.restore(*m_world.m_job, false);
-                m_session.m_driver_ready = true;
                 m_world.m_workshop_capturing = false;
 
                 // Entry requires a restorable game picture before replacing it.
@@ -4047,7 +4013,7 @@ namespace demo {
                                  m_world.m_upload.pending() or
                                  m_world.m_workshop_open or
                                  m_session.m_service.retriesPending();
-            const bool playable = m_session.m_driver_ready and m_world.m_frame_presented and not m_world.m_modal;
+            const bool playable = m_session.driverReady() and m_world.m_frame_presented and not m_world.m_modal;
             m_simulation.schedule(playable ? m_session.driver() : nullptr, now, pending);
         }
 
@@ -4216,7 +4182,7 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, requestPreview_(mode));
             }
 
-            if (not m_session.driver() or not m_session.m_driver_ready) {
+            if (not m_session.driverReady()) {
                 m_simulation.suspend();
                 return {};
             }
@@ -4849,7 +4815,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code applyDigOrder_(const game::SessionDigOrder &order, const TimePoint now) {
-            if (not m_session.driver() or not m_session.m_driver_ready) {
+            if (not m_session.driverReady()) {
                 return {};
             }
 
@@ -4933,7 +4899,7 @@ namespace demo {
 
         [[nodiscard]] std::error_code applyParticleOrder_(
             const game::SessionParticleOrder &order, const TimePoint now) {
-            if (not m_session.driver() or not m_session.m_driver_ready) {
+            if (not m_session.driverReady()) {
                 return {};
             }
 
@@ -4977,7 +4943,7 @@ namespace demo {
         }
 
         void applyTerrainInput_(const game::SessionTerrainInput &input) {
-            if (not m_session.driver() or not m_session.m_driver_ready) {
+            if (not m_session.driverReady()) {
                 return;
             }
 
@@ -5444,7 +5410,6 @@ namespace demo {
                 action.reset();
             }
             PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_session.shutdownActive());
-            m_session.m_driver_ready = false;
 
             // Release the camera view before the editor destroys the controller.
             m_tools.m_pan_controller.reset();

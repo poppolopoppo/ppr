@@ -25,8 +25,18 @@ namespace pP::game {
         job.retire(std::move(m_retiring));
     }
 
-    void GameSession::dispose(colony::WorldJob &job) {
+    Expected<bool> GameSession::advanceDisposal(colony::WorldJob &job) {
+        PPR_ASSERT(m_active != nullptr);
+        m_disposing = true;
+        const auto detached = m_active->advanceDetachMatter();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, detached);
+        if (not *detached) {
+            return false;
+        }
+
         job.dispose(std::move(m_active));
+        m_disposing = false;
+        return true;
     }
 
     void GameSession::restore(colony::WorldJob &job, const bool retain_presentation) {
@@ -34,13 +44,28 @@ namespace pP::game {
         m_active = job.takeCaptured(retain_presentation);
     }
 
+    std::error_code GameSession::capture_(const std23::function_ref<std::error_code()> admit) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            SessionDeliveryLog,
+            driverReady() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+
+        const bool paused = m_active->paused();
+        m_active->setPaused(true);
+        const auto error = admit();
+        if (error) {
+            m_active->setPaused(paused);
+        }
+
+        return error;
+    }
+
     std::error_code GameSession::preview(
         colony::WorldJob &job, const EGridDiagnosticMode mode, const float minimum, const float maximum) {
-        return job.requestPreview(m_active, mode, minimum, maximum);
+        return capture_([&] { return job.requestPreview(m_active, mode, minimum, maximum); });
     }
 
     std::error_code GameSession::checkpoint(colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot) {
-        return job.requestCheckpoint(m_active, std::move(slot));
+        return capture_([&] { return job.requestCheckpoint(m_active, std::move(slot)); });
     }
 
     std::error_code GameSession::shutdownRetiring() {
