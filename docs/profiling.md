@@ -213,11 +213,12 @@ keep a pass no change touched in the same capture as a control.
 ### Isolate a visual artifact before changing anything
 
 Bisect with the running build instead of reasoning from the shader: launch with
-`--capture-frame <png> --auto-exit <frames>` and inspect the image, then repeat
+`--capture-frame <png> --auto-exit <seconds>` and inspect the image, then repeat
 with one pass tinted to a flat colour and then with it disabled. A mark that
 takes the tint belongs to that pass; one that keeps its colour does not. Repeat a
-comparison at the same `--auto-exit` count so the world state matches, and keep
-the disabled run as the control that proves the fix rather than arguing it.
+comparison with the same world state. A wall-clock timeout does not select a
+simulation tick. For Lighting Lab, use `--repro-ticks <N>` and a fresh output
+path for each run. Keep the disabled run as the control.
 
 For a changed subsystem, briefly record scopes added, retained, consolidated, or
 omitted and the question that choice answers. This is part of the existing task

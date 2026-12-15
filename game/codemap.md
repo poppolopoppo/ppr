@@ -88,7 +88,13 @@ revision-bound Open/Exit requests, source-load tracking, draft edits and
 preview matching. The host applies authorized exits and world changes.
 `GameAutomation` in `Game.WorldAcceptance.*` owns the acceptance run,
 reproduction targets, display and terrain exercises and their evidence.
-`Game.Automation.cpp` runs offline validation and writes matter snapshots.
+`Game.Automation.cpp` runs offline validation and writes explicit Lighting Lab repro evidence.
+`--capture-frame PATH` alone requests only the PNG. With `--repro-ticks N` in Lighting Lab,
+use fresh paths for both the PNG and its `.pprbasin` sibling. The game checks the presented
+release and reconstructed inventory against the same target. A failed sidecar returns an
+error and preserves the successful PNG. Run `scripts/tests/test_game_capture.py` via
+`python -m unittest scripts.tests.test_game_capture` with `PPR_CAPTURE_APP` set to the
+staged executable and a graphics session available.
 `GameTools` in `Game.Tools.*` owns input actions, gestures, panel data,
 agent selection and camera follow. `ScreenMap` maps picks through the camera snapshot. `ToolFeedback` owns
 the projected agent rings, brush, pin and footprint preview scratch.
