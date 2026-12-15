@@ -902,7 +902,7 @@ namespace pP {
 
         // The draw source the hold presents: the retained accepted history, never
         // this frame's candidate and never an unwritten role.
-        rhi::IBuffer *const orientation = particles.m_orientation_draw.get();
+        rhi::IBuffer *const orientation = particles.m_orientation_history.get();
         rhi::IBuffer *const orientation_candidate =
             particles.m_orientation[particles.m_orientation_accepted_role ^ 1u].get();
         PPR_RETURN_ERROR_ON_FAIL(
@@ -967,9 +967,7 @@ namespace pP {
         context.m_encoder.setBufferState(particles.m_position_history, rhi::ResourceState::ShaderResource);
         context.m_encoder.setBufferState(orientation, rhi::ResourceState::ShaderResource);
 
-        rhi::IBuffer *const previous_metadata = particles.m_orientation_metadata
-                                                    ? particles.m_orientation_metadata->m_rows.get()
-                                                    : metadata.m_rows.get();
+        rhi::IBuffer *const previous_metadata = particles.m_accepted_orientation.m_metadata->m_rows.get();
         const u32 blocks = frame.m_block_count;
         constexpr std::array<const char *, 3u> names{
             "Particles.Recull", "Particles.RecullPrefix", "Particles.RecullCompact"};
@@ -1126,8 +1124,8 @@ namespace pP {
         // orientation history, even when its ID words numerically repeat. The
         // ordinary world-change path also replaces the whole particle storage, so
         // this is the defensive case of a reused container.
-        if (m_world.m_gpu_particles->m_orientation_valid and
-            m_world.m_gpu_particles->m_orientation_world != view.m_world) {
+        if (m_world.m_gpu_particles->m_orientation_history and
+            m_world.m_gpu_particles->m_accepted_orientation.m_identity.m_world != view.m_world) {
             resetParticleOrientation_();
         }
 
@@ -1196,8 +1194,7 @@ namespace pP {
         // old-to-new copy: the complete accepted history stays readable through
         // `m_orientation_history` (which aliases the retired storage's accepted
         // allocation until the first post-growth candidate submission succeeds).
-        // Survivors may reset on a capacity increase (accepted trade), and no fresh
-        // role is ever read before it has been fully written by an accepted update.
+        // No fresh role is accepted just because it has been allocated.
         const u64 orientation_bytes = static_cast<u64>(replacement->m_capacity) * sizeof(ParticleOrientationGpu);
         for (auto &role: replacement->m_orientation) {
             PPR_RETURN_ERROR_ON_FAIL(
@@ -1205,23 +1202,8 @@ namespace pP {
         }
 
         replacement->m_orientation_accepted_role = storage.m_orientation_accepted_role;
-        replacement->m_orientation_role_valid = false;
         replacement->m_orientation_history = storage.m_orientation_history;
-        if (not replacement->m_orientation_history and storage.m_orientation_valid) {
-            replacement->m_orientation_history = storage.m_orientation[storage.m_orientation_accepted_role];
-        }
-        // A history is only valid when a complete allocation actually survived.
-        replacement->m_orientation_valid = storage.m_orientation_valid and
-                                           replacement->m_orientation_history.get() != nullptr;
-        replacement->m_orientation_count = replacement->m_orientation_valid ? storage.m_orientation_count : 0u;
-        replacement->m_orientation_metadata = storage.m_orientation_metadata;
-        replacement->m_orientation_identity = storage.m_orientation_identity;
-        replacement->m_orientation_world = storage.m_orientation_world;
-        replacement->m_orientation_version = storage.m_orientation_version;
-        replacement->m_orientation_draw = replacement->m_orientation_history;
-        if (not replacement->m_orientation_draw) {
-            replacement->m_orientation_draw = replacement->m_orientation[replacement->m_orientation_accepted_role];
-        }
+        replacement->m_accepted_orientation = storage.m_accepted_orientation;
 
         // Keep the accepted packed allocation selectable until the new storage's
         // writes are submitted. A rejected encoder restores it without copying.
@@ -1236,10 +1218,6 @@ namespace pP {
     // ------------------------------------------------------------------
 
     void GridPass::resetParticleOrientation_() noexcept {
-        if (not m_world.m_gpu_particles) {
-            return;
-        }
-
         auto &particles = *m_world.m_gpu_particles;
         // In-flight submissions may still read a replaced allocation; the deferred
         // owner retires it past the last reader. A history that aliases a role holds
@@ -1257,22 +1235,12 @@ namespace pP {
             retire(role);
         }
         retire(particles.m_orientation_history);
-        retire(particles.m_orientation_draw);
 
+        // The cohort cannot be reused without its two writable roles.
+        particles.m_capacity = 0u;
         particles.m_orientation_accepted_role = 0u;
-        particles.m_orientation_count = 0u;
-        particles.m_pending_orientation_count = 0u;
-        particles.m_orientation_role_valid = false;
-        particles.m_orientation_valid = false;
-        particles.m_orientation_pending = false;
-        particles.m_orientation_metadata.reset();
-        particles.m_pending_orientation_metadata.reset();
-        particles.m_orientation_world = {};
-        particles.m_pending_orientation_world = {};
-        particles.m_orientation_identity = {};
-        particles.m_pending_orientation_identity = {};
-        particles.m_orientation_version = 0u;
-        particles.m_pending_orientation_version = 0u;
+        particles.m_accepted_orientation = {};
+        particles.m_pending_orientation = {};
     }
 
     void GridPass::settleParticleAttempt_() noexcept {
@@ -1312,15 +1280,7 @@ namespace pP {
         // rows that are still drawable is retained.
         particles.m_pending_packed_metadata_owner.reset();
         particles.m_pending_motion_snapshot.reset();
-        particles.m_orientation_pending = false;
-        particles.m_pending_orientation_metadata.reset();
-        particles.m_pending_orientation_identity = {};
-        particles.m_pending_orientation_world = {};
-        particles.m_pending_orientation_version = 0u;
-        particles.m_pending_orientation_count = 0u;
-        particles.m_orientation_draw = particles.m_orientation_role_valid
-                                           ? particles.m_orientation[particles.m_orientation_accepted_role]
-                                           : particles.m_orientation_history;
+        particles.m_pending_orientation = {};
     }
 
     // ------------------------------------------------------------------
@@ -1348,7 +1308,7 @@ namespace pP {
 
     std::error_code GridPass::prepareGpuParticles(const PreRenderContext &context, const u32 census_world_edge) {
         // A previous frame that prepared particles but was definitely not submitted
-        // leaves its candidate token and draw source behind; clear them before any
+        // leaves its candidate tokens behind; clear them before any
         // early return, including a hold, so a stale candidate can never be drawn or
         // committed later.
         settleParticleAttempt_();
@@ -1497,35 +1457,25 @@ namespace pP {
                           storage.m_packed_metadata_owner != view.m_metadata or
                           storage.m_interpolation != frame.m_interpolation or
                           m_world.m_catalog_candidate_active;
-        const bool owner_changed = storage.m_orientation_valid and
-                                   storage.m_orientation_metadata.get() != view.m_metadata.get();
+        const auto &accepted = storage.m_accepted_orientation;
+        const bool owner_changed = accepted.m_metadata != view.m_metadata;
         // World replacement, a checkpoint restore (a metadata owner whose version
         // does not advance past the accepted one), and device recreation start a
         // new lineage: zero history even if the ID words repeat. Replacing the
         // storage itself is the world-change reset; this covers the reused case.
-        const bool lineage_reset = not storage.m_orientation_valid or
-                                   storage.m_orientation_world != view.m_world or
-                                   (owner_changed and metadata.m_version <= storage.m_orientation_version);
+        const bool lineage_reset = not accepted.m_metadata or
+                                   accepted.m_identity.m_world != view.m_world or
+                                   (owner_changed and metadata.m_version <= accepted.m_metadata->m_version);
         const bool remap = owner_changed and not lineage_reset;
         const bool orientation_update = lineage_reset or
                                         owner_changed or
-                                        storage.m_orientation_identity != presentation or
+                                        accepted.m_identity != presentation or
                                         m_world.m_catalog_candidate_active;
-        const u32 previous_count = storage.m_orientation_valid and not lineage_reset ? storage.m_orientation_count : 0u;
         const u32 orientation_write_role = storage.m_orientation_accepted_role ^ 1u;
 
         frame.m_orientation_update = orientation_update ? 1u : 0u;
         frame.m_orientation_remap = remap ? 1u : 0u;
-        frame.m_orientation_previous_count = previous_count;
-        // This frame's draw reads what this frame encoded; a repeated publication
-        // reads the accepted role (or the retained history after growth) and
-        // performs no write at all.
-        storage.m_orientation_draw = orientation_update
-                                         ? storage.m_orientation[orientation_write_role]
-                                         : (storage.m_orientation_role_valid
-                                                   ? storage.m_orientation[storage.m_orientation_accepted_role]
-                                                   : storage.m_orientation_history);
-        storage.m_orientation_pending = false;
+        frame.m_orientation_previous_count = lineage_reset ? 0u : accepted.m_metadata->m_count;
 
         if (census_world_edge != 0u) {
             PPR_RETURN_ERROR_ON_FAIL(
@@ -1713,9 +1663,8 @@ namespace pP {
                         GridPass,
                         cursor["g_orientation_current"].setBinding(rhi::Binding(candidate, particleRange(candidate))));
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, bind("g_metadata", metadata.m_rows));
-                    rhi::IBuffer *const previous_metadata = storage.m_orientation_metadata
-                                                                ? storage.m_orientation_metadata->m_rows.get()
-                                                                : metadata.m_rows.get();
+                    rhi::IBuffer *const previous_metadata = accepted.m_metadata ? accepted.m_metadata->m_rows.get()
+                                                                                : metadata.m_rows.get();
                     PPR_RETURN_ERROR_ON_FAIL(
                         GridPass, cursor["g_previous_metadata"].setBinding(
                                       rhi::Binding(previous_metadata, particleRange(previous_metadata))));
@@ -1824,7 +1773,9 @@ namespace pP {
         // The draw reads what this frame resolved (the candidate it encoded, or the
         // accepted role/history on a repeated publication); order that read after
         // the rank write.
-        context.m_encoder.setBufferState(storage.m_orientation_draw.get(), rhi::ResourceState::ShaderResource);
+        auto *const draw = orientation_update ? storage.m_orientation[orientation_write_role].get()
+                                              : storage.m_orientation_history.get();
+        context.m_encoder.setBufferState(draw, rhi::ResourceState::ShaderResource);
 
         // The compaction inputs this slot's ids, arguments and conic were encoded
         // from. Committed with the submission, so a rejected encoding never
@@ -1838,12 +1789,7 @@ namespace pP {
         // the accepted history, its metadata owner and its presentation identity
         // untouched.
         if (orientation_update) {
-            storage.m_orientation_pending = true;
-            storage.m_pending_orientation_metadata = view.m_metadata;
-            storage.m_pending_orientation_identity = presentation;
-            storage.m_pending_orientation_world = view.m_world;
-            storage.m_pending_orientation_version = metadata.m_version;
-            storage.m_pending_orientation_count = count;
+            storage.m_pending_orientation = {view.m_metadata, presentation};
         }
         if (m_particle_timing_queries) {
             context.m_encoder.writeTimestamp(m_particle_timing_queries, 1u);

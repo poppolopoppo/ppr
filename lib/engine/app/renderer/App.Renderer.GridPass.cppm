@@ -795,12 +795,12 @@ export namespace pP {
         u64 m_particle_instances{};
         u64 m_particle_buffer_bytes{};
         // Unique orientation allocations owned by this world: both transactional
-        // roles plus any retained pre-growth history/draw source (4 B per capacity
+        // roles plus any retained pre-growth history (4 B per capacity
         // row each). Included in m_particle_buffer_bytes as well, and reported
         // separately so the steady orientation share is visible.
         u64 m_particle_orientation_bytes{};
-        // A metadata owner retained beside history when the renderer has not yet
-        // replaced it (32 B per row); also included in m_particle_buffer_bytes.
+        // Unique packed and orientation metadata buffers outside the incoming
+        // view (32 B per row); also included in m_particle_buffer_bytes.
         u64 m_particle_retained_metadata_bytes{};
         // Distinct published materials the palette does not carry. Those rows
         // discard at shading time (identity guard D9); nothing falls back to
@@ -1472,16 +1472,9 @@ export namespace pP {
             return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_accepted_role : 0u;
         }
 
-        // The complete accepted history between publications: roles[accepted] when
-        // that role is valid, otherwise the retained pre-growth allocation.
+        // The submitted history may still belong to the previous allocation.
         [[nodiscard]] rhi::IBuffer *particleOrientationAcceptedForTest() const noexcept {
-            if (not m_world.m_gpu_particles) {
-                return nullptr;
-            }
-            const auto &particles = *m_world.m_gpu_particles;
-            return particles.m_orientation_role_valid
-                       ? particles.m_orientation[particles.m_orientation_accepted_role].get()
-                       : particles.m_orientation_history.get();
+            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_orientation_history.get() : nullptr;
         }
 
         // Test-only publication observations: the state the last applied stage
@@ -1792,6 +1785,11 @@ export namespace pP {
             [[nodiscard]] bool operator==(const ParticleCullKey &) const = default;
         };
 
+        struct OrientationPublication {
+            std::shared_ptr<const GridParticleMetadataResource> m_metadata{};
+            GridParticlePresentationIdentity m_identity{};
+        };
+
         struct GpuParticleStorage {
             std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kTileRingSize>, 4u> m_roots{};
             std::array<GpuParticleSlot, kTileRingSize> m_slots{};
@@ -1804,30 +1802,9 @@ export namespace pP {
             // one role, but after a capacity growth it is the retained old
             // allocation until the first post-growth candidate submission succeeds.
             // The fresh growth roles are never read before that acceptance.
-            // `m_orientation_draw` is resolved per frame: the candidate when this
-            // frame encoded an update, otherwise the accepted role or the retained
-            // history.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_orientation{};
             rhi::ComPtr<rhi::IBuffer> m_orientation_history{};
-            rhi::ComPtr<rhi::IBuffer> m_orientation_draw{};
-            std::shared_ptr<const GridParticleMetadataResource> m_orientation_metadata{};
-            std::shared_ptr<const GridParticleMetadataResource> m_pending_orientation_metadata{};
-            GridWorldIdentity m_orientation_world{};
-            GridWorldIdentity m_pending_orientation_world{};
-            // Accepted and pending presentation identities: the design's acceptance
-            // clock (publication, terrain revision, joint tick) plus the world.
-            GridParticlePresentationIdentity m_orientation_identity{};
-            GridParticlePresentationIdentity m_pending_orientation_identity{};
-            u64 m_orientation_version{};
-            u64 m_pending_orientation_version{};
-            u32 m_orientation_accepted_role{};
-            u32 m_orientation_count{};
-            u32 m_pending_orientation_count{};
-            // True when roles[accepted_role] holds the complete accepted history;
-            // false after growth until the first new candidate is accepted.
-            bool m_orientation_role_valid{};
-            bool m_orientation_valid{};
-            bool m_orientation_pending{};
+            OrientationPublication m_accepted_orientation{}, m_pending_orientation{};
 
             GridParticleGpuView m_view{};
             std::shared_ptr<const std::atomic<u64>> m_packed_owner{}, m_pending_owner{};
@@ -1856,11 +1833,13 @@ export namespace pP {
             // the retained slot; `m_cull_slot` names the slot it belongs to, which
             // is what lets an unsubmitted slot rotation be undone.
             ParticleCullKey m_cull{}, m_pending_cull{};
-            u32 m_cull_slot{};
+            u32 m_cull_slot{}, m_orientation_accepted_role{};
             bool m_cull_valid{};
             bool m_pending_cull_valid{};
             bool m_pending_endpoint{};
             bool m_pending_pack{}, m_prepared{}, m_slot_encoded{};
+
+            void commitOrientation(DeferredReleaseQueue &releases, FenceCompletionValue submission) noexcept;
         };
 
         struct BackgroundSlot {
@@ -1900,17 +1879,11 @@ export namespace pP {
             IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir);
         [[nodiscard]] std::error_code ensureParticleMask_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureGpuParticleStorage_(const PreRenderContext &context, u32 count);
-        // Drops the accepted/candidate orientation roles, the retained history and
-        // the accepted metadata owner. Replaced allocations are deferred through the
-        // reader-fence owner. Called on world/reset lineage and device
-        // discontinuity, never per frame.
+        // A reused container cannot carry orientation across worlds. Retire
+        // its allocations through the last reader and invalidate capacity.
         void resetParticleOrientation_() noexcept;
-        // Clears bookkeeping for a particle attempt that was definitely not
-        // submitted: the pending pack token, the pending orientation token and the
-        // per-frame draw source. Called before any next-frame prepare early return
-        // (including a hold) and on the editor's definite pre-submit rejection, so
-        // a rejected candidate can never be drawn or committed later. An ambiguous
-        // submission never reaches these paths; it stays quarantined.
+        // Restore the submitted cohort and drop pending writes before any
+        // next-frame hold or retry. Ambiguous submissions stay quarantined.
         void settleParticleAttempt_() noexcept;
         [[nodiscard]] std::error_code renderGpuGasParticles_(
             const DrawContext &context, const GridParticleMotionFrame *motion);

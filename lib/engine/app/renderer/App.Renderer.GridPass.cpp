@@ -1909,6 +1909,28 @@ namespace pP {
         return found->second.m_payload;
     }
 
+    // ------------------------------------------------------------------
+    // submission and retirement
+    // ------------------------------------------------------------------
+
+    void GridPass::GpuParticleStorage::commitOrientation(
+        DeferredReleaseQueue &releases, const FenceCompletionValue submission) noexcept {
+        if (not m_pending_orientation.m_metadata) {
+            return;
+        }
+
+        m_accepted_orientation = std::exchange(m_pending_orientation, {});
+        m_orientation_accepted_role ^= 1u;
+
+        // The submitted update may have read the last pre-growth allocation.
+        // Keep that read alive even after the new role becomes authoritative.
+        auto previous = std::move(m_orientation_history);
+        m_orientation_history = m_orientation[m_orientation_accepted_role];
+        if (previous and previous.get() != m_orientation_history.get()) {
+            releases.defer(submission, [kept = std::move(previous)]() mutable { kept.setNull(); });
+        }
+    }
+
     void GridPass::notifyFrameSubmitted(const FenceCompletionValue submit_value, const bool released_scene) noexcept {
         m_last_submitted_value = submit_value;
         if (not released_scene) {
@@ -1967,33 +1989,7 @@ namespace pP {
                 };
             }
 
-            // The orientation candidate becomes accepted with this submission and
-            // only this submission. A rejected encoding never reaches here, so it
-            // cannot mutate the accepted history; a failure after scene A does not
-            // undo the acceptance (this hook runs once, after a successful submit).
-            if (particles.m_orientation_pending) {
-                particles.m_orientation_accepted_role ^= 1u;
-                particles.m_orientation_role_valid = true;
-                particles.m_orientation_valid = true;
-                particles.m_orientation_count = particles.m_pending_orientation_count;
-                particles.m_orientation_metadata = std::move(particles.m_pending_orientation_metadata);
-                particles.m_orientation_identity = particles.m_pending_orientation_identity;
-                particles.m_orientation_world = particles.m_pending_orientation_world;
-                particles.m_orientation_version = particles.m_pending_orientation_version;
-                particles.m_orientation_pending = false;
-                // The written role is now the complete accepted history; a retained
-                // pre-growth history allocation is retired past this submission.
-                auto previous = std::move(particles.m_orientation_history);
-                particles.m_orientation_history = particles.m_orientation[particles.m_orientation_accepted_role];
-                if (previous and previous.get() != particles.m_orientation_history.get()) {
-                    m_deferred_releases.defer(submit_value, [kept = std::move(previous)]() mutable { kept.setNull(); });
-                }
-            }
-            // A held frame draws the retained accepted history, so the draw source is
-            // resolved between publications.
-            particles.m_orientation_draw = particles.m_orientation_role_valid
-                                               ? particles.m_orientation[particles.m_orientation_accepted_role]
-                                               : particles.m_orientation_history;
+            particles.commitOrientation(m_deferred_releases, submit_value);
         }
 
         if (not released_scene) {
@@ -2788,40 +2784,32 @@ namespace pP {
                     }
                 }
 
-                // Orientation roles, the retained pre-growth history and the draw
-                // source are counted once per unique allocation. The accepted
-                // metadata owner is counted separately when it is not the current
-                // publication's metadata.
-                std::array<rhi::IBuffer *, 4u> orientation_allocations{};
-                u32 orientation_count = 0u;
-                const auto add_orientation = [&](rhi::IBuffer *const buffer) {
-                    if (buffer == nullptr or
-                        std::find(
-                            orientation_allocations.begin(), orientation_allocations.begin() + orientation_count,
-                            buffer) != orientation_allocations.begin() + orientation_count)
-                        return;
-                    orientation_allocations[orientation_count++] = buffer;
-                    out.m_particle_orientation_bytes += buffer->getDesc().size;
-                    out.m_particle_buffer_bytes += buffer->getDesc().size;
-                };
+                // Only a retained predecessor can be distinct from both roles.
+                u64 orientation_bytes = 0u;
                 for (const auto &role: particles.m_orientation) {
-                    add_orientation(role.get());
+                    if (role) {
+                        orientation_bytes += role->getDesc().size;
+                    }
                 }
-                add_orientation(particles.m_orientation_history.get());
-                add_orientation(particles.m_orientation_draw.get());
-                if (particles.m_orientation_metadata and
-                    particles.m_orientation_metadata != particles.m_view.m_metadata and
-                    particles.m_orientation_metadata->m_rows) {
-                    const u64 bytes = particles.m_orientation_metadata->m_rows->getDesc().size;
-                    out.m_particle_retained_metadata_bytes += bytes;
-                    out.m_particle_buffer_bytes += bytes;
+                const auto &history = particles.m_orientation_history;
+                if (history and history.get() != particles.m_orientation[particles.m_orientation_accepted_role].get()) {
+                    orientation_bytes += history->getDesc().size;
                 }
-                // The accepted packed cohort's own metadata owner is retained
-                // separately from the latest incoming view.
-                if (particles.m_packed_metadata_owner and
-                    particles.m_packed_metadata_owner != particles.m_view.m_metadata and
-                    particles.m_packed_metadata_owner->m_rows) {
-                    const u64 bytes = particles.m_packed_metadata_owner->m_rows->getDesc().size;
+                out.m_particle_orientation_bytes += orientation_bytes;
+                out.m_particle_buffer_bytes += orientation_bytes;
+
+                // After rejection the two histories can share the same old rows.
+                const auto *const incoming = particles.m_view.m_metadata->m_rows.get();
+                rhi::IBuffer *retained{};
+                for (const auto *const metadata:
+                    {particles.m_accepted_orientation.m_metadata.get(), particles.m_packed_metadata_owner.get()}) {
+                    auto *const rows = metadata ? metadata->m_rows.get() : nullptr;
+                    if (not rows or rows == incoming or rows == retained) {
+                        continue;
+                    }
+
+                    retained = rows;
+                    const u64 bytes = rows->getDesc().size;
                     out.m_particle_retained_metadata_bytes += bytes;
                     out.m_particle_buffer_bytes += bytes;
                 }
@@ -3000,10 +2988,6 @@ namespace pP {
 
     std::error_code GridPass::notifyDeviceLost() noexcept {
         clearOpticalResources_();
-        // Device recreation is a new orientation lineage: the GPU objects are gone,
-        // so the accepted/candidate roles and their metadata owner reset now and the
-        // first publication after restart re-initialises every row.
-        resetParticleOrientation_();
         if (m_world.m_lighting) {
             // The device's GPU objects are gone; the owner recompiles on the
             // next successful prepare against the restarted device.
@@ -3514,7 +3498,7 @@ namespace pP {
                (particles ? (particles->m_packed_owner and
                                 particles->m_packed_metadata_owner and
                                 particles->m_packed and
-                                particles->m_orientation_draw)
+                                particles->m_orientation_history)
                           : not m_world.m_particle_seeds_dirty);
     }
 

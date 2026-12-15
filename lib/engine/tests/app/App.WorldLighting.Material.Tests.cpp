@@ -6991,6 +6991,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Camera A: a 4 m window centred on x = 0, so x in [-2, 2], y in [-1, 3].
         // The left row at x = 1 is inside; the right row at x = 9 is 7 m outside.
         PPR_TEST_ASSERT(not updateCamera(snapshotFor(0.0f, 0.0625f)));
+        PPR_TEST_ASSERT(grid.particleOrientationAcceptedForTest() == nullptr);
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::current);
         PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 2u);
@@ -7198,15 +7199,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // then hold at the committed camera C with no compaction dispatch at all.
         // Retrying camera B must encode exactly the three dispatches again.
         const auto prepareWithoutSubmit = [&](const CameraSnapshot &camera) {
+            const auto *const accepted = grid.particleOrientationAcceptedForTest();
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera));
             rhi::ComPtr<rhi::ICommandEncoder> encoder{};
             PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
             FenceWaitHook wait{[&](const FenceCompletionValue value) { return renderer.waitForFenceValue(value); }};
             PreRenderContext context{fixture.device(), *encoder, renderer.completedFenceValue(), std::move(wait)};
             PPR_TEST_ASSERT(not grid.prepareGpuParticles(context));
+            PPR_TEST_ASSERT(grid.particleOrientationAcceptedForTest() == accepted);
+            const auto bytes = grid.observations().m_particle_orientation_bytes;
             grid.discardUnsubmittedParticles();
+            PPR_TEST_ASSERT(grid.particleOrientationAcceptedForTest() == accepted);
+            return bytes;
         };
-        prepareWithoutSubmit(snapshotFor(8.0f, 0.0625f));
+        const auto original_bytes = grid.observations().m_particle_orientation_bytes;
+        PPR_TEST_ASSERT(prepareWithoutSubmit(snapshotFor(8.0f, 0.0625f)) == original_bytes);
         const auto committed_buffers = grid.particleBuffersForTest();
         PPR_TEST_ASSERT(not updateCamera(snapshotFor(5.0f, 0.25f)));
         const auto dispatches_after_rejection = grid.observations().m_dispatch_commands;
@@ -7274,6 +7281,41 @@ namespace pP::tests::detail::WorldLightingMaterial {
         next.m_previous_tick = 2u;
         next.m_terrain_revision = 2u;
         checkCentre(0.5f, 7.0f);
+
+        // Grow from two rows to three. A rejected allocation must leave the
+        // old rows drawable. Retrying advances survivors once and births row 3.
+        const auto before_growth = readOrientation(2u);
+        auto larger = makeHot(positions);
+        larger.push_back(hot.front());
+        larger.back()[0u] += 1.0f;
+        live->store(4u, std::memory_order_release);
+        const auto grown = makeView(makeMetadata(3u, 2u), larger, makeCold(3u), live, 4u);
+        PPR_TEST_ASSERT(not grid.applyGpuParticleView(grown));
+        const auto growth_bytes = prepareWithoutSubmit(surface_camera);
+        PPR_TEST_ASSERT(grid.observations().m_particle_orientation_bytes == original_bytes);
+        PPR_TEST_ASSERT(grid.observations().m_particle_retained_metadata_bytes == metadata->m_rows->getDesc().size);
+        PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 2u);
+        PPR_TEST_ASSERT(sameOrientation(readOrientation(2u), before_growth));
+
+        PPR_TEST_ASSERT(not encode());
+        PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 3u);
+        PPR_TEST_ASSERT(
+            growth_bytes == grid.observations().m_particle_orientation_bytes + 2u * sizeof(ParticleOrientationGpu));
+        const auto after_growth = readOrientation(3u);
+        PPR_TEST_ASSERT(grid.observations().m_particle_retained_metadata_bytes == 0u);
+        PPR_TEST_ASSERT(after_growth[0].m_angle_bias_stretch != before_growth[0].m_angle_bias_stretch);
+        PPR_TEST_ASSERT(after_growth[0].m_angle_bias_stretch != after_growth[2].m_angle_bias_stretch);
+        PPR_TEST_ASSERT(after_growth[2].m_angle_bias_stretch == retained_orientation[0].m_angle_bias_stretch);
+        PPR_TEST_ASSERT(not encode());
+        PPR_TEST_ASSERT(sameOrientation(readOrientation(3u), after_growth));
+
+        // A restored inventory with the same IDs but an earlier version starts
+        // fresh, even though its rows fit in the already allocated buffers.
+        live->store(5u, std::memory_order_release);
+        const auto restored = makeView(makeMetadata(2u, 1u), hot, cold, live, 5u);
+        PPR_TEST_ASSERT(not grid.applyGpuParticleView(restored));
+        PPR_TEST_ASSERT(not encode());
+        PPR_TEST_ASSERT(sameOrientation(readOrientation(2u), retained_orientation));
     };
 
     PPR_UNIT_TEST (held_recull_keeps_global_ascending_ids_across_blocks) {
