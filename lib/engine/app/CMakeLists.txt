@@ -52,7 +52,6 @@ target_sources(engine.app
         scene/App.Scene.Camera.cppm
         scene/App.Scene.Camera.Controller.cppm
 
-        service/App.Service.Client.cppm
         service/App.Service.Input.cppm
         service/App.Service.Player.cppm
         service/App.Service.UI.cppm

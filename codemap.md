@@ -69,7 +69,7 @@ game/main.cpp → game.application → game.config / game.display / game.colony.
 - **Application and rendering map**: `ApplicationDomain` describes an app's
   required runtime services and is immutable after construction. Slim
   `Application` owns the run loop + platform/services/shader-RHI-`Renderer`
-  bootstrap; `ApplicationEditor` implements `IClientService` and owns scene,
+  bootstrap; `ApplicationEditor` owns scene,
   player, camera, viewport, input-context, triangle pass, and UI state.
   Interactive rendering defaults to the Application-owned dedicated render lane; headless rendering stays inline. Main builds owned frame/pass/UI requests and the owner lane applies them; consumption acknowledgments and GPU completion are distinct. See [frame map](lib/engine/app/frame/codemap.md). `WindowViewport` supplies window geometry; `CameraSnapshot` carries the
   derived viewport size/aspect (`m_viewport_size`/`m_aspect_ratio`). `Renderer`
@@ -102,7 +102,7 @@ game/main.cpp → game.application → game.config / game.display / game.colony.
 | `lib/engine/sim/`               | Deterministic simulation: 1024, 2048 or 4096 cells per world edge in 128x128 chunks, with stable maximum-stride chunk IDs, fixed-timestep tick driver with a step registry, versioned snapshot save/load, ECS columns, footprint, worldgen. Renderer-independent.  | [View Map](lib/engine/sim/codemap.md)               |
 | `lib/engine/physics/`           | Box2D boundary — `Scene` owns bodies, sensor events and particle impulses; `ChunkColliders` rebuilds terrain chains. | [View Map](lib/engine/physics/codemap.md)           |
 | `lib/engine/matter/`            | Pinned PB-MPM GPU owner: `:gpu.types` scalar ABI and source defaults, `:gpu` checked transfers, asynchronous working batches and explicit publication. | [View Map](lib/engine/matter/codemap.md)            |
-| `lib/engine/app/`               | Application umbrella: slim Application base + ApplicationEditor subclass (IClientService), re-exports all app submodules. | [View Map](lib/engine/app/codemap.md)               |
+| `lib/engine/app/`               | Application umbrella: `Application` base and `ApplicationEditor` scene client. | [View Map](lib/engine/app/codemap.md)               |
 | `lib/engine/app/input/`         | Input action/key/listener, analog/device state, background-drag routing and owned native input batching. | [View Map](lib/engine/app/input/codemap.md)         |
 | `lib/engine/app/platform/`      | IPlatform 9-method interface + create() factory, platform errc/version helpers.                        | [View Map](lib/engine/app/platform/codemap.md)      |
 | `lib/engine/app/platform/glfw/` | GLFW backend: IPlatform + IInputService + IPlayerService + IWindowService.                            | [View Map](lib/engine/app/platform/glfw/codemap.md) |

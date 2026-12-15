@@ -15,7 +15,6 @@ import engine.core;
 import std;
 
 export namespace pP {
-    class IClientService;
     class IInputService;
     class IPlatform;
     class IUIService;

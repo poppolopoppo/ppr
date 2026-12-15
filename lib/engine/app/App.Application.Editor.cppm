@@ -15,7 +15,6 @@ import :renderer.reconstruction_pass;
 import :renderer.triangle_pass;
 import :renderer.types;
 import :renderer.world_lighting_pass;
-import :service.client;
 import :service.input;
 import :ui.imgui;
 
@@ -34,12 +33,14 @@ export namespace pP {
     class InputBackgroundLatch;
     class InputMapping;
     class IUIService;
+    class Player;
     class ReconstructionPass;
     class TrianglePass;
     class Window;
     class WindowInputContext;
+    class WindowViewport;
 
-    class ApplicationEditor : public Application, protected IClientService {
+    class ApplicationEditor : public Application {
     public:
         ApplicationEditor(std::string_view name, std::span<const char *const> argv);
 
@@ -50,22 +51,21 @@ export namespace pP {
 
         ~ApplicationEditor() noexcept override;
 
-        // IClientService
-        [[nodiscard]] safe_ptr<const Camera> getMainCamera() const noexcept override;
+        // ------------------------------------------------------------------
+        // Borrowed scene access
+        // ------------------------------------------------------------------
 
-        [[nodiscard]] safe_ptr<const Player> getMainPlayer() const noexcept override;
+        [[nodiscard]] safe_ptr<const Camera> getMainCamera() const noexcept;
+        [[nodiscard]] safe_ptr<Camera> getMainCamera() noexcept;
 
-        [[nodiscard]] safe_ptr<const WindowViewport> getMainViewport() const noexcept override;
+        [[nodiscard]] safe_ptr<const Player> getMainPlayer() const noexcept;
+        [[nodiscard]] safe_ptr<Player> getMainPlayer() noexcept;
 
-        [[nodiscard]] safe_ptr<Camera> getMainCamera() noexcept override;
+        [[nodiscard]] safe_ptr<const WindowViewport> getMainViewport() const noexcept;
+        [[nodiscard]] safe_ptr<WindowViewport> getMainViewport() noexcept;
 
-        [[nodiscard]] safe_ptr<Player> getMainPlayer() noexcept override;
-
-        [[nodiscard]] safe_ptr<WindowViewport> getMainViewport() noexcept override;
-
-        [[nodiscard]] safe_ptr<const InputContext> getMainInputContext() const noexcept override;
-
-        [[nodiscard]] safe_ptr<InputContext> getMainInputContext() noexcept override;
+        [[nodiscard]] safe_ptr<const InputContext> getMainInputContext() const noexcept;
+        [[nodiscard]] safe_ptr<InputContext> getMainInputContext() noexcept;
 
     public:
         // §7 scene flow: editor-owned SceneAsset + decoded ImageAssets +
@@ -157,11 +157,6 @@ export namespace pP {
             m_frame_capture_eligible = eligible;
         }
 
-        // ReSharper disable once CppOverrideWithDifferentVisibility
-        [[nodiscard]] safe_ptr<const Application> getApplication() const noexcept override {
-            return this;
-        }
-
         // Test-seam construction: scripted platform + injected clock (see
         // Application). The Editor domain is fixed; windowed stages stay
         // null unless the derived fixture builds them.
@@ -203,7 +198,7 @@ export namespace pP {
         // UI frame and either enqueues the owned packet (worker) or runs it
         // inline (reference). executeRenderWork_ runs on ANY lane (worker
         // or inline): render preparation, translator-adjacent pass GPU
-        // work, encode/submit/present. Derived hosts (TurboLarbin) extend
+        // work, encode/submit/present. Derived hosts extend
         // executeRenderWork_ for lane-side work instead of moving virtuals.
         [[nodiscard]] std::error_code submitRenderWork_(FramePacket packet);
 

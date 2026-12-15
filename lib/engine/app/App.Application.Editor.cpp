@@ -90,7 +90,7 @@ namespace pP {
     ApplicationEditor::~ApplicationEditor() noexcept = default;
 
     // ------------------------------------------------------------------
-    // client service
+    // borrowed scene access
     // ------------------------------------------------------------------
 
     safe_ptr<const Camera> ApplicationEditor::getMainCamera() const noexcept {

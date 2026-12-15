@@ -40,7 +40,6 @@ export import :renderer;
 export import :scene.camera.controller;
 export import :scene.camera;
 
-export import :service.client;
 export import :service.input;
 export import :service.player;
 export import :service.ui;
