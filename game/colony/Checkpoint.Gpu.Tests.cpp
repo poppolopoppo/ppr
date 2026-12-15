@@ -3066,6 +3066,41 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(not driver.setRadialForce({}));
     };
 
+    PPR_UNIT_TEST (terminal_detach_releases_inflight_snapshot) {
+        Fixture fixture;
+        const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        GpuOwner owner;
+        owner.initialize();
+        owner.restore(fixture.m_catalog, checkpoint, 5u);
+
+        auto &driver = *owner.m_driver;
+        driver.setPaused(true);
+        owner.step();
+        owner.drain();
+        owner.update(TimeSpan{});
+        PPR_TEST_ASSERT(not driver.physicsPending() and not driver.particleSnapshotCurrent());
+
+        const auto view = driver.particleView();
+        PPR_TEST_ASSERT(view.has_value());
+        const MatterIdentity source{driver.worldGeneration(), view->m_publication, view->m_terrain_revision};
+        const auto started = driver.advanceMatterSnapshot();
+        PPR_TEST_ASSERT(started and not *started);
+
+        std::error_code cleanup{};
+        auto detached = driver.advanceTerminalDetachMatter(cleanup);
+        while (detached and not *detached) {
+            std::this_thread::yield();
+            detached = driver.advanceTerminalDetachMatter(cleanup);
+        }
+
+        PPR_TEST_ASSERT(detached and *detached and not cleanup);
+        PPR_TEST_ASSERT(not driver.matterAttached() and not owner.m_runtime.requestPending());
+
+        // A surviving freeze rejects a second readback of this exact publication.
+        PPR_TEST_ASSERT(not owner.completeOwned(owner.m_runtime.beginSnapshot(source)));
+        PPR_TEST_ASSERT(not owner.completeOwned(owner.m_runtime.beginEndSnapshot(source)));
+    };
+
     PPR_UNIT_TEST (terminal_detach_discards_queued_particle_tool) {
         Fixture fixture{"tool_discard", "frontier", 1024u};
         const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
@@ -5824,6 +5859,7 @@ namespace pP::game::tests {
             detail::checkpoint::terrain_erode_debris_toggle_preserves_removals_without_particle_mutation_when_off,
             detail::checkpoint::paused_particle_tools_preserve_prefix_ids_and_terrain_then_destroy_to_zero,
             detail::checkpoint::terminal_detach_discards_queued_particle_tool,
+            detail::checkpoint::terminal_detach_releases_inflight_snapshot,
             detail::checkpoint::particle_tool_initializes_material_families_and_preserves_restored_history,
             detail::checkpoint::shipped_liquids_have_distinct_loaded_gpu_responses,
             detail::checkpoint::terrain_position_rejection_freezes_matter_until_a_committed_mutation,

@@ -326,6 +326,19 @@ namespace pP::colony {
             }
         }
 
+        // The snapshot owns both its worker and the runtime freeze. Generic
+        // terminal discard only settles writers and cannot release either.
+        if (m_snapshot_phase != ESnapshotPhase::idle) {
+            const auto drained = advanceMatterSnapshot();
+            if (not drained) {
+                PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, drained.error());
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ColonyMatter, m_snapshot_phase == ESnapshotPhase::idle ? std::error_code{} : drained.error());
+            } else if (not *drained) {
+                return false;
+            }
+        }
+
         m_matter_terminal = true;
         PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, m_step_error);
 
@@ -405,9 +418,6 @@ namespace pP::colony {
         m_matter_bodies.clear();
         m_particle_view.reset();
         m_particle_ledger.reset();
-        m_snapshot_ready.reset();
-        m_snapshot_work.reset();
-        m_snapshot_phase = ESnapshotPhase::idle;
         m_matter_pending = false;
         m_matter_stalled = false;
         m_held_slices = 0u;
@@ -619,7 +629,7 @@ namespace pP::colony {
             // through the same lane before exposing the first terminal error.
             PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, m_snapshot_error, (**completion).m_execution.m_operation_error);
             PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, m_snapshot_error, (**completion).m_execution.m_transport_error);
-            if (m_snapshot_error) {
+            if (m_snapshot_error or m_stopping) {
                 m_snapshot_phase = ESnapshotPhase::end;
             } else if (begin) {
                 m_snapshot_phase = ESnapshotPhase::poll;
@@ -632,6 +642,12 @@ namespace pP::colony {
                 m_snapshot_work->m_matter.m_particles = std::move((**completion).m_readback->m_particles);
                 m_snapshot_phase = ESnapshotPhase::reconstruct;
             }
+        }
+
+        // An admitted reconstruction must settle before releasing its source.
+        // During teardown never enqueue a new worker just to discard its result.
+        if (m_stopping and m_snapshot_phase == ESnapshotPhase::reconstruct and not m_snapshot_task.valid()) {
+            m_snapshot_phase = ESnapshotPhase::end;
         }
 
         if (m_snapshot_phase == ESnapshotPhase::reconstruct) {
@@ -724,6 +740,11 @@ namespace pP::colony {
         if (m_snapshot_error) {
             m_snapshot_ready.reset();
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, std::exchange(m_snapshot_error, std::error_code{}));
+        }
+
+        if (m_stopping) {
+            m_snapshot_ready.reset();
+            return true;
         }
 
         PPR_ASSERT(m_snapshot_ready.has_value());
