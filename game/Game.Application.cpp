@@ -587,7 +587,6 @@ namespace demo {
                     m_session.publish(*m_world.m_job);
                     m_presentation.resetSamples();
                     m_world.m_published = true;
-                    m_world.m_initial_presentation = false;
                     m_simulation.suspend();
                     m_presentation.m_present_full_refresh = true;
 
@@ -632,17 +631,8 @@ namespace demo {
                         {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
                             {"content_fingerprint", m_world.identity().m_content_fingerprint}});
 
-                    Array<colony::ColonyDriver::DirtyChunk> acknowledged{};
-                    acknowledged.reserve(presentation.m_ack_chunk_ids.size());
-                    for (std::size_t index = 0u; index < presentation.m_ack_chunk_ids.size(); ++index) {
-                        const u32 id = presentation.m_ack_chunk_ids[index];
-                        acknowledged.push_back(
-                            {sim::ChunkPos{id % sim::kChunksPerEdge, id / sim::kChunksPerEdge},
-                                presentation.m_ack_revisions[index]});
-                    }
-                    m_session.driver()->ackPresentChunks(acknowledged);
+                    m_session.driver()->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
                     m_session.retire(*m_world.m_job);
-                    m_world.m_initial_graphics = {};
 
                     // A successful request starts a fresh session. Display settings
                     // belong to the application; gameplay tools and inspection do not.
@@ -3777,7 +3767,6 @@ namespace demo {
             }
 
             if (not boundary or
-                m_world.m_initial_presentation or
                 ((m_world.m_modal or m_world.m_workshop_open) and not m_world.awaitingWorkshopPicture())) {
                 return {};
             }
@@ -3805,7 +3794,6 @@ namespace demo {
         [[nodiscard]] std::error_code publishScene_(const WorldBoundary boundary, const TimePoint now) {
             auto &driver = *m_session.driver();
             if (not m_world.m_frame_presented or
-                m_world.m_initial_presentation or
                 m_world.m_modal or
                 m_world.m_workshop_open or
                 driver.paused() or
@@ -4604,16 +4592,6 @@ namespace demo {
                 m_automation.m_acceptance.observe(result);
             }
 
-            if (result.m_scene_source == EFrameSceneSource::live_ab and
-                m_session.driver() and
-                m_world.m_initial_presentation and
-                m_world.m_initial_graphics.consume(result, m_session.driver()->worldGeneration())) {
-                m_world.m_initial_presentation = false;
-                m_world.m_frame_presented = true;
-                m_presentation.m_present_full_refresh = false;
-                m_presentation.m_grid_reset_pending = false;
-            }
-
             if (surface_presented and
                 picture and
                 result.m_scene_source == EFrameSceneSource::live_ab and
@@ -4628,7 +4606,6 @@ namespace demo {
                         m_world.m_frame_presented = true;
                     }
                 } else if (m_session.driver() and
-                           not m_world.m_initial_presentation and
                            game::hasSessionWorldPresentation(
                                result, reservationEpoch_(), m_world.identity(), m_world.m_published,
                                m_world.m_candidate_activated, expectedResidentPresentation_())) {
@@ -4931,7 +4908,7 @@ namespace demo {
             tick_phase.emplace(m_observation_clock, tick_phases[1]);
             const auto *const driver = m_session.driver();
             const auto readable = driver ? driver->presentationBoundary() : std::nullopt;
-            if (readable and not m_world.m_modal and not m_world.m_initial_presentation) {
+            if (readable and not m_world.m_modal) {
                 const auto delay = requiresExactSample_(*driver)
                                        ? TimeSpan{}
                                        : TimeSpan{std::chrono::seconds{1}} / (driver->tickHz() * driver->speed());
@@ -4989,16 +4966,6 @@ namespace demo {
 
                 PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
                 PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}, false));
-                return {};
-            }
-
-            if (m_world.m_initial_presentation) {
-                auto stage = m_world.m_initial_graphics.stage(getFrameIndex(), *m_session.driver());
-                PPR_RETURN_ERROR_ON_FAIL(Demo, stage);
-                submitSessionGridStage_(std::move(*stage));
-                submitTriangleStage(TrianglePass::TriangleStagedFrame{});
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_display_session.poll(std::chrono::duration<float>(dt).count()));
-                std::ignore = drawWorldModal_();
                 return {};
             }
 

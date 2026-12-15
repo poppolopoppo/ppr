@@ -549,69 +549,9 @@ namespace pP::colony {
         return live_boundary and live_boundary->isBound() and packet.m_world_boundary == live_boundary;
     }
 
-    static Expected<SimFramePacket> captureInitialBatch_(
-        const u64 frame_id, const ColonyDriver &driver, const u32 first_chunk, const u32 chunk_count,
-        ParticlePresentationCache *const particles, const bool copy_cells) {
-        if (chunk_count == 0u or
-            chunk_count > kInitialPresentationBatchChunks or
-            first_chunk >= driver.grid().chunkCount() or
-            chunk_count > driver.grid().chunkCount() - first_chunk) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, std::errc::invalid_argument);
-        }
-        SimFramePacket packet{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, capturePresentation_(packet, driver, particles));
-
-        packet.m_frame_id = frame_id;
-        packet.m_seed = driver.seed();
-        packet.m_world_generation = driver.worldGeneration();
-        packet.m_tick = driver.tickCount();
-        packet.m_agent_count = static_cast<u32>(driver.agentSummaries().size());
-        packet.m_world_edge = driver.grid().edge();
-
-        const auto dirty = driver.presentEditsCapture();
-        const auto &grid = driver.grid();
-        const u32 end = first_chunk + chunk_count;
-
-        for (u32 index = 0u; index < end; ++index) {
-            const sim::ChunkPos pos{index % grid.chunksPerEdge(), index / grid.chunksPerEdge()};
-            if (not grid.contains(pos) or not grid.isResident(pos)) {
-                continue;
-            }
-            packet.m_resident_chunks.push_back(pos);
-            if (index < first_chunk) {
-                continue;
-            }
-            const auto cells = grid.residentCells(pos);
-            if (not cells or cells->size() != sim::kCellsPerChunk) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, std::errc::state_not_recoverable);
-            }
-            u64 revision{};
-            for (const auto &row: dirty) {
-                if (row.m_pos == pos) {
-                    revision = row.m_revision;
-                    break;
-                }
-            }
-            packet.m_present_chunks.push_back(pos);
-            packet.m_present_revisions.push_back(revision);
-            if (copy_cells) {
-                SimChunkCells payload{.m_pos = pos};
-                payload.m_cells.assign(cells->begin(), cells->end());
-                g_copied_simulation_cells += cells->size();
-                packet.m_chunk_cells.push_back(std::move(payload));
-            }
-        }
-        return packet;
-    }
-
-    Expected<SimFramePacket> makeInitialPresentationBatch(
-        const u64 frame_id, const ColonyDriver &driver, const u32 first_chunk, const u32 chunk_count,
-        ParticlePresentationCache *const particles) {
-        return captureInitialBatch_(frame_id, driver, first_chunk, chunk_count, particles, true);
-    }
-
-    static std::error_code buildGridStagedFrame_(
-        const SimFramePacket &packet, GridStagedFrame &stage, const sim::ChunkGrid *source_grid);
+    // ------------------------------------------------------------------
+    // World candidate capture
+    // ------------------------------------------------------------------
 
     Expected<GridStagedFrame> captureWorldPresentation(
         const ColonyDriver &driver, const IContext *const context, const ETerrainPresentation terrain) {
@@ -728,93 +668,6 @@ namespace pP::colony {
         header.m_diagnostic_palette = source.m_diagnostic_palette;
         header.m_initial_matter_valid = source.m_initial_matter_valid;
         return header;
-    }
-
-    // ------------------------------------------------------------------
-    // initial presentation
-    // ------------------------------------------------------------------
-
-    u32 InitialPresentation::completedChunks() const noexcept {
-        return m_next_chunk;
-    }
-
-    Expected<GridStagedFrame> InitialPresentation::stage(const u64 frame_id, const ColonyDriver &driver) {
-        if (m_next_chunk == 0u and not m_frame) {
-            m_chunk_count = driver.grid().chunkCount();
-        }
-
-        if (m_chunk_count != driver.grid().chunkCount()) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, std::errc::invalid_argument);
-        }
-
-        GridStagedFrame stage{};
-        SimFramePacket presentation{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, capturePresentation_(presentation, driver, &m_particle_cache));
-        presentation.m_world_edge = driver.grid().edge();
-
-        if (presentation.m_world_boundary) {
-            if (m_frame or m_next_chunk == m_chunk_count) {
-                stage.m_offer = WorldOffer::live(*presentation.m_world_boundary);
-                stage.m_retain_content = true;
-                return stage;
-            }
-
-            auto initial = captureWorldPresentation(driver);
-            PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, initial);
-            m_frame = frame_id;
-            m_inflight_chunks = m_chunk_count;
-            return initial;
-        }
-
-        stage.m_cell_size_m = presentation.m_cell_size_m;
-        stage.m_world_edge = presentation.m_world_edge;
-        stage.m_has_catalog = presentation.m_has_catalog;
-        stage.m_initial_matter_valid = presentation.m_initial_matter_valid;
-        stage.m_boundary_material_id = presentation.boundaryMaterial();
-        stage.m_content_fingerprint = presentation.m_content_fingerprint;
-        stage.m_terrain_visuals = std::move(presentation.m_terrain_visuals);
-        stage.m_terrain_images = std::move(presentation.m_terrain_images);
-        stage.m_reference_thickness_m = presentation.m_reference_thickness_m;
-        stage.m_has_background = presentation.m_has_background;
-        stage.m_background_layers = presentation.m_background_layers;
-        stage.m_particle_batches = presentation.m_particle_batches;
-        stage.m_gpu_particles = presentation.m_gpu_particles;
-        stage.m_particle_presentation = presentation.m_particle_presentation;
-
-        if (m_frame or m_next_chunk == m_chunk_count) {
-            stage.m_tiles = m_visible;
-            return stage;
-        }
-
-        const u32 count = std::min(kInitialPresentationBatchChunks, m_chunk_count - m_next_chunk);
-        auto packet = captureInitialBatch_(frame_id, driver, m_next_chunk, count, &m_particle_cache, false);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, packet);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, buildGridStagedFrame_(*packet, stage, &driver.grid()));
-
-        stage.m_reset_caches = m_next_chunk == 0u and not m_reset_applied;
-        m_pending = stage.m_tiles;
-        for (auto &tile: m_pending) {
-            tile.m_dirty_mask = 0u;
-        }
-        m_frame = frame_id;
-        m_inflight_chunks = count;
-        return stage;
-    }
-
-    bool InitialPresentation::consume(const RenderFrameResult &result, const u64 world_generation) {
-        if (m_frame != result.m_frame_id or result.m_grid_ack_seed != world_generation) {
-            return false;
-        }
-        m_frame.reset();
-        if (result.m_grid_staging_applied and result.m_grid_reset_caches) {
-            m_reset_applied = true;
-        }
-        if (not result.m_presented or not result.m_grid_stage_applied or result.m_error or result.m_dropped) {
-            return false;
-        }
-        m_visible = std::move(m_pending);
-        m_next_chunk = std::min(m_next_chunk + m_inflight_chunks, m_chunk_count);
-        return m_next_chunk == m_chunk_count;
     }
 
     // ------------------------------------------------------------------

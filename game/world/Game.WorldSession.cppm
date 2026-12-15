@@ -6,7 +6,6 @@ import engine.core;
 import engine.app;
 import engine.sim;
 import game.colony.driver;
-import game.colony.sim_packet;
 import game.colony.matter;
 import :world_job;
 import :worldgen_workshop;
@@ -229,7 +228,6 @@ namespace pP::game {
         std::unique_ptr<colony::WorldJob> m_job{};
         std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
-        colony::InitialPresentation m_initial_graphics{};
         colony::WorldJobView m_view{};
         u64 m_consumed_terminal_job{};
         u64 m_requested_seed{42u};
@@ -263,7 +261,6 @@ namespace pP::game {
         bool m_modal{true};
         bool m_published{};
         bool m_frame_presented{};
-        bool m_initial_presentation{};
         bool m_pause_before_job{};
         bool m_candidate_activated{};
         bool m_cancel_requested{};

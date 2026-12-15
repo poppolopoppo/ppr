@@ -204,42 +204,36 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, driver.releasedBoundary()));
         };
 
-        PPR_UNIT_TEST (initial_presentation_batches_bound_copies_and_preserve_prefix) {
+        PPR_UNIT_TEST (incremental_upload_retains_cached_tiles_without_resending_their_cells) {
             colony::ColonyDriver driver{};
-            for (const u32 chunk: {0u, 7u, 8u}) {
+            for (const u32 chunk: {0u, 7u}) {
                 PPR_TEST_ASSERT(not driver.grid().setCell(
                     {chunk * sim::kChunkEdge, 0u}, sim::Cell{.m_element = 1u, .m_temperature = 293.0f}));
             }
-            auto first = colony::makeInitialPresentationBatch(1u, driver, 0u, 8u);
-            PPR_TEST_ASSERT(first.has_value());
-            PPR_TEST_ASSERT(first->m_chunk_cells.size() == 2u);
-            PPR_TEST_ASSERT(first->m_resident_chunks.size() == 2u);
-            PPR_TEST_ASSERT(first->m_present_chunks.size() == 2u);
-            PPR_TEST_ASSERT(not first->m_full_refresh);
+
+            const auto first = captureFixturePacket(1u, driver, true);
+            PPR_TEST_ASSERT(first.m_chunk_cells.size() == 2u);
             GridPass pass{};
             GridPass::GridStagedFrame stage{};
-            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*first, stage));
+            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(first, stage));
             stage.m_reset_caches = true;
             PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
             PPR_TEST_ASSERT(pass.cachedTileCount() == 2u);
 
-            // Later batches retain prepared tiles and copy only their range.
-            auto second = colony::makeInitialPresentationBatch(2u, driver, 8u, 8u);
-            PPR_TEST_ASSERT(second.has_value());
-            PPR_TEST_ASSERT(second->m_resident_chunks.size() == 3u);
-            PPR_TEST_ASSERT(second->m_chunk_cells.size() == 1u);
-            PPR_TEST_ASSERT(second->m_present_chunks[0u] == sim::ChunkPos{8u, 0u});
+            auto second = captureFixturePacket(2u, driver);
+            constexpr sim::ChunkPos added{8u, 0u};
+            second.m_resident_chunks.push_back(added);
+            second.m_present_chunks.push_back(added);
+            second.m_present_revisions.push_back(1u);
+            second.m_chunk_cells.push_back({added, first.m_chunk_cells.front().m_cells});
+
             stage = {};
-            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*second, stage));
+            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(second, stage));
             PPR_TEST_ASSERT(stage.m_uploads.size() == 1u);
+            PPR_TEST_ASSERT(stage.m_uploads.front().m_chunk_id == sim::chunkIndexOf(added));
             PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
             PPR_TEST_ASSERT(pass.cachedTileCount() == 3u);
             PPR_TEST_ASSERT(pass.uploadCount() == 3u);
-
-            const auto oversized = colony::makeInitialPresentationBatch(3u, driver, 0u, 9u);
-            PPR_TEST_ASSERT(not oversized and oversized.error() == std::errc::invalid_argument);
-            const auto overflowing = colony::makeInitialPresentationBatch(3u, driver, sim::kChunkCount - 1u, 8u);
-            PPR_TEST_ASSERT(not overflowing and overflowing.error() == std::errc::invalid_argument);
         };
 
         PPR_UNIT_TEST (world_presentation_capture_owns_all_resident_terrain_and_cancels) {
@@ -270,66 +264,6 @@ namespace pP::tests::detail {
             cancel(std::make_error_code(std::errc::operation_canceled));
             const auto cancelled = colony::captureWorldPresentation(driver, context.get());
             PPR_TEST_ASSERT(not cancelled and cancelled.error() == std::errc::operation_canceled);
-        };
-
-        PPR_UNIT_TEST (initial_presentation_skipped_batches_expose_only_confirmed_tiles) {
-            colony::ColonyDriver driver{};
-            for (const u32 chunk: {0u, 8u}) {
-                PPR_TEST_ASSERT(not driver.grid().setCell(
-                    {chunk * sim::kChunkEdge, 0u}, sim::Cell{.m_element = 1u, .m_temperature = 293.0f}));
-            }
-            colony::InitialPresentation preparation{};
-            auto first = preparation.stage(1u, driver);
-            PPR_TEST_ASSERT(first and first->m_reset_caches and first->m_uploads.size() == 1u);
-            auto waiting = preparation.stage(2u, driver);
-            PPR_TEST_ASSERT(waiting and waiting->m_tiles.empty() and waiting->m_uploads.empty());
-            RenderFrameResult skipped{.m_frame_id = 1u};
-            PPR_TEST_ASSERT(not preparation.consume(skipped, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 0u);
-            auto retry = preparation.stage(3u, driver);
-            PPR_TEST_ASSERT(retry and retry->m_reset_caches and retry->m_uploads.size() == 1u);
-            RenderFrameResult deferred{};
-            deferred.m_frame_id = 3u;
-            deferred.m_grid_ack_seed = driver.worldGeneration();
-            deferred.m_grid_reset_caches = true;
-            deferred.m_grid_staging_applied = true;
-            deferred.m_presented = true;
-            PPR_TEST_ASSERT(not preparation.consume(deferred, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 0u);
-            retry = preparation.stage(30u, driver);
-            PPR_TEST_ASSERT(retry and not retry->m_reset_caches and retry->m_uploads.size() == 1u);
-            RenderFrameResult accepted{};
-            accepted.m_frame_id = 30u;
-            accepted.m_presented = true;
-            accepted.m_grid_stage_applied = true;
-            accepted.m_grid_ack_seed = driver.worldGeneration();
-            PPR_TEST_ASSERT(not preparation.consume(accepted, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 8u);
-            auto later = preparation.stage(4u, driver);
-            PPR_TEST_ASSERT(later and not later->m_reset_caches and later->m_tiles.size() == 2u);
-            waiting = preparation.stage(5u, driver);
-            PPR_TEST_ASSERT(waiting and waiting->m_tiles.size() == 1u and waiting->m_uploads.empty());
-            PPR_TEST_ASSERT(waiting->m_tiles[0u].m_dirty_mask == 0u);
-            skipped.m_frame_id = 4u;
-            skipped.m_dropped = true;
-            PPR_TEST_ASSERT(not preparation.consume(skipped, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 8u);
-            retry = preparation.stage(6u, driver);
-            PPR_TEST_ASSERT(retry and not retry->m_reset_caches and retry->m_uploads.size() == 1u);
-            // A late result for the skipped frame cannot settle this retry.
-            accepted.m_frame_id = 4u;
-            PPR_TEST_ASSERT(not preparation.consume(accepted, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 8u);
-            accepted.m_frame_id = 6u;
-            PPR_TEST_ASSERT(not preparation.consume(accepted, driver.worldGeneration()));
-            PPR_TEST_ASSERT(preparation.completedChunks() == 16u);
-            for (u64 frame = 7u; preparation.completedChunks() < sim::kChunkCount; ++frame) {
-                const auto batch = preparation.stage(frame, driver);
-                PPR_TEST_ASSERT(batch.has_value());
-                accepted.m_frame_id = frame;
-                const bool complete = preparation.consume(accepted, driver.worldGeneration());
-                PPR_TEST_ASSERT(complete == (preparation.completedChunks() == sim::kChunkCount));
-            }
         };
 
         // Consumption ack payload: the per-chunk edit revision captured
@@ -568,7 +502,7 @@ namespace pP::tests::detail {
                 std::ignore = driver.shutdown();
             };
 
-            const auto initial = colony::makeInitialPresentationBatch(1u, driver, 0u, 8u);
+            const auto initial = colony::makeSimFramePacket(1u, driver);
             PPR_TEST_ASSERT(initial and initial->m_world_boundary);
             const auto boundary = *initial->m_world_boundary;
             PPR_TEST_ASSERT(boundary.m_phase == EWorldBoundaryPhase::initial);
@@ -987,15 +921,14 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(stage.m_uploads.empty() and stage.m_tiles.empty());
         };
 
-        PPR_UNIT_TEST (initial_batch_and_full_capture_pack_identical_terrain_words) {
+        PPR_UNIT_TEST (owned_packet_and_candidate_capture_pack_identical_terrain_words) {
             colony::ColonyDriver driver{};
             const sim::GlobalCellPos cell{5u, 6u};
             PPR_TEST_ASSERT(not driver.grid().setCell(cell, sim::Cell{.m_element = 4u, .m_temperature = 350.0f}));
 
-            auto initial = colony::makeInitialPresentationBatch(1u, driver, 0u, 8u);
-            PPR_TEST_ASSERT(initial.has_value());
+            const auto initial = captureFixturePacket(1u, driver, true);
             GridPass::GridStagedFrame initial_stage{};
-            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*initial, initial_stage));
+            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(initial, initial_stage));
             PPR_TEST_ASSERT(initial_stage.m_uploads.size() == 1u);
 
             const auto captured = colony::captureWorldPresentation(driver);
@@ -1069,8 +1002,7 @@ namespace pP::tests {
             detail::SimPacket::catalog_packet_preserves_identity_metric_and_owned_visuals,
             detail::SimPacket::slab_checkerboard_bridges_keep_one_record_per_dual,
             detail::SimPacket::default_driver_builds_empty_coherent_packet,
-            detail::SimPacket::initial_presentation_batches_bound_copies_and_preserve_prefix,
-            detail::SimPacket::initial_presentation_skipped_batches_expose_only_confirmed_tiles,
+            detail::SimPacket::incremental_upload_retains_cached_tiles_without_resending_their_cells,
             detail::SimPacket::world_presentation_capture_owns_all_resident_terrain_and_cancels,
             detail::SimPacket::capture_mutation_consume_uses_packet_content,
             detail::SimPacket::two_chunks_across_updates_capture_and_upload_both,
@@ -1090,7 +1022,7 @@ namespace pP::tests {
             detail::SimPacket::exception_during_settlement_preserves_pending_set,
             detail::SimPacket::terrain_temperature_only_change_repacks_through_production_adapter,
             detail::SimPacket::invalid_terrain_kelvin_rejects_staged_build,
-            detail::SimPacket::initial_batch_and_full_capture_pack_identical_terrain_words,
+            detail::SimPacket::owned_packet_and_candidate_capture_pack_identical_terrain_words,
             detail::SimPacket::derived_source_palette_zeroes_metals_and_receive_only_rows,
         });
     };

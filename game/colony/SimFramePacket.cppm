@@ -159,13 +159,6 @@ export namespace pP::colony {
         const ColonyDriver &driver, bool full_refresh, ETerrainPresentation terrain, std::size_t seed_count,
         SimFramePacket &scratch, GridStagedFrame &stage);
 
-    /// Initial graphics preparation copies at most eight chunks per frame.
-    /// Only the prepared prefix is submitted, so uncached terrain is not drawn.
-    inline constexpr u32 kInitialPresentationBatchChunks = 8u;
-    [[nodiscard]] Expected<SimFramePacket> makeInitialPresentationBatch(
-        u64 frame_id, const ColonyDriver &driver, u32 first_chunk, u32 chunk_count,
-        ParticlePresentationCache *particles = nullptr);
-
     /// Coordinator-only capture from an exclusively owned prepared session.
     /// Converts resident cells directly to owned u16 uploads, with no full sim
     /// snapshot or live-session borrow crossing into the rendering lane.
@@ -188,26 +181,6 @@ export namespace pP::colony {
     [[nodiscard]] Expected<GridStagedFrame> captureDiagnosticPresentation(
         const ColonyDriver &driver, const sim::GeneratedWorld &generated, EGridDiagnosticMode mode, u64 revision,
         float temperature_min_k, float temperature_max_k, const IContext &context);
-
-    /// Client-owned initial publication cursor. At most one upload batch is
-    /// outstanding; clean frames expose only the confirmed prepared prefix.
-    class InitialPresentation {
-        // cache:
-        ParticlePresentationCache m_particle_cache{};
-        u32 m_next_chunk{};
-        u32 m_chunk_count{sim::kChunkCount};
-        u32 m_inflight_chunks{};
-        bool m_reset_applied{};
-        std::optional<u64> m_frame{};
-        Array<GridTileSubmission> m_visible{};
-        Array<GridTileSubmission> m_pending{};
-
-    public:
-        [[nodiscard]] u32 completedChunks() const noexcept;
-        [[nodiscard]] Expected<GridStagedFrame> stage(u64 frame_id, const ColonyDriver &driver);
-        /// Returns true only when the final batch was successfully presented.
-        [[nodiscard]] bool consume(const RenderFrameResult &result, u64 world_generation);
-    };
 
     // Fail-closed coherence: only an exact live boundary authorizes a bound
     // presentation, including its initial/released phase. Unbound captures

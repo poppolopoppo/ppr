@@ -119,7 +119,7 @@ paired production performance remain separate executable acceptance gates.
 | `game.colony.buildings` | `Buildings.cppm/.cpp` | Footprints, progressive build/demolition errands, component registration |
 | `game.colony.pathfinding` | `Pathfinding.cppm/.cpp` | Bounded resumable BFS over vacuum cells |
 | `game.colony.digtool` | `DigTool.cppm/.cpp` | Rectangular dig edits |
-| `game.colony.sim_packet` | `SimFramePacket.cppm/.cpp`, `SimFramePacket.Diagnostics.cpp` | Frozen diagnostic maps, immutable particle translation cache, owned simulation snapshots, bounded initial presentation batches, confirmed-prefix cursor, coherence checks and grid staging |
+| `game.colony.sim_packet` | `SimFramePacket.cppm/.cpp`, `SimFramePacket.Diagnostics.cpp` | Frozen diagnostic maps, immutable particle translation cache, owned simulation snapshots, world candidate capture, coherence checks and grid staging |
 | `game.colony.translator` | `ColonyTranslator.cppm/.cpp` | Resident-chunk translation/cache revisions, presentation invalidation |
 | `game.colony.panel` | `../ui/ColonyPanel.cppm/.cpp` | Prepared presentation values/state/intents; no driver/renderer/service access while drawing |
 | `game.colony.smoke` | `ColonySmoke.cppm/.cpp` | Headless readback smoke |
@@ -168,10 +168,9 @@ writes during commit are unsupported.
 
 Main captures `SimFramePacket` after advancing simulation. `makeSimFramePacket` copies simulation identity/counters/chunks; `isSimPacketCoherent` checks tick/world-generation, and `buildGridStagedFrame` uses owned packet data. The interactive render worker never reads mutable driver/grid/translator state. Edit revision manifests round-trip with lane results; only matching consumed payloads acknowledge pending changes. Failed/dropped frames must not silently lose edits. See [game flow](../codemap.md) and [frame transport](../../lib/engine/app/frame/codemap.md).
 
-Initial presentation distinguishes successful CPU staging/reset from completed
-atlas publication. A matching staged reset is latched once across deferred
-retries; the visible prefix and dirty acknowledgments still advance only after
-successful publication and presentation.
+`WorldUpload` batches candidate uploads and matches renderer replies. The
+client acknowledges the candidate's dirty revisions after activation, before
+retiring the owned capture. A separate matching presentation releases the modal.
 
 Translator's submitted/resident counts are not frustum-visible counts. Cache invalidation and sim dirty state are separate concerns; do not clear simulation dirt merely because a descriptor was submitted. Debug triangle instances for agents, paths, grid and edit feedback are actively staged alongside grid tiles.
 
@@ -322,7 +321,7 @@ generator version before material-ID restoration. See
 
 The presentation cache also captures the immutable open-surface profile once
 per world generation, evaluating the shared generation height helper at every
-fine-column centre. Owned packets, initial batches and candidate publication
+fine-column centre. Owned packets and candidate publication
 share those numeric heights with GridPass without transporting sim plan types.
 
 Frozen worldgen capture and smoke prepare grid cells through the same bounded

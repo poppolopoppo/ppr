@@ -3,6 +3,7 @@ module;
 
 module game.application;
 import :world_session;
+import game.colony.sim_packet;
 import std;
 
 namespace pP::game {
