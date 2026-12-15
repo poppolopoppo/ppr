@@ -37,7 +37,7 @@ The retained `game.colony.*` module names keep consumers stable after the file
 move. Both executable providers are registered explicitly in
 [`../CMakeLists.txt`](../CMakeLists.txt).
 
-The existing [`../colony/Checkpoint.Tests.cpp`](../colony/Checkpoint.Tests.cpp)
+The existing [`Checkpoint.Tests.cpp`](../colony/checkpoint/Checkpoint.Tests.cpp)
 restore fixture also tests production-model unresident metadata/nearest-agent
 preservation and invalid-coordinate rejection without generating a world.
 

@@ -51,7 +51,7 @@ set(game_shared_modules
     colony/Agents.cppm
     ui/AssetBrowserPanel.cppm
     colony/Buildings.cppm
-    colony/Checkpoint.cppm
+    colony/checkpoint/Checkpoint.cppm
     colony/Colony.cppm
     colony/ColonyDriver.cppm
     colony/MatterRuntime.cppm
@@ -92,9 +92,9 @@ set(game_shared_sources
     colony/Agents.cpp
     ui/AssetBrowserPanel.cpp
     colony/Buildings.cpp
-    colony/Checkpoint.cpp
-    colony/Checkpoint.Codec.cpp
-    colony/Checkpoint.Validation.cpp
+    colony/checkpoint/Checkpoint.cpp
+    colony/checkpoint/Checkpoint.Codec.cpp
+    colony/checkpoint/Checkpoint.Validation.cpp
     colony/Colony.cpp
     colony/ColonyDriver.cpp
     colony/ColonyDriver.Matter.cpp
@@ -229,8 +229,8 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             colony/Content.Source.Tests.cpp
             colony/Content.TestFixtures.cpp
             colony/Content.Descriptors.Tests.cpp
-            colony/Checkpoint.Tests.cpp
-            colony/Checkpoint.Gpu.Tests.cpp
+            colony/checkpoint/Checkpoint.Tests.cpp
+            colony/checkpoint/Checkpoint.Gpu.Tests.cpp
             colony/Metric.Tests.cpp
             colony/Tools.Tests.cpp
             colony/Colony.AuthoredFixture.Tests.h

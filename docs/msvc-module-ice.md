@@ -328,7 +328,7 @@ units were not changed by it.
   the rewritten T10 assertions.
 - Historical follow-up call sites: `game/colony/WorldGen.Fixture.cpp`
   (no longer present) and [ColonyDriver.cpp](../game/colony/ColonyDriver.cpp).
-- [Checkpoint.Tests.cpp](../game/colony/Checkpoint.Tests.cpp),
-  [Checkpoint.Tests.Support.h](../game/colony/Checkpoint.Tests.Support.h), and
-  [Checkpoint.Gpu.Tests.cpp](../game/colony/Checkpoint.Gpu.Tests.cpp): the split
+- [Checkpoint.Tests.cpp](../game/colony/checkpoint/Checkpoint.Tests.cpp),
+  [Checkpoint.Tests.Support.h](../game/colony/checkpoint/Checkpoint.Tests.Support.h), and
+  [Checkpoint.Gpu.Tests.cpp](../game/colony/checkpoint/Checkpoint.Gpu.Tests.cpp): the split
   checkpoint suite and the `GameMatter` category correction.

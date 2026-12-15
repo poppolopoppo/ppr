@@ -239,9 +239,12 @@ explicit static edit path; attached no-catalog edits report `not_supported`.
 Pause/single-step preserve held tick accounting and presentation catches up from
 the committed revision manifest.
 
+## Checkpoint persistence
 
-`Checkpoint.cppm` / `Checkpoint.cpp` / `Checkpoint.Codec.cpp` /
-`Checkpoint.Validation.cpp` own mandatory current-state game envelope v10. It
+[`checkpoint/`](checkpoint/) groups the `game.colony.checkpoint` interface,
+storage, hashing, codec, validation and CPU/GPU tests. `ColonyDriver.Checkpoint.cpp`
+stays with the driver because it coordinates live state and restore admission.
+The checkpoint format is the mandatory current-state game envelope v10. It
 stores every scalar particle column (p/d/D/F/J/lambda/logJp/color/enabled), the
 fixed profile, physical ledger/gas/next ID, metric and durable publication/terrain
 epochs and the world-owned iteration schedule K∈{2,5,10}. The schedule is a
@@ -260,6 +263,7 @@ cold Box2D state. Its continuation guarantee is restored-versus-restored, not li
 Box2D cache parity. WorldJob retains the exclusive frozen-owner capture protocol.
 Raw sim snapshot v5 and asset manifest v1 remain separate formats.
 
+## World generation and preview
 
 `WorldGen.Export.cpp` streams bounded flat PPM overviews plus a machine-readable generation report from an exclusively owned validated generated world. `--worldgen-preview --worldgen-output=<directory>` invokes it offline; row orientation is +Y-up and 1x1, 2x2 or 4x4 fine samples are averaged per pixel for 1024, 2048 or 4096 maps. It shares contour/fill-height clipping and authored material/biome colors. This is separate from GPU texture/contour acceptance.
 
