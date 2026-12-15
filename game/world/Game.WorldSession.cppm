@@ -312,8 +312,14 @@ namespace pP::game {
         [[nodiscard]] bool driverPublished();
         void abandonWorkshopGame() noexcept;
         void beginWorkshopReturn(colony::ColonyDriver &driver, u64 reservation_epoch);
-        /// A close can skip visibility, but only a presented return can arm terrain editing.
-        [[nodiscard]] bool finishWorkshopReturn() noexcept;
+        enum class WorkshopReturn : u8 {
+            wait,
+            play,
+            edit
+        };
+        [[nodiscard]] Expected<WorkshopReturn> advanceWorkshopReturn(
+            colony::ColonyDriver *current, colony::MatterRuntime &runtime, bool closing,
+            std23::function_ref<std::error_code()> restore_camera);
         [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
             bool closing, const colony::ColonyDriver *current, FramePreview frame);
 

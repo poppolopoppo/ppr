@@ -3038,33 +3038,18 @@ namespace demo {
                 m_tools.clearControlInput();
             }
 
-            if (m_session.driver() and m_world.m_transition.m_phase != game::ESessionWorldPhase::complete) {
-                const auto step = game::advanceSessionWorldTransition(
-                    m_world.m_transition, m_session.driver(), nullptr, m_session.m_matter_runtime,
-                    {.m_world = m_world.identity()});
-                PPR_RETURN_ERROR_ON_FAIL(Demo, step);
-                if (*step == game::ESessionWorldStep::render_return) {
-                    m_world.m_published = true;
-                    m_world.m_candidate_activated = true;
-                    m_world.m_modal = true;
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, restoreWorkshopCamera_());
-                }
-
-                // Close may abandon visibility, but never an admitted owner
-                // operation. It proceeds through the same terminal detach/drain.
-                if (not m_world.awaitingWorkshopPicture() or not m_close_requested.load(std::memory_order_acquire)) {
-                    return {};
-                }
-
-                // Close skips the matching frame that normally restores pause.
-                m_session.driver()->setPaused(m_world.m_workshop_game_facts.m_paused);
+            const auto action = m_world.advanceWorkshopReturn(
+                m_session.driver(), m_session.m_matter_runtime, m_close_requested.load(std::memory_order_acquire),
+                [this] { return restoreWorkshopCamera_(); });
+            PPR_RETURN_ERROR_ON_FAIL(Demo, action);
+            if (*action == game::WorldSession::WorkshopReturn::wait) {
+                return {};
             }
 
-            const bool edit_terrain = m_world.finishWorkshopReturn();
             if (m_session.driver()) {
                 m_simulation.suspend();
                 m_tools.clearControlInput();
-                if (edit_terrain) {
+                if (*action == game::WorldSession::WorkshopReturn::edit) {
                     // The next client update can already overlap a resident
                     // tick. Arm the exercise recorder while the writer is idle.
                     if (m_automation.m_display_exercise) {

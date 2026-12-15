@@ -828,7 +828,28 @@ namespace pP::game {
         m_frame_presented = false;
     }
 
-    bool WorldSession::finishWorkshopReturn() noexcept {
+    Expected<WorldSession::WorkshopReturn> WorldSession::advanceWorkshopReturn(
+        colony::ColonyDriver *const current, colony::MatterRuntime &runtime, const bool closing,
+        const std23::function_ref<std::error_code()> restore_camera) {
+        if (current and m_transition.m_phase != ESessionWorldPhase::complete) {
+            const auto step = advanceSessionWorldTransition(
+                m_transition, current, nullptr, runtime, {.m_world = identity()});
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, step);
+            if (*step == ESessionWorldStep::render_return) {
+                m_published = true;
+                m_candidate_activated = true;
+                m_modal = true;
+                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, restore_camera());
+            }
+
+            // Close can skip the picture that restores pause, never an admitted resume.
+            if (not closing or not awaitingWorkshopPicture()) {
+                return WorkshopReturn::wait;
+            }
+
+            current->setPaused(m_workshop_game_facts.m_paused);
+        }
+
         m_workshop_game_particles.reset();
         m_workshop_open = false;
         m_workshop_closing = false;
@@ -839,7 +860,8 @@ namespace pP::game {
         m_upload.reset();
 
         const bool edit = std::exchange(m_workshop_edit_terrain, false);
-        return edit and m_transition.m_phase == ESessionWorldPhase::complete;
+        return edit and m_transition.m_phase == ESessionWorldPhase::complete ? WorkshopReturn::edit
+                                                                             : WorkshopReturn::play;
     }
 
     std::error_code WorldSession::settleWorkshopUpload(const GridWorldResult &result) {
