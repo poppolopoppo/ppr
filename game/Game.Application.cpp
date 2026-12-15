@@ -160,15 +160,6 @@ namespace demo {
             return {};
         }
 
-        colony::WorldJob::Prepare authoredGamePrepare_(std::shared_ptr<const colony::AuthoredGameSource> source) {
-            const ITimerClock *const clock = m_observation_clock;
-            return [source = std::move(source), clock](
-                       const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
-                       config::Diagnostics &diagnostics) {
-                return colony::prepareAuthoredGame(*source, request, *clock, execution, diagnostics);
-            };
-        }
-
         // ------------------------------------------------------------------
         // world checkpoint requests
         // ------------------------------------------------------------------
@@ -233,15 +224,12 @@ namespace demo {
                 auto ready = images->finish(diagnostics);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, ready);
 
-                auto restored = colony::restoreRenderedWorldCheckpoint(
+                // Rendered bounds were admitted before starting image preparation.
+                return colony::restoreWorldCheckpoint(
                     catalog, std::move(*checkpoint), request.m_world_generation, execution, std::move(*ready));
-                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, restored);
-                return restored;
             };
 
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, requestWorld_(m_session.driver()->seed(), std::move(recover), colony::kRenderedWorldEdge));
-            return {};
+            return requestWorld_(m_session.driver()->seed(), std::move(recover));
         }
 
         // ------------------------------------------------------------------
@@ -310,38 +298,13 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] std::error_code requestWorld_(
-            const u64 seed, colony::WorldJob::Prepare prepare = {}, std::optional<u32> world_edge = {}) {
+        [[nodiscard]] std::error_code requestWorld_(const u64 seed, colony::WorldJob::Prepare recover = {}) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo,
-                m_world.uploadSettled() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
-            if (not prepare and m_world.m_authored_game_source) {
-                prepare = authoredGamePrepare_(m_world.m_authored_game_source);
-                world_edge = m_world.m_authored_game_source->m_snapshot.m_parameters.m_world_edge;
-            }
+                Demo, m_world.requestReplacement(
+                          seed, m_session.driver(), m_session.driverReady(), reservationEpoch_(), *m_observation_clock,
+                          std::move(recover)));
 
-            const u32 selected_edge = world_edge.value_or(m_world.m_map_size);
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, sim::isSupportedWorldEdge(selected_edge) ? std::error_code{}
-                                                               : std::make_error_code(std::errc::invalid_argument));
-            PPR_RETURN_ERROR_ON_FAIL(Demo, colony::validateRenderedWorldEdge(selected_edge));
-
-            const auto generation = m_session.driver() ? m_session.driver()->worldGeneration() + 1u : 1u;
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_world.m_job->request(
-                          colony::ColonyDriverDesc{
-                              .m_seed = seed,
-                              .m_agent_count = 1u,
-                              .m_world_generation = generation,
-                              .m_world_edge = selected_edge},
-                          std::move(prepare)));
-
-            m_world.beginReplacement(seed, generation, reservationEpoch_(), currentWorldFacts_());
             m_tools.clearControlInput();
-            if (m_session.driver()) {
-                m_session.driver()->setPaused(true);
-            }
-
             cancelToolGesture_();
             m_tools.clearAgentSelection();
             m_tools.m_ui_state.m_pinned.reset();
@@ -554,6 +517,8 @@ namespace demo {
                 }
             }
 
+            bool edit_terrain = false;
+
             // Snapshot/detach the old joint state before preparing a candidate.
             // Its active Runtime owner stays intact until graphics activation
             // acknowledges and the new attachment actually publishes.
@@ -583,7 +548,7 @@ namespace demo {
                 } else if (*step == game::ESessionWorldStep::publish) {
                     m_session.publish(*m_world.m_job);
                     m_presentation.worldPublished();
-                    m_world.m_published = true;
+                    edit_terrain = m_world.driverPublished();
                     m_simulation.suspend();
 
                     // Ownership transfer is mandatory even when its successful
@@ -644,8 +609,7 @@ namespace demo {
                     m_tools.m_dig_issued = 0u;
                     m_tools.m_observed_terrain_refusals = 0u;
                     m_tools.m_ui_state.m_terrain_refusal.clear();
-                    if (m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating and
-                        std::exchange(m_world.m_workshop_edit_terrain, false)) {
+                    if (edit_terrain) {
                         selectTool_(m_tools.m_ui_state.m_terrain_tool);
                     }
                 }
@@ -3254,11 +3218,7 @@ namespace demo {
             auto qualified = asset::qualifyName(profile, packs.front().m_manifest.m_value.m_pack_id);
             PPR_RETURN_ERROR_ON_FAIL(Demo, qualified);
 
-            m_world.m_pending_authored_game_source = std::make_shared<const colony::AuthoredGameSource>(
-                colony::AuthoredGameSource{session->draftSnapshot(), qualified->string()});
-            m_world.m_workshop->configureLivePreview(false, {}, m_world.m_workshop_ui.m_mode);
-            m_world.cancelWorkshopPreview();
-            m_world.m_workshop_game_phase = game::WorldSession::WorkshopGamePhase::draining_preview;
+            m_world.stageWorkshopGame({session->draftSnapshot(), qualified->string()});
             return {};
         }
 
@@ -3311,13 +3271,7 @@ namespace demo {
         [[nodiscard]] std::error_code advanceWorkshop_() {
             if (m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
-                if (m_session.driver() and m_world.m_published) {
-                    m_world.m_authored_game_source = std::move(m_world.m_pending_authored_game_source);
-                    m_world.m_workshop_game_phase = game::WorldSession::WorkshopGamePhase::none;
-                    m_world.m_workshop_open = false;
-                    m_world.clearWorkshopPictures();
-                    m_world.m_workshop_displayed = false;
-                } else if (m_world.jobSettled()) {
+                if (m_world.jobSettled()) {
                     const auto job = m_world.m_job->view();
                     if (job.unsuccessful()) {
                         m_world.m_workshop_error = job.m_error
@@ -3389,17 +3343,12 @@ namespace demo {
                 return finishWorkshop_();
             }
             if (*step == Step::start_game) {
-                const auto error = requestWorld_(
-                    m_world.m_workshop_ui.m_seed, authoredGamePrepare_(m_world.m_pending_authored_game_source),
-                    m_world.m_pending_authored_game_source->m_snapshot.m_parameters.m_world_edge);
+                const auto error = requestWorld_(m_world.m_workshop_ui.m_seed);
                 if (error) {
                     // Failed admission is a recoverable authoring operation; keep the workspace and its draft.
                     m_world.m_workshop_error = "Could not start the game: " + error.message();
                     m_world.abandonWorkshopGame();
-                    return {};
                 }
-
-                m_world.m_workshop_game_phase = game::WorldSession::WorkshopGamePhase::generating;
             }
 
             return {};

@@ -72,7 +72,10 @@ collects pending startup, detaches active, retiring and job-held drivers, then
 collects runtime shutdown. The host supplies the native and render wait pump
 and requires proof of device quiescence before releasing presentation owners.
 `WorldSession` in `world/Game.WorldSession.*` owns jobs, workshop restoration,
-candidate admission and transition policy. Its `WorldUpload` retains one command
+candidate admission and transition policy. `requestReplacement` selects the
+checkpoint, authored draft or default preparation and reserves the next driver
+generation. Only accepted requests change transition facts and pause the driver.
+The draft becomes the reload source on publication. `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching
 result by kind, sequence, job, generation and fingerprint. The sequence spans
 game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,

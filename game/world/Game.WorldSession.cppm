@@ -208,7 +208,6 @@ namespace pP::game {
         game::SessionWorldFacts m_workshop_game_facts{};
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
         std::unique_ptr<colony::WorldJob> m_job{};
-        std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         colony::WorldJobView m_view{};
         u64 m_consumed_terminal_job{};
         u64 m_requested_seed{42u};
@@ -275,7 +274,9 @@ namespace pP::game {
         [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
         void restoreFacts(const SessionWorldFacts &facts) noexcept;
         void beginPreview(u64 generation);
-        void beginReplacement(u64 seed, u64 generation, u64 reservation_epoch, const SessionWorldFacts &previous);
+        [[nodiscard]] std::error_code requestReplacement(
+            u64 seed, colony::ColonyDriver *current, bool ready, u64 reservation_epoch, const ITimerClock &clock,
+            colony::WorldJob::Prepare recover);
 
         void queueCandidate(bool prepared, bool allow_preparation);
         [[nodiscard]] std::error_code submitCommand(
@@ -296,6 +297,9 @@ namespace pP::game {
         }
         void clearWorkshopPictures() noexcept;
         void cancelWorkshopPreview();
+        void stageWorkshopGame(colony::AuthoredGameSource source);
+        /// Only a new driver transfer commits a draft. Rollback may also restore a published world.
+        [[nodiscard]] bool driverPublished();
         void abandonWorkshopGame() noexcept;
         void beginWorkshopReturn(colony::ColonyDriver &driver, u64 reservation_epoch);
         /// A close can skip visibility, but only a presented return can arm terrain editing.
@@ -304,6 +308,7 @@ namespace pP::game {
             bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
     private:
+        std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         PreviewPublication m_staged{}, m_queued{};
         u64 m_workshop_epoch{1ull << 63u};
         u64 m_candidate_generation{};

@@ -3,6 +3,7 @@ module;
 
 module game.application;
 import :world_session;
+import game.colony.worldgen;
 import game.colony.sim_packet;
 import std;
 
@@ -380,8 +381,38 @@ namespace pP::game {
         m_preview_job = true;
     }
 
-    void WorldSession::beginReplacement(
-        const u64 seed, const u64 generation, const u64 reservation_epoch, const SessionWorldFacts &previous) {
+    std::error_code WorldSession::requestReplacement(
+        const u64 seed, colony::ColonyDriver *const current, const bool ready, const u64 reservation_epoch,
+        const ITimerClock &clock, colony::WorldJob::Prepare recover) {
+        if (not uploadSettled() or (recover and m_pending_authored_game_source)) {
+            PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, std::errc::device_or_resource_busy);
+        }
+
+        const auto &source = m_pending_authored_game_source ? m_pending_authored_game_source : m_authored_game_source;
+        u32 edge = recover ? colony::kRenderedWorldEdge : m_map_size;
+        auto prepare = std::move(recover);
+        if (not prepare and source) {
+            edge = source->m_snapshot.m_parameters.m_world_edge;
+            prepare = [source, &clock](
+                          const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+                          config::Diagnostics &diagnostics) {
+                return colony::prepareAuthoredGame(*source, request, clock, execution, diagnostics);
+            };
+        }
+
+        if (not sim::isSupportedWorldEdge(edge)) {
+            PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, std::errc::invalid_argument);
+        }
+        PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, colony::validateRenderedWorldEdge(edge));
+
+        const auto generation = current ? current->worldGeneration() + 1u : 1u;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldSessionLog,
+            m_job->request(
+                {.m_seed = seed, .m_agent_count = 1u, .m_world_generation = generation, .m_world_edge = edge},
+                std::move(prepare)));
+
+        const auto previous = facts(ready, current and current->paused());
         beginCandidate(generation);
         m_workshop_game_particles.reset();
         m_requested_seed = seed;
@@ -390,6 +421,15 @@ namespace pP::game {
         m_transition.m_previous = m_workshop_open ? m_workshop_game_facts : previous;
         m_transition.m_phase = ESessionWorldPhase::detaching;
         m_transition.m_reservation_epoch = reservation_epoch;
+        if (current) {
+            current->setPaused(true);
+        }
+
+        if (m_pending_authored_game_source) {
+            m_workshop_game_phase = WorkshopGamePhase::generating;
+        }
+
+        return {};
     }
 
     // ------------------------------------------------------------------
@@ -579,6 +619,27 @@ namespace pP::game {
     void WorldSession::cancelWorkshopPreview() {
         m_workshop->cancel();
         m_queued = {};
+    }
+
+    void WorldSession::stageWorkshopGame(colony::AuthoredGameSource source) {
+        m_pending_authored_game_source = std::make_shared<const colony::AuthoredGameSource>(std::move(source));
+        m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
+        cancelWorkshopPreview();
+        m_workshop_game_phase = WorkshopGamePhase::draining_preview;
+    }
+
+    bool WorldSession::driverPublished() {
+        m_published = true;
+        if (m_workshop_game_phase != WorkshopGamePhase::generating) {
+            return false;
+        }
+
+        m_authored_game_source = std::move(m_pending_authored_game_source);
+        m_workshop_game_phase = WorkshopGamePhase::none;
+        m_workshop_open = false;
+        clearWorkshopPictures();
+        m_workshop_displayed = false;
+        return std::exchange(m_workshop_edit_terrain, false);
     }
 
     void WorldSession::abandonWorkshopGame() noexcept {
