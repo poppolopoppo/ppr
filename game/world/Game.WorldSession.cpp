@@ -472,16 +472,36 @@ namespace pP::game {
     }
 
     std::error_code WorldSession::requestReplacement(
-        const u64 seed, GameSession &session, const u64 reservation_epoch, const ITimerClock &clock,
-        colony::WorldJob::Prepare recover) {
-        if (not uploadSettled() or (recover and m_pending_authored_game_source)) {
+        Replacement replacement, GameSession &session, const u64 reservation_epoch, const ITimerClock &clock) {
+        auto *const slot = std::get_if<colony::WorldCheckpointSlot>(&replacement);
+        auto *const current = session.driver();
+        if (slot and (not current or not current->preparedWorld())) {
+            PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, std::errc::operation_not_permitted);
+        }
+        if (not uploadSettled() or (slot and m_pending_authored_game_source)) {
             PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, std::errc::device_or_resource_busy);
         }
 
         const auto &source = m_pending_authored_game_source ? m_pending_authored_game_source : m_authored_game_source;
-        u32 edge = recover ? colony::kRenderedWorldEdge : m_map_size;
-        auto prepare = std::move(recover);
-        if (not prepare and source) {
+        const auto seed = slot ? current->seed() : std::get<u64>(replacement);
+        u32 edge = m_map_size;
+        colony::WorldJob::Prepare prepare;
+        if (slot) {
+            edge = colony::kRenderedWorldEdge;
+            prepare = [slot = std::move(*slot), catalog = current->preparedWorld()->catalogOwner()](
+                          const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+                          config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
+                auto checkpoint = slot.recover(*catalog, execution.m_context);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, checkpoint);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, colony::admitRenderedWorldCheckpoint(*checkpoint));
+
+                const asset::RequestGeneration generation{request.m_world_generation};
+                auto ready = colony::prepareWorldgenPresentation(catalog, generation, execution.m_context, diagnostics);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, ready);
+                return colony::restoreWorldCheckpoint(
+                    catalog, std::move(*checkpoint), request.m_world_generation, execution, std::move(*ready));
+            };
+        } else if (source) {
             edge = source->m_snapshot.m_parameters.m_world_edge;
             prepare = [source, &clock](
                           const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
@@ -495,7 +515,6 @@ namespace pP::game {
         }
         PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, colony::validateRenderedWorldEdge(edge));
 
-        auto *const current = session.driver();
         const auto generation = current ? current->worldGeneration() + 1u : 1u;
         PPR_RETURN_ERROR_ON_FAIL(
             WorldSessionLog,

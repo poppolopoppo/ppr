@@ -4,6 +4,7 @@ module;
 
 module game.application;
 import :world_acceptance;
+import :world_job;
 import engine.app;
 import engine.asset;
 import engine.core;
@@ -190,18 +191,6 @@ namespace demo {
         return 1;
     }
 
-    [[nodiscard]] Expected<std::shared_ptr<const colony::ContentPresentation>> prepareWorldgenPresentation(
-        const std::shared_ptr<const colony::ContentCatalog> &catalog, const asset::RequestGeneration generation,
-        config::Diagnostics &diagnostics) {
-        auto request = colony::ContentPresentationRequest::start(
-            catalog, generation, context::background(), diagnostics);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, request);
-
-        auto presentation = request->finish(diagnostics);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, presentation);
-        return presentation;
-    }
-
     int runWorldgenValidation(const game::GameSettings &settings) {
         pP::config::Diagnostics content_diagnostics{64u};
         auto catalog = [&]() -> Expected<colony::ContentDraftValidation> {
@@ -229,7 +218,8 @@ namespace demo {
                 return 1;
             }
 
-            const auto presentation = prepareWorldgenPresentation(selected, generation, content_diagnostics);
+            const auto presentation = colony::prepareWorldgenPresentation(
+                selected, generation, context::background(), content_diagnostics);
             if (not presentation) {
                 return reportWorldgenFailure("Image preparation failed: ", presentation.error(), content_diagnostics);
             }
@@ -272,7 +262,8 @@ namespace demo {
             std::println("Flat world diagnostics exported to {}", *settings.m_worldgen_output);
         }
         if (settings.m_worldgen_gpu_output) {
-            auto presentation = prepareWorldgenPresentation(prepared->catalogOwner(), generation, content_diagnostics);
+            auto presentation = colony::prepareWorldgenPresentation(
+                prepared->catalogOwner(), generation, context::background(), content_diagnostics);
             if (not presentation) {
                 return reportWorldgenFailure("Image preparation failed: ", presentation.error(), content_diagnostics);
             }

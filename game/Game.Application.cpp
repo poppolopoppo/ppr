@@ -8,10 +8,8 @@ module game.application;
 import :diagnostics;
 import :world_acceptance;
 import :world_session;
-import :world_job;
 import engine.app;
 import engine.core;
-import engine.asset;
 import engine.image;
 import engine.math;
 import engine.matter;
@@ -24,6 +22,7 @@ import std;
 import game.colony.buildings;
 import game.colony.checkpoint;
 import game.colony.driver;
+import game.colony.world_progress;
 import game.colony.matter;
 import game.colony.content;
 import game.colony.metric;
@@ -196,32 +195,9 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code requestWorldOpen_() {
-            const auto *const prepared = m_session.driver() ? m_session.driver()->preparedWorld() : nullptr;
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, prepared ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
             auto slot = checkpointSlot_();
             PPR_RETURN_ERROR_ON_FAIL(Demo, slot);
-
-            auto recover = [slot = std::move(*slot), catalog = prepared->catalogOwner()](
-                               const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
-                               config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
-                auto checkpoint = slot.recover(*catalog, execution.m_context);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, checkpoint);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, colony::admitRenderedWorldCheckpoint(*checkpoint));
-
-                const asset::RequestGeneration generation{request.m_world_generation};
-                auto images = colony::ContentPresentationRequest::start(
-                    catalog, generation, execution.m_context, diagnostics);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, images);
-                auto ready = images->finish(diagnostics);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, ready);
-
-                // Rendered bounds were admitted before starting image preparation.
-                return colony::restoreWorldCheckpoint(
-                    catalog, std::move(*checkpoint), request.m_world_generation, execution, std::move(*ready));
-            };
-
-            return requestWorld_(m_session.driver()->seed(), std::move(recover));
+            return requestWorld_(std::move(*slot));
         }
 
         // ------------------------------------------------------------------
@@ -290,10 +266,10 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] std::error_code requestWorld_(const u64 seed, colony::WorldJob::Prepare recover = {}) {
+        [[nodiscard]] std::error_code requestWorld_(game::WorldSession::Replacement replacement) {
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_world.requestReplacement(
-                          seed, m_session, reservationEpoch_(), *m_observation_clock, std::move(recover)));
+                          std::move(replacement), m_session, reservationEpoch_(), *m_observation_clock));
 
             m_tools.clearControlInput();
             cancelToolGesture_();

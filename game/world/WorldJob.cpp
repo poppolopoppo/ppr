@@ -17,6 +17,14 @@ namespace pP::colony {
     // Playable candidate preparation
     // ------------------------------------------------------------------
 
+    Expected<std::shared_ptr<const ContentPresentation>> prepareWorldgenPresentation(
+        const std::shared_ptr<const ContentCatalog> &catalog, const asset::RequestGeneration generation,
+        const SharedContext &context, config::Diagnostics &diagnostics) {
+        auto images = ContentPresentationRequest::start(catalog, generation, context, diagnostics);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, images);
+        return images->finish(diagnostics);
+    }
+
     Expected<std::unique_ptr<ColonyDriver>> prepareGameDriver(
         PreparedWorld &&world, const ColonyDriverDesc &request, const sim::GenerationExecution &execution,
         config::Diagnostics &diagnostics) {
@@ -24,10 +32,7 @@ namespace pP::colony {
             WorldJobs, execution.m_context ? execution.m_context->error() : std::error_code{});
 
         const asset::RequestGeneration generation{request.m_world_generation};
-        auto images = ContentPresentationRequest::start(
-            world.catalogOwner(), generation, execution.m_context, diagnostics);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, images);
-        auto ready = images->finish(diagnostics);
+        auto ready = prepareWorldgenPresentation(world.catalogOwner(), generation, execution.m_context, diagnostics);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, ready);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, world.attachPresentation(std::move(*ready), generation));
 

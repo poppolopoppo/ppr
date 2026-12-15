@@ -5,10 +5,12 @@ export module game.application:world_job;
 export import game.colony.world_progress;
 
 import engine.app;
+import engine.asset;
 import engine.core;
 import engine.sim;
 import game.colony.driver;
 import game.colony.checkpoint;
+import game.colony.content;
 import game.colony.worldgen;
 import std;
 
@@ -16,6 +18,10 @@ namespace pP::colony {
     // ------------------------------------------------------------------
     // Playable candidate preparation
     // ------------------------------------------------------------------
+
+    [[nodiscard]] Expected<std::shared_ptr<const ContentPresentation>> prepareWorldgenPresentation(
+        const std::shared_ptr<const ContentCatalog> &catalog, asset::RequestGeneration generation,
+        const SharedContext &context, config::Diagnostics &diagnostics);
 
     [[nodiscard]] Expected<std::unique_ptr<ColonyDriver>> prepareGameDriver(
         PreparedWorld &&world, const ColonyDriverDesc &request, const sim::GenerationExecution &execution,

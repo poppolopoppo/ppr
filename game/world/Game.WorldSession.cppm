@@ -310,9 +310,9 @@ namespace pP::game {
             const RenderFrameResult &frame, u64 reservation_epoch, GameSession &session);
         [[nodiscard]] std::error_code requestPreview(GameSession &session, Preview preview);
         [[nodiscard]] std::error_code requestCheckpoint(GameSession &session, colony::WorldCheckpointSlot slot);
+        using Replacement = std::variant<u64, colony::WorldCheckpointSlot>;
         [[nodiscard]] std::error_code requestReplacement(
-            u64 seed, GameSession &session, u64 reservation_epoch, const ITimerClock &clock,
-            colony::WorldJob::Prepare recover);
+            Replacement replacement, GameSession &session, u64 reservation_epoch, const ITimerClock &clock);
 
         enum class CaptureStep : u8 {
             none,
