@@ -528,6 +528,131 @@ namespace pP::game {
     // Candidate publication policy
     // ------------------------------------------------------------------
 
+    void WorldSession::cancelCandidate() noexcept {
+        if (m_preview_job) {
+            m_job->cancel();
+        } else {
+            m_cancel_requested = true;
+        }
+    }
+
+    bool WorldSession::consumeFailure(const colony::WorldJobView &view) noexcept {
+        if (not view.unsuccessful() or
+            m_job->checkpointJob() or
+            view.m_id == m_consumed_terminal_job or
+            (not m_preview_job and m_transition.m_phase != ESessionWorldPhase::restored)) {
+            return false;
+        }
+
+        m_consumed_terminal_job = view.m_id;
+        m_cancel_requested = false;
+        return true;
+    }
+
+    Expected<bool> WorldSession::pollCandidate(const bool closing) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, settleCandidate());
+
+        // After activation admission even close must wait for attachment.
+        using Phase = ESessionWorldPhase;
+        const auto phase = m_transition.m_phase;
+        const bool cancelling =
+            not m_preview_job and
+            phase != Phase::restored and
+            not replacementCommitted() and
+            (m_cancel_requested or closing or phase == Phase::cancelling or m_job->view().unsuccessful());
+        const bool prepared = not m_preview_job and m_job->preparedDriver() != nullptr;
+        if (cancelling) {
+            m_cancel_requested = true;
+            m_preview_pending.reset();
+            m_upload.cancelPending();
+            if (not prepared) {
+                m_job->cancel();
+            }
+        }
+
+        // Prepared device owners and retained begin headers block worker cleanup.
+        if (prepared and phase != Phase::resuming and phase != Phase::restored) {
+            m_job->holdPreparedDeviceOwner(true);
+        }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldSessionLog, m_job->update(true, not m_upload.pending(EGridWorldCommand::begin)));
+        return cancelling;
+    }
+
+    Expected<WorldSession::CandidateTurn> WorldSession::advanceCandidate(
+        const bool closing, colony::ColonyDriver *const current, colony::MatterRuntime &runtime,
+        const std23::function_ref<void()> restore_preview) {
+        const auto cancelling = pollCandidate(closing);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, cancelling);
+
+        auto view = m_job->view();
+        if (m_preview_job and view.m_state == colony::EWorldJobState::prepared) {
+            // Staging stays prepared across upload retries, but the driver
+            // returns to the session on the first prepared turn only.
+            if (not current) {
+                restore_preview();
+            }
+
+            if (view.m_error) {
+                m_job->discardPrepared(view.m_error);
+                view = m_job->view();
+            }
+        }
+
+        // A retired job must not overwrite the identity restored by rollback.
+        if (not m_job->checkpointJob() and
+            not m_transition.m_returning and
+            m_transition.m_phase != ESessionWorldPhase::restored) {
+            m_view = view;
+            if (view.m_state == colony::EWorldJobState::prepared and
+                view.m_stage == colony::EWorldJobStage::publishing and
+                not m_upload.ready() and
+                not m_candidate_activated and
+                not m_published) {
+                m_view.m_stage = colony::EWorldJobStage::staging;
+            }
+        }
+
+        if (m_preview_job) {
+            return CandidateTurn{view};
+        }
+
+        const auto step = advanceReplacement(view.m_id, *cancelling, current, runtime);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, step);
+        return CandidateTurn{view, *step};
+    }
+
+    Expected<ESessionWorldStep> WorldSession::advanceReplacement(
+        const u64 job, const bool cancelling, colony::ColonyDriver *const current, colony::MatterRuntime &runtime) {
+        auto *const candidate = m_job->preparedDriver();
+        if (m_transition.m_phase != ESessionWorldPhase::resuming and
+            (m_published or (not candidate and not cancelling))) {
+            return ESessionWorldStep::wait;
+        }
+
+        const auto step = advanceSessionWorldTransition(
+            m_transition, current, candidate, runtime,
+            {.m_world = identity(job),
+                .m_cancel = cancelling,
+                .m_renderer_idle = m_upload.idle(),
+                .m_activated = m_candidate_activated});
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, step);
+
+        if (*step == ESessionWorldStep::release_candidate) {
+            m_job->holdPreparedDeviceOwner(false);
+            if (candidate and m_transition.m_error) {
+                m_job->discardPrepared(m_transition.m_error);
+            } else {
+                m_job->cancel();
+            }
+        } else if (*step == ESessionWorldStep::restore) {
+            restoreFacts(m_transition.m_previous);
+        }
+
+        return *step;
+    }
+
     void WorldSession::queueCandidate(const bool prepared, const bool allow_preparation) {
         if (not prepared and not m_published and not activationPending()) {
             m_upload.cancelPending();

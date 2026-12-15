@@ -77,7 +77,10 @@ and requires proof of device quiescence before releasing presentation owners.
 candidate admission and transition policy. `requestReplacement` selects the
 checkpoint, authored draft or default preparation and reserves the next driver
 generation. Only accepted requests change transition facts and pause the driver.
-The draft becomes the reload source on publication. `WorldUpload` retains one command
+The draft becomes the reload source on publication. `advanceCandidate` settles
+renderer replies before worker cleanup, protects prepared device owners and
+returns the job snapshot alongside the transition step. Rollback restores the
+visible identity without replacing the failed job's diagnostic. `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching
 result by kind, sequence, job, generation and fingerprint. The sequence spans
 game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,

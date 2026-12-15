@@ -313,13 +313,6 @@ namespace demo {
             return m_world.facts(m_session.driverReady(), m_session.driver() and m_session.driver()->paused());
         }
 
-        void restoreWorldFacts_(const game::SessionWorldFacts &facts) {
-            m_world.restoreFacts(facts);
-
-            m_simulation.suspend();
-            m_tools.clearControlInput();
-        }
-
 
         void submitSessionGridStage_(GridStagedFrame stage) {
             const auto boundary = m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt;
@@ -457,140 +450,65 @@ namespace demo {
                 return {};
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.settleCandidate());
+            const auto turn = m_world.advanceCandidate(
+                m_close_requested.load(std::memory_order_acquire), m_session.driver(), m_session.m_matter_runtime,
+                [this] { resumeCapturedWorld_(); });
+            PPR_RETURN_ERROR_ON_FAIL(Demo, turn);
 
-            // Admission is commit intent. Later close/cancel waits for activation
-            // and acknowledged attachment rather than discarding either owner.
-            const bool cancelling = not m_world.m_preview_job and
-                                    m_world.m_transition.m_phase != game::ESessionWorldPhase::restored and
-                                    not m_world.replacementCommitted() and
-                                    (m_world.m_cancel_requested or
-                                        m_close_requested.load(std::memory_order_acquire) or
-                                        m_world.m_transition.m_phase == game::ESessionWorldPhase::cancelling or
-                                        m_world.m_job->view().unsuccessful());
-            if (cancelling) {
-                m_world.m_cancel_requested = true;
-                m_world.m_preview_pending.reset();
-                m_world.m_upload.cancelPending();
+            const auto &view = turn->m_job;
+            if (turn->m_step == game::ESessionWorldStep::restore) {
+                m_simulation.suspend();
+                m_tools.clearControlInput();
+            } else if (turn->m_step == game::ESessionWorldStep::publish) {
+                m_session.publish(*m_world.m_job);
+                m_presentation.worldPublished();
+                const bool edit_terrain = m_world.driverPublished();
+                m_simulation.suspend();
 
-                if (not m_world.m_job->preparedDriver()) {
-                    m_world.m_job->cancel();
-                }
-            }
+                // Ownership transfer is mandatory even when its successful
+                // operation also reports an independent transport failure.
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_transition.m_error);
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->setSpeed(m_simulation.m_initial_speed));
 
-            // Device preparation never lends a candidate to worker cleanup.
-            if (not m_world.m_preview_job and
-                m_world.m_job->preparedDriver() and
-                m_world.m_transition.m_phase != game::ESessionWorldPhase::resuming and
-                m_world.m_transition.m_phase != game::ESessionWorldPhase::restored) {
-                m_world.m_job->holdPreparedDeviceOwner(true);
-            }
+                if (const auto *const prepared = m_session.driver()->preparedWorld();
+                    prepared and m_tools.m_pan_controller) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, configureGameCameraWorld_());
 
-            const bool header_retained = m_world.m_upload.pending(EGridWorldCommand::begin);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true, not header_retained));
-
-            if (m_presentation.deferringGridAcks() and
-                m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
-                resumeCapturedWorld_();
-            }
-
-            if (m_world.m_preview_job and
-                m_world.m_job->view().m_state == colony::EWorldJobState::prepared and
-                m_world.m_job->view().m_error) {
-                m_world.m_job->discardPrepared(m_world.m_job->view().m_error);
-            }
-
-            const auto view = m_world.m_job->view();
-            if (not checkpoint_job and
-                not m_world.m_transition.m_returning and
-                m_world.m_transition.m_phase != game::ESessionWorldPhase::restored) {
-                m_world.m_view = view;
-                if (view.m_state == colony::EWorldJobState::prepared and
-                    view.m_stage == colony::EWorldJobStage::publishing and
-                    not m_world.m_upload.ready() and
-                    not m_world.m_candidate_activated and
-                    not m_world.m_published) {
-                    m_world.m_view.m_stage = colony::EWorldJobStage::staging;
-                }
-            }
-
-            // Snapshot/detach the old joint state before preparing a candidate.
-            // Its active Runtime owner stays intact until graphics activation
-            // acknowledges and the new attachment actually publishes.
-            if (not m_world.m_preview_job and
-                (not m_world.m_published or m_world.m_transition.m_phase == game::ESessionWorldPhase::resuming) and
-                (m_world.m_job->preparedDriver() or
-                    cancelling or
-                    m_world.m_transition.m_phase == game::ESessionWorldPhase::resuming)) {
-                auto *const candidate = m_world.m_job->preparedDriver();
-                const auto step = game::advanceSessionWorldTransition(
-                    m_world.m_transition, m_session.driver(), candidate, m_session.m_matter_runtime,
-                    {.m_world = m_world.identity(view.m_id),
-                        .m_cancel = cancelling,
-                        .m_renderer_idle = m_world.m_upload.idle(),
-                        .m_activated = m_world.m_candidate_activated});
-                PPR_RETURN_ERROR_ON_FAIL(Demo, step);
-
-                if (*step == game::ESessionWorldStep::release_candidate) {
-                    m_world.m_job->holdPreparedDeviceOwner(false);
-                    if (candidate and m_world.m_transition.m_error) {
-                        m_world.m_job->discardPrepared(m_world.m_transition.m_error);
+                    if (colony::isLightingLabWorld(prepared->catalog(), prepared->descriptor().m_profile)) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, frameRenderedOverview_());
                     } else {
-                        m_world.m_job->cancel();
+                        const auto &start = prepared->generated().m_start;
+                        m_tools.m_pan_controller->focusOn(
+                            float2{static_cast<float>(start.m_spawn_x_m), static_cast<float>(start.m_spawn_y_m)});
+                        m_tools.m_pan_controller->resetInputState();
                     }
-                } else if (*step == game::ESessionWorldStep::restore) {
-                    restoreWorldFacts_(m_world.m_transition.m_previous);
-                } else if (*step == game::ESessionWorldStep::publish) {
-                    m_session.publish(*m_world.m_job);
-                    m_presentation.worldPublished();
-                    const bool edit_terrain = m_world.driverPublished();
-                    m_simulation.suspend();
+                }
 
-                    // Ownership transfer is mandatory even when its successful
-                    // operation also reports an independent transport failure.
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_transition.m_error);
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.driver()->setSpeed(m_simulation.m_initial_speed));
+                PPR_LOG(
+                    Demo, info, "new game published",
+                    {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
+                        {"content_fingerprint", m_world.identity().m_content_fingerprint}});
 
-                    if (const auto *const prepared = m_session.driver()->preparedWorld();
-                        prepared and m_tools.m_pan_controller) {
-                        PPR_RETURN_ERROR_ON_FAIL(Demo, configureGameCameraWorld_());
+                const auto &presentation = m_world.m_job->presentation();
+                m_session.driver()->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
+                m_session.retire(*m_world.m_job);
 
-                        if (colony::isLightingLabWorld(prepared->catalog(), prepared->descriptor().m_profile)) {
-                            PPR_RETURN_ERROR_ON_FAIL(Demo, frameRenderedOverview_());
-                        } else {
-                            const auto &start = prepared->generated().m_start;
-                            m_tools.m_pan_controller->focusOn(
-                                float2{static_cast<float>(start.m_spawn_x_m), static_cast<float>(start.m_spawn_y_m)});
-                            m_tools.m_pan_controller->resetInputState();
-                        }
-                    }
-
-                    PPR_LOG(
-                        Demo, info, "new game published",
-                        {{"seed", m_session.driver()->seed()}, {"generation", m_session.driver()->worldGeneration()},
-                            {"content_fingerprint", m_world.identity().m_content_fingerprint}});
-
-                    const auto &presentation = m_world.m_job->presentation();
-                    m_session.driver()->ackPresentChunks(presentation.m_ack_chunk_ids, presentation.m_ack_revisions);
-                    m_session.retire(*m_world.m_job);
-
-                    // A successful request starts a fresh session. Display settings
-                    // belong to the application; gameplay tools and inspection do not.
-                    m_tools.m_ui_state.m_tool = colony::EColonyTool::none;
-                    m_tools.m_ui_state.m_colony_open = false;
-                    m_tools.m_ui_state.m_pinned.reset();
-                    m_tools.m_ui_state.m_build_menu_open = false;
-                    m_tools.m_ui_state.m_notice = {};
-                    m_tools.m_ui_state.m_preview_mode = EGridDiagnosticMode::textured;
-                    m_world.m_committed_preview_mode = EGridDiagnosticMode::textured;
-                    m_tools.m_ui_state.m_instruction = "Inspect: click a cell to pin it in the Inspector.";
-                    m_tools.m_hover = {};
-                    m_tools.m_dig_issued = 0u;
-                    m_tools.m_observed_terrain_refusals = 0u;
-                    m_tools.m_ui_state.m_terrain_refusal.clear();
-                    if (edit_terrain) {
-                        selectTool_(m_tools.m_ui_state.m_terrain_tool);
-                    }
+                // A successful request starts a fresh session. Display settings
+                // belong to the application; gameplay tools and inspection do not.
+                m_tools.m_ui_state.m_tool = colony::EColonyTool::none;
+                m_tools.m_ui_state.m_colony_open = false;
+                m_tools.m_ui_state.m_pinned.reset();
+                m_tools.m_ui_state.m_build_menu_open = false;
+                m_tools.m_ui_state.m_notice = {};
+                m_tools.m_ui_state.m_preview_mode = EGridDiagnosticMode::textured;
+                m_world.m_committed_preview_mode = EGridDiagnosticMode::textured;
+                m_tools.m_ui_state.m_instruction = "Inspect: click a cell to pin it in the Inspector.";
+                m_tools.m_hover = {};
+                m_tools.m_dig_issued = 0u;
+                m_tools.m_observed_terrain_refusals = 0u;
+                m_tools.m_ui_state.m_terrain_refusal.clear();
+                if (edit_terrain) {
+                    selectTool_(m_tools.m_ui_state.m_terrain_tool);
                 }
             } else if (m_world.m_preview_job and m_world.m_candidate_activated and not m_world.m_published) {
                 m_world.m_job->commitPublication();
@@ -625,13 +543,7 @@ namespace demo {
                         m_tools.clearControlInput();
                         m_world.m_preview_job = false;
                     }
-                } else if (not checkpoint_job and
-                           m_session.driver() and
-                           view.m_id != m_world.m_consumed_terminal_job and
-                           view.unsuccessful() and
-                           (m_world.m_preview_job or
-                               m_world.m_transition.m_phase == game::ESessionWorldPhase::restored)) {
-                    m_world.m_consumed_terminal_job = view.m_id;
+                } else if (m_session.driver() and m_world.consumeFailure(view)) {
                     if (m_world.m_preview_job) {
                         m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview_mode;
                         m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_temperature_min_k;
@@ -639,7 +551,6 @@ namespace demo {
                         m_session.restoreCapturePause();
                     }
 
-                    m_world.m_cancel_requested = false;
                     m_world.m_preview_job = false;
                     m_world.m_modal = false;
                     if (view.m_error == std::errc::operation_canceled) {
@@ -4082,13 +3993,7 @@ namespace demo {
                                       case game::ui::EWorldAction::quit:
                                           m_close_requested.store(true, std::memory_order_release);
                                           break;
-                                      case game::ui::EWorldAction::cancel:
-                                          if (m_world.m_preview_job) {
-                                              m_world.m_job->cancel();
-                                          } else {
-                                              m_world.m_cancel_requested = true;
-                                          }
-                                          break;
+                                      case game::ui::EWorldAction::cancel: m_world.cancelCandidate(); break;
                                       case game::ui::EWorldAction::none: break;
                                   }
                               }
