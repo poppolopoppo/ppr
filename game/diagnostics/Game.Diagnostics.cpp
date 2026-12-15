@@ -882,6 +882,49 @@ namespace pP::game {
         return observation;
     }
 
+    bool GameDiagnostics::beginAcceptanceTrace() {
+        if (not m_profile_sdk) {
+            m_profile_sdk = createProfileCaptureSdk();
+        }
+        m_acceptance_trace = m_profile_sdk ? EProfileCaptureSdkOperation::initialize
+                                           : EProfileCaptureSdkOperation::none;
+        return m_profile_sdk != nullptr;
+    }
+
+    Expected<EProfileCaptureSdkOperation> GameDiagnostics::advanceAcceptanceTrace(
+        RenderLane *const lane, const bool stationary) {
+        using Operation = EProfileCaptureSdkOperation;
+        // A busy lane retains the callable. Retry a start only in the stationary
+        // window, but always collect a ticket that already owns the lane slot.
+        if (m_acceptance_trace == Operation::none or
+            (m_sdk_work and m_acceptance_trace == Operation::start_trace and not stationary)) {
+            return Operation::none;
+        }
+
+        const auto result = advanceSdk(lane);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GameDiagnosticsLog, result);
+        if (*result) {
+            const auto operation = (**result).m_operation;
+            const auto error = (**result).m_error;
+            if (not error) {
+                m_acceptance_trace = operation == Operation::initialize ? Operation::activate
+                                     : operation == Operation::activate ? Operation::start_trace
+                                                                        : Operation::none;
+            } else if (error != std::errc::not_connected) {
+                PPR_LOG(
+                    GameDiagnosticsLog, warning, "acceptance trace SDK operation failed",
+                    {{"operation", static_cast<u32>(operation)}, {"error", error.message()}});
+                m_acceptance_trace = Operation::none;
+            }
+        }
+
+        // The profiler owns collection. Only start it during the sustained episode.
+        if (sdkPending() or (m_acceptance_trace == Operation::start_trace and not stationary)) {
+            return Operation::none;
+        }
+        return m_acceptance_trace;
+    }
+
     void GameDiagnostics::requestSdk(
         const EProfileCaptureSdkOperation operation, Renderer &renderer, const EProfileCaptureBackend backend) {
         using Operation = EProfileCaptureSdkOperation;

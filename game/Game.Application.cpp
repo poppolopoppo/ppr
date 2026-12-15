@@ -2296,15 +2296,8 @@ namespace demo {
             if (settings.m_worldgen_acceptance) {
                 m_automation.m_acceptance_initial_seed = settings.m_worldgen_seed;
             }
-            if (settings.m_acceptance_trace) {
-                m_automation.m_acceptance_trace = game::EProfileCaptureSdkOperation::initialize;
-            }
-            if (m_automation.m_acceptance_trace and not m_diagnostics.m_profile_sdk) {
-                m_diagnostics.m_profile_sdk = game::createProfileCaptureSdk();
-                if (not m_diagnostics.m_profile_sdk) {
-                    PPR_LOG(Demo, warning, "acceptance trace requested but the Nsight Graphics SDK is unavailable", {});
-                    m_automation.m_acceptance_trace.reset();
-                }
+            if (settings.m_acceptance_trace and not m_diagnostics.beginAcceptanceTrace()) {
+                PPR_LOG(Demo, warning, "acceptance trace requested but the Nsight Graphics SDK is unavailable", {});
             }
 
             m_diagnostics.m_worldgen_report = settings.m_worldgen_report or settings.m_worldgen_acceptance;
@@ -2467,48 +2460,16 @@ namespace demo {
             return changed;
         }
 
-        /// One production turn: admit a pending lane-bound vendor operation,
-        /// collect a finished one, copy a value-only observation, advance the
-        /// driver and dispatch the returned typed action.
-        /// Profiling-only acceptance trace: initialize/activate the injected
-        /// Nsight GPU Trace activity, then start it when the acceptance reaches
-        /// the sustained episode. The tool owns collection and finalization.
         [[nodiscard]] std::error_code advanceAcceptanceTrace_() {
-            if (not m_automation.m_acceptance_trace or not m_diagnostics.m_profile_sdk) {
+            if (not m_automation.m_acceptance_initial_seed) {
                 return {};
             }
 
-            auto result = m_diagnostics.advanceSdk(renderLane());
-            PPR_RETURN_ERROR_ON_FAIL(Demo, result);
-
-            using Operation = game::EProfileCaptureSdkOperation;
-            if (*result) {
-                const auto operation = (**result).m_operation;
-                const auto error = (**result).m_error;
-                if (error and error != std::errc::not_connected) {
-                    PPR_LOG(
-                        Demo, warning, "acceptance trace SDK operation failed",
-                        {{"operation", static_cast<u32>(operation)}, {"error", error.message()}});
-                    m_automation.m_acceptance_trace.reset();
-                    return {};
-                }
-
-                if (not error) {
-                    if (operation == Operation::start_trace) {
-                        m_automation.m_acceptance_trace.reset();
-                        return {};
-                    }
-                    m_automation.m_acceptance_trace = operation == Operation::initialize ? Operation::activate
-                                                                                         : Operation::start_trace;
-                }
-            }
-
-            if (m_diagnostics.sdkPending()) {
-                return {};
-            }
-
-            if (*m_automation.m_acceptance_trace != Operation::start_trace or m_automation.m_acceptance.stationary()) {
-                requestProfileSdk_(*m_automation.m_acceptance_trace);
+            const auto operation = m_diagnostics.advanceAcceptanceTrace(
+                renderLane(), m_automation.m_acceptance.stationary());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, operation);
+            if (*operation != game::EProfileCaptureSdkOperation::none) {
+                requestProfileSdk_(*operation);
             }
             return {};
         }

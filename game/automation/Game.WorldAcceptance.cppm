@@ -11,7 +11,6 @@ import game.colony.panel;
 import :terrain_exercise;
 import game.config;
 import game.display_exercise;
-import game.profile_capture;
 import std;
 
 namespace pP::game {
@@ -104,7 +103,6 @@ namespace pP::game {
     // ------------------------------------------------------------------
 
     struct GameAutomation final {
-        std::optional<game::EProfileCaptureSdkOperation> m_acceptance_trace{};
         game::WorldAcceptance m_acceptance{};
         std::optional<u64> m_acceptance_initial_seed{};
         std::optional<TimeDuration> m_auto_exit_seconds{};

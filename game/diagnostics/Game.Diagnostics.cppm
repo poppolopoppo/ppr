@@ -208,15 +208,10 @@ namespace pP::game {
             RenderLane *lane, std::optional<u64> tick, TimePoint now,
             std23::function_ref<EProfileCaptureBackend()> backend);
 
-        struct SdkResult {
-            ProfileCaptureSdkStatus m_status{};
-            std::error_code m_error{};
-            EProfileCaptureSdkOperation m_operation{EProfileCaptureSdkOperation::none};
-        };
-
+        [[nodiscard]] bool beginAcceptanceTrace();
+        [[nodiscard]] Expected<EProfileCaptureSdkOperation> advanceAcceptanceTrace(RenderLane *lane, bool stationary);
         void requestSdk(EProfileCaptureSdkOperation operation, Renderer &renderer, EProfileCaptureBackend backend);
         void admitSdk(RenderLane *lane);
-        [[nodiscard]] Expected<std::optional<SdkResult>> advanceSdk(RenderLane *lane);
         /// A still-pending ticket after settlement means callback access is unproven.
         [[nodiscard]] std::error_code settleSdk(RenderLane *lane);
         [[nodiscard]] bool sdkPending() const noexcept {
@@ -224,8 +219,16 @@ namespace pP::game {
         }
 
     private:
+        struct SdkResult {
+            ProfileCaptureSdkStatus m_status{};
+            std::error_code m_error{};
+            EProfileCaptureSdkOperation m_operation{EProfileCaptureSdkOperation::none};
+        };
+        [[nodiscard]] Expected<std::optional<SdkResult>> advanceSdk(RenderLane *lane);
+
         bool m_screenshot_failed{};
         bool m_profile_backend_noted{};
+        EProfileCaptureSdkOperation m_acceptance_trace{EProfileCaptureSdkOperation::none};
         mutable std::atomic<bool> m_capture_deferred{};
         ProfileFrames m_profile_frames{};
         u64 m_profile_last_tick{};
