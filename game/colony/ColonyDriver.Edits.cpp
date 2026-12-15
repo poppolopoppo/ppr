@@ -596,7 +596,7 @@ namespace pP::colony {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, stageServiceWrites(*m_edit));
             }
 
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, prepareEditColliders());
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, advanceEdit());
         }
 
         return m_service_door->m_committed;
@@ -932,7 +932,7 @@ namespace pP::colony {
 
         m_edit.emplace(std::move(candidate));
         m_pending_particle_tool.reset();
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, advanceEdit());
         return {};
     }
 
@@ -1040,7 +1040,7 @@ namespace pP::colony {
 
         if (candidate.m_rows_changed) {
             ++m_particle_epoch;
-            if (m_update->m_device_work != EDeviceWork::append_in_place) {
+            if (not candidate.m_extend_occupancy) {
                 m_numerical_occupancy.reset();
             }
         }
@@ -2101,15 +2101,7 @@ namespace pP::colony {
         }
 
         m_edit.emplace(std::move(candidate));
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
-
-        if (not m_matter_runtime) {
-            while (m_edit) {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
-            }
-        }
-
-        return {};
+        return advanceEdit();
     }
 
     void ColonyDriver::commitTerrainWork(const EditCandidate &edit) noexcept {
@@ -2188,7 +2180,11 @@ namespace pP::colony {
         return {};
     }
 
-    std::error_code ColonyDriver::prepareEditColliders() {
+    // ------------------------------------------------------------------
+    // sealed edit admission and publication
+    // ------------------------------------------------------------------
+
+    std::error_code ColonyDriver::advanceEdit() {
         PPR_ASSERT(m_edit.has_value());
         auto &edit = *m_edit;
         PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::edit_only);
@@ -2203,15 +2199,13 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(
                 ColonyEdits,
                 failUpdate(revision_available ? std::error_code{} : std::make_error_code(std::errc::value_too_large)));
-            const bool paused_append = m_update->m_paused_edit and
-                                       not m_update->m_running_edit and
-                                       edit.m_rows_changed and
-                                       not edit.m_replace_inventory and
-                                       m_numerical_occupancy and
-                                       m_numerical_occupancy->m_source == occupancySource();
-            m_update->m_device_work = not gpu_edit    ? EDeviceWork::no_gpu_work
-                                      : paused_append ? EDeviceWork::append_in_place
-                                                      : EDeviceWork::upload_only;
+            edit.m_extend_occupancy = gpu_edit and
+                                      m_update->m_paused_edit and
+                                      not m_update->m_running_edit and
+                                      edit.m_rows_changed and
+                                      not edit.m_replace_inventory and
+                                      m_numerical_occupancy and
+                                      m_numerical_occupancy->m_source == occupancySource();
 
             m_present_dirty.reserve(m_present_dirty.size() + edit.m_manifest.size());
             m_present_revision_history.reserve(m_present_revision_history.size() + edit.m_manifest.size());
@@ -2251,7 +2245,7 @@ namespace pP::colony {
                               : edit.m_replace_inventory ? EMatterEditKind::particle_replace
                                                          : EMatterEditKind::particle_append;
             std::optional<matter::GpuOccupancyMap> prior;
-            if (m_update->m_device_work == EDeviceWork::append_in_place) {
+            if (edit.m_extend_occupancy) {
                 PPR_ASSERT(m_numerical_occupancy and m_numerical_occupancy->m_source == occupancySource());
                 prior = std::exchange(m_numerical_occupancy, std::nullopt);
             }
@@ -2270,47 +2264,14 @@ namespace pP::colony {
         }
 
         if (m_update->m_phase == EUpdatePhase::pending) {
-            auto completion = m_matter_runtime->advance(*m_matter_request);
-            if (not completion) {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(completion.error()));
-            }
+            auto completion = pollWorldWriter();
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, completion);
             if (not *completion) {
                 return {};
             }
 
-            m_matter_request.reset();
-            m_matter_operation = EMatterOperation::idle;
             auto &installed = **completion;
-            if (installed.m_execution.m_ran and
-                installed.m_update_ticket == m_update->m_ticket and
-                not installed.m_execution.m_transport_error and
-                not installed.m_quarantined and
-                installed.m_execution.m_operation_error == std::errc::device_or_resource_busy) {
-                // The lane refused admission before taking the sealed ticket.
-                // Hold its prepared words and retry without restoring or
-                // repeating any native write.
-                if (m_update->m_device_work == EDeviceWork::append_in_place) {
-                    m_numerical_occupancy = std::move(installed.m_occupancy);
-                    PPR_ASSERT(m_numerical_occupancy and m_numerical_occupancy->m_source == occupancySource());
-                }
-
-                m_update->m_phase = EUpdatePhase::writer;
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, installed.m_execution.m_operation_error);
-            }
-
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(installed.m_execution.m_operation_error));
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(installed.m_execution.m_transport_error));
-            PPR_RETURN_ERROR_ON_FAIL(
-                ColonyEdits, failUpdate(
-                                 installed.m_execution.m_ran and
-                                         installed.m_update_ticket == m_update->m_ticket and
-                                         installed.m_readback and
-                                         installed.m_readback->m_source == m_update->m_numerical_source and
-                                         installed.m_view
-                                     ? std::error_code{}
-                                     : std::make_error_code(std::errc::state_not_recoverable)));
-
-            if (m_update->m_device_work == EDeviceWork::append_in_place) {
+            if (edit.m_extend_occupancy) {
                 auto successor = occupancySource();
                 ++successor.m_epoch;
                 successor.m_count = terrain_batch ? m_matter->m_profile.m_particle_count +
@@ -2328,11 +2289,7 @@ namespace pP::colony {
                 m_numerical_occupancy = std::move(installed.m_occupancy);
             }
 
-            const auto presentation_world = m_particle_view->m_world;
-            m_particle_view = std::move(installed.m_view);
-            m_particle_view->m_world = presentation_world;
-            m_particle_view->m_joint_tick = m_tick_count;
-            m_particle_ledger = std::move(installed.m_physical_ledger);
+            installParticleView(installed, m_tick_count);
             if (terrain_batch) {
                 auto &births = edit.m_births;
                 ++m_matter->m_identity.m_publication;
@@ -2361,7 +2318,6 @@ namespace pP::colony {
             } else {
                 m_matter->m_particles.clear();
             }
-            m_initial_matter_baseline_valid = false;
             if (edit.m_replace_inventory) {
                 m_cpu_occupancy_eligible = true;
             }
@@ -2376,18 +2332,13 @@ namespace pP::colony {
         }
 
         for (const auto &row: edit.m_manifest) {
-            auto present = std::ranges::find(m_present_dirty, row.m_pos, &DirtyChunk::m_pos);
-            if (present == m_present_dirty.end()) {
-                m_present_dirty.push_back(row);
-            } else {
-                *present = row;
-            }
-
-            auto history = std::ranges::find(m_present_revision_history, row.m_pos, &DirtyChunk::m_pos);
-            if (history == m_present_revision_history.end()) {
-                m_present_revision_history.push_back(row);
-            } else {
-                *history = row;
+            for (auto *const rows: {&m_present_dirty, &m_present_revision_history}) {
+                const auto found = std::ranges::find(*rows, row.m_pos, &DirtyChunk::m_pos);
+                if (found == rows->end()) {
+                    rows->push_back(row);
+                } else {
+                    *found = row;
+                }
             }
         }
 

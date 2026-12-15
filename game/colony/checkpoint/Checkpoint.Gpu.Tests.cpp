@@ -3221,8 +3221,8 @@ namespace pP::game::tests::detail::checkpoint {
         checkpoint.m_particles.m_chunks[0u].m_particles = std::make_shared<const Array<sim::MatterParticle>>(
             std::move(physical));
 
-        // A second unblocked edit spans three actual work chunks. It must finish
-        // inside prepareEdit's headless loop, not only update's retry branch.
+        // A second unblocked edit spans three work chunks and must finish
+        // without a render acknowledgment for the first edit.
         sim::ChunkGrid terrain_grid{checkpoint.m_snapshot.m_world_edge};
         PPR_TEST_ASSERT(not sim::apply(terrain_grid, checkpoint.m_snapshot));
 
@@ -3268,6 +3268,9 @@ namespace pP::game::tests::detail::checkpoint {
 
         PPR_TEST_ASSERT(rejected == std::errc::device_or_resource_busy);
         PPR_TEST_ASSERT(driver.editPending() and not driver.presentationBoundary() and not driver.releasedBoundary());
+        PPR_TEST_ASSERT(not driver.particleView() and driver.digTotal() == 0u);
+        PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element != 0u);
+        PPR_TEST_ASSERT(driver.grid().getCell({128u, 40u})->m_element != 0u);
 
         const auto blocked_capture = driver.captureBoundary();
         PPR_TEST_ASSERT(not blocked_capture and blocked_capture.error() == std::errc::device_or_resource_busy);
@@ -3282,6 +3285,11 @@ namespace pP::game::tests::detail::checkpoint {
 
         PPR_TEST_ASSERT(not driver.editPending() and driver.tickCount() == checkpoint.m_tick);
         PPR_TEST_ASSERT(driver.releasedBoundary() and driver.captureReady());
+        {
+            const auto edited_view = driver.particleView();
+            PPR_TEST_ASSERT(edited_view and edited_view->m_joint_tick == checkpoint.m_tick);
+        }
+
         PPR_TEST_ASSERT(driver.digTotal() == 2u);
         PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element == 0u);
         PPR_TEST_ASSERT(driver.grid().getCell({128u, 40u})->m_element == 0u);
@@ -3331,6 +3339,9 @@ namespace pP::game::tests::detail::checkpoint {
         owner.completeTick();
         PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 1u and driver.particleCount() == 6u);
         PPR_TEST_ASSERT(driver.matterState()->m_next_id == committed_id + 3u);
+
+        const auto tick_view = driver.particleView();
+        PPR_TEST_ASSERT(tick_view and tick_view->m_joint_tick == driver.tickCount());
     };
 
     PPR_UNIT_TEST (resident_particle_rates_preserve_ticks_across_releases) {

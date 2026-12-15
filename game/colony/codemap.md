@@ -227,7 +227,10 @@ driver owner; takeCaptured returns it for every recoverable outcome before
 worker payload cleanup. Callers must defer all live reads/writes/acks during the
 lease and restore prior pause state with neutral input.
 
-`ColonyDriver.Edits.cpp` owns terrain edit admission and publication. The writer
+`ColonyDriver::advanceEdit` owns terrain edit admission and publication.
+`pollWorldWriter` settles the resident request for both edits and ticks against
+the sealed ticket and numerical source. Only an unambiguous busy edit restores
+its occupancy map for retry. The writer
 refreshes materialised collider blocks from the current terrain cases; no render
 acknowledgment is required. Removed catalog solids emit one source-sand sample per
 cell using the original material ID, catalog density, actual cell temperature and nominal

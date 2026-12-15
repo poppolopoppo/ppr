@@ -233,7 +233,7 @@ namespace pP::colony {
         }
 
         if (m_edit) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, prepareEditColliders());
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, advanceEdit());
             if (m_edit) {
                 return false;
             }
@@ -320,7 +320,7 @@ namespace pP::colony {
         }
 
         if (not m_matter_terminal and m_edit and m_update and m_update->m_phase != EUpdatePhase::preflight) {
-            PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, prepareEditColliders());
+            PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, advanceEdit());
             if (m_edit and not m_matter_terminal) {
                 return false;
             }
@@ -829,8 +829,6 @@ namespace pP::colony {
                 .m_numerical_source = m_matter ? m_matter->m_identity : MatterIdentity{},
                 .m_source_tick = m_tick_count,
                 .m_mode = mode,
-                .m_device_work = mode == EUpdateMode::tick and m_matter_runtime ? EDeviceWork::solve
-                                                                                : EDeviceWork::no_gpu_work,
                 .m_single_step = mode == EUpdateMode::tick and m_pending_single_steps != 0u,
                 .m_paused_edit = mode == EUpdateMode::edit_only and m_paused,
             });
@@ -901,10 +899,14 @@ namespace pP::colony {
         return releaseUpdate();
     }
 
-    Expected<bool> ColonyDriver::finishMatterPhysics() {
-        const hal::ProfileScope scope{"Colony.Matter.Complete"};
-        PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::tick and m_update->m_phase == EUpdatePhase::pending);
-        PPR_ASSERT(m_matter_request and m_matter_operation == EMatterOperation::tick);
+    // ------------------------------------------------------------------
+    // resident writer settlement
+    // ------------------------------------------------------------------
+
+    Expected<std::optional<MatterCompletion>> ColonyDriver::pollWorldWriter() {
+        PPR_ASSERT(m_update and m_update->m_phase == EUpdatePhase::pending and m_matter_request);
+        const bool tick = m_update->m_mode == EUpdateMode::tick;
+        PPR_ASSERT(m_matter_operation == (tick ? EMatterOperation::tick : EMatterOperation::edit));
 
         auto completion = m_matter_runtime->advance(*m_matter_request);
         if (not completion) {
@@ -912,15 +914,31 @@ namespace pP::colony {
         }
 
         if (not *completion) {
-            return false;
+            return completion;
         }
 
         m_matter_request.reset();
         m_matter_operation = EMatterOperation::idle;
-        const auto &installed = **completion;
+        auto &installed = **completion;
+        const bool matched = installed.m_execution.m_ran and installed.m_update_ticket == m_update->m_ticket;
+        if (not tick and
+            matched and
+            not installed.m_execution.m_transport_error and
+            not installed.m_quarantined and
+            installed.m_execution.m_operation_error == std::errc::device_or_resource_busy) {
+            // Only a refused edit can reuse the sealed ticket and prepared slab.
+            if (m_edit->m_extend_occupancy) {
+                m_numerical_occupancy = std::move(installed.m_occupancy);
+                PPR_ASSERT(m_numerical_occupancy and m_numerical_occupancy->m_source == occupancySource());
+            }
+
+            m_update->m_phase = EUpdatePhase::writer;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, installed.m_execution.m_operation_error);
+        }
+
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(installed.m_execution.m_operation_error));
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(installed.m_execution.m_transport_error));
-        if (installed.m_stall) {
+        if (tick and installed.m_stall) {
             m_matter_stalled = true;
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 ColonyMatter, failUpdate(std::make_error_code(std::errc::result_out_of_range)));
@@ -928,13 +946,35 @@ namespace pP::colony {
 
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             ColonyMatter, failUpdate(
-                              installed.m_execution.m_ran and
-                                      installed.m_update_ticket == m_update->m_ticket and
+                              matched and
                                       installed.m_readback and
                                       installed.m_readback->m_source == m_update->m_numerical_source and
                                       installed.m_view
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::state_not_recoverable)));
+
+        return completion;
+    }
+
+    void ColonyDriver::installParticleView(MatterCompletion &installed, const u64 joint_tick) {
+        if (m_particle_view) {
+            installed.m_view->m_world = m_particle_view->m_world;
+        }
+
+        installed.m_view->m_joint_tick = joint_tick;
+        m_particle_view = std::move(installed.m_view);
+        m_particle_ledger = std::move(installed.m_physical_ledger);
+        m_initial_matter_baseline_valid = false;
+    }
+
+    Expected<bool> ColonyDriver::finishMatterPhysics() {
+        const hal::ProfileScope scope{"Colony.Matter.Complete"};
+        PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::tick);
+        auto completion = pollWorldWriter();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
+        if (not *completion) {
+            return false;
+        }
 
         m_update->m_phase = EUpdatePhase::installed;
         for (const auto &body: m_matter_bodies) {
@@ -962,15 +1002,9 @@ namespace pP::colony {
             m_numerical_occupancy.reset();
             m_cpu_occupancy_eligible = false;
         }
-        const auto presentation_world = m_particle_view ? std::optional{m_particle_view->m_world} : std::nullopt;
-        m_particle_view = installed.m_view;
-        m_particle_ledger = installed.m_physical_ledger;
-        if (m_particle_view and presentation_world) {
-            m_particle_view->m_world = *presentation_world;
-        }
 
-        PPR_ASSERT(m_particle_view.has_value());
-        m_particle_view->m_joint_tick = m_tick_count + 1u;
+        installParticleView(**completion, m_tick_count + 1u);
+
         // A checked zero moving inventory has no dynamic coordinates to become
         // stale; unsimulated gas remains exact without any particle readback.
         m_cpu_particles_current = m_matter->m_profile.m_particle_count == 0u;
@@ -983,7 +1017,6 @@ namespace pP::colony {
         m_matter->m_particles = {};
         m_matter_pending = false;
         m_matter_bodies.clear();
-        m_initial_matter_baseline_valid = false;
         // A published tick proves the verdict changed, so any freeze ends here.
         clearMatterStall();
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, finishTick());

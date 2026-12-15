@@ -329,6 +329,7 @@ export namespace pP::colony {
             bool m_work_progress{};
             bool m_observes_terrain{};
             bool m_replace_inventory{};
+            bool m_extend_occupancy{};
             bool m_coverage_changed{};
             bool m_rows_changed{};
             bool m_gas_changed{};
@@ -466,20 +467,12 @@ export namespace pP::colony {
             edit_only
         };
 
-        enum class EDeviceWork : u8 {
-            solve,
-            upload_only,
-            append_in_place,
-            no_gpu_work
-        };
-
         struct WorldUpdateRecord {
             WorldUpdateTicket m_ticket{};
             MatterIdentity m_numerical_source{};
             u64 m_source_tick{};
             EUpdatePhase m_phase{EUpdatePhase::preflight};
             EUpdateMode m_mode{EUpdateMode::tick};
-            EDeviceWork m_device_work{EDeviceWork::no_gpu_work};
             bool m_single_step{};
             bool m_paused_edit{};
             bool m_running_edit{};
@@ -569,7 +562,7 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code planBuildEdits(TerrainSlice &slice);
         [[nodiscard]] std::error_code stageServiceWrites(EditCandidate &edit);
         [[nodiscard]] std::error_code prepareParticleTool();
-        [[nodiscard]] std::error_code prepareEditColliders();
+        [[nodiscard]] std::error_code advanceEdit();
         [[nodiscard]] std::error_code describeTerrainEdit(EditCandidate &edit) const;
         [[nodiscard]] Expected<EGrowth> preflightGrowth(
             std::span<const SlabCellWrite> writes, std::span<const sim::GlobalCellPos> reserved_births = {});
@@ -582,6 +575,8 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code runHeldTicks();
         [[nodiscard]] std::error_code admitUpdate(EUpdateMode mode);
         [[nodiscard]] std::error_code sealUpdate();
+        [[nodiscard]] Expected<std::optional<MatterCompletion>> pollWorldWriter();
+        void installParticleView(MatterCompletion &installed, u64 joint_tick);
         [[nodiscard]] std::error_code releaseUpdate();
         [[nodiscard]] std::error_code failUpdate(std::error_code error);
         [[nodiscard]] std::error_code finishTick();

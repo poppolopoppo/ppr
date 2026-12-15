@@ -537,7 +537,7 @@ namespace pP::colony {
             return std::make_error_code(std::errc::invalid_argument);
         }
         if (m_edit) {
-            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEditColliders());
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, advanceEdit());
             return {};
         }
 
@@ -669,7 +669,7 @@ namespace pP::colony {
 
         ++m_pending_single_steps;
         if (m_edit) {
-            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEditColliders());
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, advanceEdit());
             return {};
         }
 

@@ -79,7 +79,7 @@ namespace pP::colony {
         }
 
         if (m_edit) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, prepareEditColliders());
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, advanceEdit());
         } else if (m_pending_particle_tool or not m_terrain_work.empty()) {
             // A settled read pins no writer. Drain the brush without resuming
             // the running slice or advancing any durable build errand.
