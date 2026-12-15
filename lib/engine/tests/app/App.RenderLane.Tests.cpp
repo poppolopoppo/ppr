@@ -994,10 +994,28 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(awaitResult(lane, 2u, results));
             PPR_TEST_ASSERT(reads.load() == 1u);
 
+            lane.publishReleasedScene(ReleasedSceneStamp{tick.m_source, 17u});
+            const auto redraw = lane.releasedRedrawPermit(tick);
+            PPR_TEST_ASSERT(redraw.has_value());
+            const auto submit_redraw = [&](const u64 frame) {
+                auto request = makeRequest(frame);
+                request.m_grid_stage.m_offer = WorldOffer{tick.m_source.scope(), *redraw};
+                return lane.submitFrame(std::move(request));
+            };
+
+            // Publishing the solver swaps its buffers. The lane's packed
+            // scene remains usable only under the still-active writer.
             lane.noteTickPublication(tick);
             PPR_TEST_ASSERT(snapshot(tick) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_live(tick.m_source) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(not submit_redraw(3u));
+            results.clear();
+            PPR_TEST_ASSERT(awaitResult(lane, 3u, results));
+            PPR_TEST_ASSERT(reads.load() == 2u);
+
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(tick));
             PPR_TEST_ASSERT(snapshot(tick) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_redraw(4u) == std::errc::device_or_resource_busy);
         };
 
         PPR_UNIT_TEST (released_scene_offer_cannot_cross_the_writer_release) {

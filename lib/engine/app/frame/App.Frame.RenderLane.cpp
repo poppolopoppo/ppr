@@ -511,11 +511,14 @@ namespace pP {
         }
 
         const auto boundary = m_world_boundary.value_or(m_editor_boundary);
-        if (m_world_writer and m_tick_phase == ETickPhase::published) {
-            return ERenderFrameDrop::stale_boundary;
-        }
-
+        // Solver publication invalidates live views, not renderer-owned
+        // pictures or packed scenes. Redraws still require the same writer
+        // and backing stamp until the joint release retires their permit.
         if (const auto *const live = std::get_if<LiveInputPermit>(&world->m_access)) {
+            if (m_world_writer and m_tick_phase == ETickPhase::published) {
+                return ERenderFrameDrop::stale_boundary;
+            }
+
             if (live->m_snapshot_writer_sequence != 0u) {
                 // The solver only writes its working rows during a tick.
                 // Publication and scene encoding are serialized on this lane;
