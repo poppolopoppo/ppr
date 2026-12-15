@@ -68,6 +68,91 @@ namespace pP::game {
         return capture_([&] { return job.requestCheckpoint(m_active, std::move(slot)); });
     }
 
+    // ------------------------------------------------------------------
+    // Terminal driver detach and device quiescence
+    // ------------------------------------------------------------------
+
+    GpuQuiescenceResult GameSession::settleDeviceWork(
+        colony::WorldJob *const job, const std23::function_ref<std::error_code()> pump) {
+        std::error_code first{};
+        const auto wait = [&] { PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, pump()); };
+        const auto collect = [&](const colony::MatterRequest &request) -> Expected<RenderLaneOperationCompletion> {
+            for (;;) {
+                const auto completion = m_matter_runtime.advance(request);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, completion);
+                if (*completion) {
+                    return (**completion).m_execution;
+                }
+
+                wait();
+            }
+        };
+
+        if (m_runtime_request) {
+            const auto startup = collect(*m_runtime_request);
+            if (not startup or not startup->m_ran) {
+                return {.m_error = startup ? std::make_error_code(std::errc::operation_canceled) : startup.error()};
+            }
+
+            m_runtime_request.reset();
+            PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, startup->m_operation_error);
+            PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, startup->m_transport_error);
+        }
+
+        // Keep every owner alive through its final callback, even if an earlier detach failed.
+        const auto detach = [&](colony::ColonyDriver *const owner) -> std::error_code {
+            while (owner) {
+                const auto detached = owner->advanceTerminalDetachMatter(first);
+                PPR_RETURN_ERROR_ON_FAIL(SessionDeliveryLog, detached);
+                if (*detached) {
+                    break;
+                }
+
+                wait();
+            }
+
+            return {};
+        };
+
+        std::error_code detach_error{};
+        PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(driver()));
+        PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(retiring()));
+        if (job) {
+            PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(job->captureDriverForTeardown()));
+            PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, detach_error, detach(job->preparedDriver()));
+        }
+
+        const auto unknown = [&](const std::error_code error) {
+            return GpuQuiescenceResult{.m_disposition = GpuQuiescence::kUnknown, .m_error = first ? first : error};
+        };
+        if (detach_error) {
+            return unknown(detach_error);
+        }
+
+        const auto request = m_matter_runtime.beginShutdown();
+        if (not request) {
+            return unknown(request.error());
+        }
+
+        const auto stopped = collect(*request);
+        if (not stopped) {
+            return unknown(stopped.error());
+        }
+
+        if (not stopped->m_ran or stopped->m_operation_error) {
+            const auto failure = stopped->m_operation_error ? stopped->m_operation_error
+                                                            : std::make_error_code(std::errc::operation_canceled);
+            return unknown(failure);
+        }
+
+        PPR_RETAIN_ERROR_ON_FAIL(SessionDeliveryLog, first, stopped->m_transport_error);
+        if (job) {
+            job->holdPreparedDeviceOwner(false);
+        }
+
+        return {.m_disposition = GpuQuiescence::kIdleProven, .m_error = first};
+    }
+
     std::error_code GameSession::shutdownRetiring() {
         auto retiring = std::move(m_retiring);
         return retiring ? retiring->shutdown() : std::error_code{};

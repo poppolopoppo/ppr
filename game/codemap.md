@@ -65,7 +65,10 @@ selection. `--repro-ticks` stops at the requested joint release.
 drivers, matter runtime and delivery queues. It transfers exclusive driver
 ownership to `WorldJob` for preview, checkpoint and retirement. It pauses the
 driver for capture, restores its pause state on rejected admission and keeps
-it unavailable while held by a job or draining for disposal.
+it unavailable while held by a job or draining for disposal. `settleDeviceWork`
+collects pending startup, detaches active, retiring and job-held drivers, then
+collects runtime shutdown. The host supplies the native and render wait pump
+and requires proof of device quiescence before releasing presentation owners.
 `WorldSession` in `world/Game.WorldSession.*` owns jobs, workshop restoration,
 candidate admission and transition policy. Its `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching

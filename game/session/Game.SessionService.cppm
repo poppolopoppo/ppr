@@ -269,6 +269,9 @@ export namespace pP::game {
         [[nodiscard]] std::error_code checkpoint(
             colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot);
 
+        /// Pump the host while outstanding callbacks still own driver and device storage.
+        [[nodiscard]] GpuQuiescenceResult settleDeviceWork(
+            colony::WorldJob *job, std23::function_ref<std::error_code()> pump);
         [[nodiscard]] std::error_code shutdownRetiring();
         [[nodiscard]] std::error_code shutdownActive();
 

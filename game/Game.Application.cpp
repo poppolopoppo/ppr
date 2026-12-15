@@ -5197,7 +5197,6 @@ namespace demo {
                 return {.m_disposition = GpuQuiescence::kIdleProven};
             }
 
-            std::error_code first{};
             m_simulation.stop();
             m_presentation.resetSamples();
             m_session.m_service.stopControls();
@@ -5205,97 +5204,10 @@ namespace demo {
             m_world.m_workshop_game_particles.reset();
             m_defer_close.store(false, std::memory_order_release);
 
-            const auto wait = [&] { PPR_RETAIN_ERROR_ON_FAIL(Demo, first, collectOwnedDeviceWait_()); };
-
-            if (m_session.m_runtime_request) {
-                for (;;) {
-                    auto completion = m_session.m_matter_runtime.advance(*m_session.m_runtime_request);
-                    if (not completion) {
-                        return {.m_disposition = GpuQuiescence::kUnknown, .m_error = completion.error()};
-                    }
-
-                    if (*completion) {
-                        if (not (**completion).m_execution.m_ran) {
-                            return {
-                                .m_disposition = GpuQuiescence::kUnknown,
-                                .m_error = std::make_error_code(std::errc::operation_canceled)};
-                        }
-
-                        m_session.m_runtime_request.reset();
-                        PPR_RETAIN_ERROR_ON_FAIL(Demo, first, (**completion).m_execution.m_operation_error);
-                        PPR_RETAIN_ERROR_ON_FAIL(Demo, first, (**completion).m_execution.m_transport_error);
-                        break;
-                    }
-
-                    wait();
-                }
-            }
-
-            const auto detach = [&](colony::ColonyDriver *const driver) -> std::error_code {
-                if (not driver) {
-                    return {};
-                }
-
-                for (;;) {
-                    auto detached = driver->advanceTerminalDetachMatter(first);
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, detached);
-                    if (*detached) {
-                        return {};
-                    }
-
-                    wait();
-                }
-            };
-
-            // Each owner remains alive on main until its exact callback has
-            // acknowledged and any irreversible publication has settled.
-            std::error_code detach_error{};
-            PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_session.driver()));
-            PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_session.retiring()));
-            if (m_world.m_job) {
-                PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_world.m_job->captureDriverForTeardown()));
-                PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_world.m_job->preparedDriver()));
-            }
-
-            if (detach_error) {
-                return {.m_disposition = GpuQuiescence::kUnknown, .m_error = first ? first : detach_error};
-            }
-
-            auto request = m_session.m_matter_runtime.beginShutdown();
-            if (not request) {
-                return {.m_disposition = GpuQuiescence::kUnknown, .m_error = first ? first : request.error()};
-            }
-
-            for (;;) {
-                auto completion = m_session.m_matter_runtime.advance(*request);
-                if (not completion) {
-                    return {.m_disposition = GpuQuiescence::kUnknown, .m_error = first ? first : completion.error()};
-                }
-
-                if (*completion) {
-                    const auto &execution = (**completion).m_execution;
-                    if (not execution.m_ran or execution.m_operation_error) {
-                        return {
-                            .m_disposition = GpuQuiescence::kUnknown,
-                            .m_error = first ? first
-                                       : execution.m_operation_error
-                                           ? execution.m_operation_error
-                                           : std::make_error_code(std::errc::operation_canceled)};
-                    }
-
-                    PPR_RETAIN_ERROR_ON_FAIL(Demo, first, execution.m_transport_error);
-                    break;
-                }
-
-                wait();
-            }
-
-            if (m_world.m_job) {
-                m_world.m_job->holdPreparedDeviceOwner(false);
-            }
-
-            m_owned_device_settled = true;
-            return {.m_disposition = GpuQuiescence::kIdleProven, .m_error = first};
+            const auto result = m_session.settleDeviceWork(
+                m_world.m_job.get(), [this] { return collectOwnedDeviceWait_(); });
+            m_owned_device_settled = result.m_disposition == GpuQuiescence::kIdleProven;
+            return result;
         }
 
         [[nodiscard]] std::error_code shutdown() override {

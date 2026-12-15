@@ -211,6 +211,31 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(stats.m_drop_hz == 1.0f and stats.m_redraw_hz == 1.0f and stats.m_repeat_hz == 1.0f);
     };
 
+    PPR_UNIT_TEST (session_shutdown_requires_execution_of_the_outstanding_request) {
+        for (const bool cancel: {false, true}) {
+            GameSession session;
+            auto &runtime = session.m_matter_runtime;
+            // An inline drain uses the same completion protocol without a device.
+            const auto request = runtime.beginDrain();
+            PPR_TEST_ASSERT(request.has_value());
+            session.m_runtime_request = *request;
+            if (cancel) {
+                PPR_TEST_ASSERT(not runtime.cancel(*request));
+            }
+
+            const auto result = session.settleDeviceWork(
+                nullptr, [] { return std::make_error_code(std::errc::operation_not_permitted); });
+            PPR_TEST_ASSERT(not runtime.requestPending());
+            if (cancel) {
+                PPR_TEST_ASSERT(result.m_disposition == GpuQuiescence::kUnknown);
+                PPR_TEST_ASSERT(result.m_error == std::errc::operation_canceled);
+            } else {
+                PPR_TEST_ASSERT(result.m_disposition == GpuQuiescence::kIdleProven);
+                PPR_TEST_ASSERT(not result.m_error and not session.m_runtime_request);
+            }
+        }
+    };
+
     PPR_UNIT_TEST (empty_delivery_turn_allows_ready_runtime_collection) {
         GameSession session;
         Array<SessionDelivery> deliveries;
@@ -1809,6 +1834,7 @@ namespace pP::game::tests {
             detail::presentation_tracks_identity_and_rejects_stale_samples,
             detail::scene_handoff_expires_without_credit_and_redraws_only_the_same_release,
             detail::presentation_counts_returns_independently_of_updates_and_drops,
+            detail::session_shutdown_requires_execution_of_the_outstanding_request,
             detail::empty_delivery_turn_allows_ready_runtime_collection,
             detail::world_upload_retains_busy_header_and_settles_one_matching_result,
             detail::world_upload_failed_preparation_requires_renderer_cancellation,
