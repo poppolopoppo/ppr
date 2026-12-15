@@ -1465,7 +1465,7 @@ export namespace pP {
 
         // Rows of the accepted packed publication a held frame culls.
         [[nodiscard]] u32 particlePackedCountForTest() const noexcept {
-            return m_world.m_gpu_particles ? m_world.m_gpu_particles->m_packed_count : 0u;
+            return m_world.m_gpu_particles ? m_world.m_gpu_particles->packedCount() : 0u;
         }
 
         [[nodiscard]] u32 particleOrientationAcceptedRoleForTest() const noexcept {
@@ -1807,39 +1807,45 @@ export namespace pP {
             OrientationPublication m_accepted_orientation{}, m_pending_orientation{};
 
             GridParticleGpuView m_view{};
-            std::shared_ptr<const std::atomic<u64>> m_packed_owner{}, m_pending_owner{};
 
-            u64 m_packed_epoch{std::numeric_limits<u64>::max()}, m_pending_epoch{};
-            // The metadata owner of the accepted packed rows. Admission and any
-            // held recull must describe the rows actually drawn, never the latest
-            // incoming view: a rejected attempt can leave a current-but-rejected
-            // owner installed in `m_view` while the packed rows are still the
-            // previous accepted publication's.
-            std::shared_ptr<const GridParticleMetadataResource> m_packed_metadata_owner{},
-                m_pending_packed_metadata_owner{};
+            // Holds use the submitted rows, even after a different incoming
+            // view was installed and rejected.
+            std::shared_ptr<const std::atomic<u64>> m_packed_owner{};
+            std::shared_ptr<const GridParticleMetadataResource> m_packed_metadata_owner{};
             std::shared_ptr<const GridParticleMotionSnapshot> m_motion_snapshot{}, m_pending_motion_snapshot{};
-            // Row count of the accepted packed publication. The hold recull culls
-            // exactly these retained rows; it never derives a count from the
-            // incoming view, which a hold does not install.
-            u32 m_packed_count{}, m_pending_count{};
+            u64 m_packed_epoch{std::numeric_limits<u64>::max()}, m_previous_tick{};
             double m_packed_origin{};
             GridParticlePresentationIdentity m_packed_identity{};
-            u64 m_previous_tick{}, m_pending_previous_tick{};
-            float m_interpolation{1.0f}, m_pending_interpolation{1.0f};
-            u32 m_capacity{}, m_selected_slot{};
+
+            // The selected slot's reader already owns the exact pack source.
+            // Only the effective interpolation can differ from its input.
+            std::optional<float> m_pending_pack_interpolation{};
+            float m_interpolation{1.0f};
+            u32 m_capacity{}, m_selected_slot{}, m_orientation_accepted_role{};
+
             // The compaction inputs the selected slot's ids/arguments/conic were
             // encoded from. The key is committed with the submission, never when
             // it is encoded, so a definitely-unsubmitted attempt cannot describe
             // the retained slot; `m_cull_slot` names the slot it belongs to, which
             // is what lets an unsubmitted slot rotation be undone.
             ParticleCullKey m_cull{}, m_pending_cull{};
-            u32 m_cull_slot{}, m_orientation_accepted_role{};
+            u32 m_cull_slot{};
             bool m_cull_valid{};
             bool m_pending_cull_valid{};
             bool m_pending_endpoint{};
-            bool m_pending_pack{}, m_prepared{}, m_slot_encoded{};
+            bool m_prepared{}, m_slot_encoded{};
 
-            void commitOrientation(DeferredReleaseQueue &releases, FenceCompletionValue submission) noexcept;
+            [[nodiscard]] u32 packedCount() const noexcept {
+                return m_packed_metadata_owner ? m_packed_metadata_owner->m_count : 0u;
+            }
+
+            [[nodiscard]] const GridParticleGpuView *pendingPack() const noexcept {
+                return m_pending_pack_interpolation ? &*m_slots[m_selected_slot].m_reader : nullptr;
+            }
+
+            void discardAttempt() noexcept;
+            void commitPublication(
+                bool current, DeferredReleaseQueue &releases, FenceCompletionValue submission) noexcept;
         };
 
         struct BackgroundSlot {

@@ -835,8 +835,8 @@ namespace pP {
             // keep the rows that left the view and could never reveal a row that
             // entered it. The retained cull is the last *committed* one, in the
             // slot it was committed for.
-            if (particles.m_prepared and particles.m_packed_count != 0u) {
-                const ParticleCullKey key = particleCullKey_(particles.m_packed_count);
+            if (particles.m_prepared and particles.packedCount() != 0u) {
+                const ParticleCullKey key = particleCullKey_(particles.packedCount());
                 const bool retained = particles.m_cull_valid and
                                       particles.m_cull_slot == particles.m_selected_slot and
                                       particles.m_cull == key;
@@ -885,7 +885,7 @@ namespace pP {
 
     std::error_code GridPass::recullGpuParticles_(const PreRenderContext &context, const bool released) {
         auto &particles = *m_world.m_gpu_particles;
-        const u32 count = particles.m_packed_count;
+        const u32 count = particles.packedCount();
         // The retained rows' own metadata: a rejected attempt may have left a
         // different incoming owner installed in `m_view`.
         const auto &retained_metadata = particles.m_packed_metadata_owner;
@@ -1253,34 +1253,25 @@ namespace pP {
             m_world.m_gpu_particles = std::move(m_world.m_displaced_gpu_particles);
         }
 
-        if (not m_world.m_gpu_particles) {
-            return;
+        if (m_world.m_gpu_particles) {
+            m_world.m_gpu_particles->discardAttempt();
         }
+    }
 
-        auto &particles = *m_world.m_gpu_particles;
-        // A pending token can only survive a frame that was definitely not
-        // submitted: an accepted submission commits in notifyFrameSubmitted, and an
-        // ambiguous one quarantines admission so no later frame reaches here.
-        particles.m_prepared = false;
-        particles.m_pending_pack = false;
-        particles.m_pending_owner.reset();
-        particles.m_pending_epoch = 0u;
-        particles.m_pending_count = 0u;
-        // A pending compaction key can only survive a frame that was definitely
-        // not submitted. Its encoded ids, arguments and conic never reached the
-        // device, so the retained compaction is still the last committed one:
-        // clear the pending key and put the selected slot back on the committed
-        // cull, which is what a later hold must reuse.
-        particles.m_pending_cull_valid = false;
-        particles.m_pending_endpoint = false;
-        if (particles.m_cull_valid) {
-            particles.m_selected_slot = particles.m_cull_slot;
+    void GridPass::GpuParticleStorage::discardAttempt() noexcept {
+        m_prepared = false;
+        m_slot_encoded = false;
+        m_pending_pack_interpolation.reset();
+        m_pending_motion_snapshot.reset();
+        m_pending_orientation = {};
+
+        // The rejected encoder never wrote its compaction. A hold must use
+        // the committed slot, without claiming a new reader for it.
+        m_pending_cull_valid = false;
+        m_pending_endpoint = false;
+        if (m_cull_valid) {
+            m_selected_slot = m_cull_slot;
         }
-        // A rejected attempt's metadata owner is dropped; the accepted owner of the
-        // rows that are still drawable is retained.
-        particles.m_pending_packed_metadata_owner.reset();
-        particles.m_pending_motion_snapshot.reset();
-        particles.m_pending_orientation = {};
     }
 
     // ------------------------------------------------------------------
@@ -1387,8 +1378,7 @@ namespace pP {
         auto &storage = *m_world.m_gpu_particles;
         storage.m_selected_slot = m_tile_ring_cursor;
         auto &slot = storage.m_slots[storage.m_selected_slot];
-        storage.m_prepared = false;
-        storage.m_pending_pack = false;
+
         // A later reference terrain draw may rotate its own cursor. This source
         // lease and every particle root remain on the captured preparation slot.
         slot.m_reader = storage.m_view;
@@ -1750,15 +1740,7 @@ namespace pP {
             context.m_encoder.setBufferState(storage.m_position_history, rhi::ResourceState::ShaderResource);
             ++m_particle_pack_encodes;
 
-            storage.m_pending_previous_tick = view.m_previous_tick;
-            storage.m_pending_interpolation = frame.m_interpolation;
-            storage.m_pending_owner = view.m_live_epoch;
-            storage.m_pending_epoch = view.m_device_epoch;
-            storage.m_pending_count = count;
-            // Retain the exact owner these rows were packed from; it becomes the
-            // accepted metadata of the drawable cohort on submission.
-            storage.m_pending_packed_metadata_owner = view.m_metadata;
-            storage.m_pending_pack = true;
+            storage.m_pending_pack_interpolation = frame.m_interpolation;
         }
 
         PPR_RETURN_ERROR_ON_FAIL(GridPass, encode(1u));
@@ -1869,10 +1851,9 @@ namespace pP {
             return {};
         }
 
-        const bool packed_here = storage->m_pending_pack;
-        const auto &metadata = packed_here ? storage->m_pending_packed_metadata_owner
-                                           : storage->m_packed_metadata_owner;
-        const auto &lineage = packed_here ? storage->m_pending_owner : storage->m_packed_owner;
+        const auto *const source = storage->pendingPack();
+        const auto &metadata = source ? source->m_metadata : storage->m_packed_metadata_owner;
+        const auto &lineage = source ? source->m_live_epoch : storage->m_packed_owner;
         if (not metadata or metadata->m_count == 0u) {
             return {};
         }
@@ -1883,12 +1864,10 @@ namespace pP {
             context.m_encoder.popDebugGroup();
         };
 
-        const auto &view = storage->m_view;
-        const auto identity =
-            packed_here
-                ? GridParticlePresentationIdentity{view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick}
-                : storage->m_packed_identity;
-        const u64 epoch = packed_here ? storage->m_pending_epoch : storage->m_packed_epoch;
+        const auto identity = source ? GridParticlePresentationIdentity{
+                                           source->m_world, source->m_publication, source->m_terrain_revision, source->m_joint_tick}
+                                     : storage->m_packed_identity;
+        const u64 epoch = source ? source->m_device_epoch : storage->m_packed_epoch;
         const u32 count = metadata->m_count;
         const auto dispatch = [&](u32 index, const ParticleMotionPrepare &frame,
                                   std::span<const std::pair<const char *, rhi::IBuffer *>> buffers) -> std::error_code {
@@ -1919,7 +1898,7 @@ namespace pP {
 
         const auto &cached = storage->m_motion_snapshot;
         // A released endpoint changes centres without changing publication.
-        if (not packed_here and
+        if (not source and
             not storage->m_pending_endpoint and
             cached and
             cached->m_packed_epoch == epoch and

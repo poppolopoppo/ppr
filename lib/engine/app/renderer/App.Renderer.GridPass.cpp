@@ -1913,8 +1913,30 @@ namespace pP {
     // submission and retirement
     // ------------------------------------------------------------------
 
-    void GridPass::GpuParticleStorage::commitOrientation(
-        DeferredReleaseQueue &releases, const FenceCompletionValue submission) noexcept {
+    void GridPass::GpuParticleStorage::commitPublication(
+        const bool current, DeferredReleaseQueue &releases, const FenceCompletionValue submission) noexcept {
+        const auto *const source = pendingPack();
+        if (source or m_pending_endpoint or m_pending_motion_snapshot) {
+            m_motion_snapshot = std::move(m_pending_motion_snapshot);
+        }
+
+        if (source) {
+            m_packed_owner = source->m_live_epoch;
+            m_packed_epoch = source->m_device_epoch;
+            m_packed_origin = source->m_origin;
+            m_previous_tick = source->m_previous_tick;
+            m_packed_metadata_owner = source->m_metadata;
+            m_interpolation = *m_pending_pack_interpolation;
+            m_pending_pack_interpolation.reset();
+        }
+
+        // A terrain-only submission can advance presentation without packing.
+        const auto &reader = m_slots[m_selected_slot].m_reader;
+        if (current and m_prepared and reader) {
+            m_packed_identity = {
+                reader->m_world, reader->m_publication, reader->m_terrain_revision, reader->m_joint_tick};
+        }
+
         if (not m_pending_orientation.m_metadata) {
             return;
         }
@@ -1957,39 +1979,11 @@ namespace pP {
             m_world.m_terrain_encoded_generations.clear();
             m_world.m_terrain_staging_encoded = false;
         }
-        if (m_world.m_gpu_particles and (m_world.m_gpu_particles->m_pending_pack or
-                                            m_world.m_gpu_particles->m_pending_endpoint or
-                                            m_world.m_gpu_particles->m_pending_motion_snapshot)) {
-            auto &particles = *m_world.m_gpu_particles;
-            particles.m_motion_snapshot = std::move(particles.m_pending_motion_snapshot);
-        }
 
-        if (m_world.m_gpu_particles and m_world.m_gpu_particles->m_pending_pack) {
-            auto &particles = *m_world.m_gpu_particles;
-            particles.m_packed_owner = std::move(particles.m_pending_owner);
-            particles.m_packed_epoch = particles.m_pending_epoch;
-            particles.m_packed_count = particles.m_pending_count;
-            particles.m_packed_origin = particles.m_view.m_origin;
-            particles.m_previous_tick = particles.m_pending_previous_tick;
-            particles.m_interpolation = particles.m_pending_interpolation;
-            particles.m_packed_metadata_owner = std::move(particles.m_pending_packed_metadata_owner);
-            particles.m_pending_pack = false;
-        }
         if (m_world.m_gpu_particles) {
-            auto &particles = *m_world.m_gpu_particles;
-            if (not released_scene and
-                m_world.m_particle_presentation == EParticlePresentation::current and
-                particles.m_prepared and
-                particles.m_packed_owner) {
-                particles.m_packed_identity = {
-                    particles.m_view.m_world,
-                    particles.m_view.m_publication,
-                    particles.m_view.m_terrain_revision,
-                    particles.m_view.m_joint_tick,
-                };
-            }
-
-            particles.commitOrientation(m_deferred_releases, submit_value);
+            const bool current = not released_scene and
+                                 m_world.m_particle_presentation == EParticlePresentation::current;
+            m_world.m_gpu_particles->commitPublication(current, m_deferred_releases, submit_value);
         }
 
         if (not released_scene) {
@@ -3596,7 +3590,7 @@ namespace pP {
         if (not stage.m_gpu_particles) {
             const auto *const storage = m_world.m_gpu_particles.get();
             return not m_world.m_particle_seeds_dirty and
-                   (not preparing or not m_world.m_catalog_candidate_active or not storage or storage->m_pending_pack);
+                   (not preparing or not m_world.m_catalog_candidate_active or not storage or storage->pendingPack());
         }
 
         const auto &view = *stage.m_gpu_particles;

@@ -7208,7 +7208,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not grid.prepareGpuParticles(context));
             PPR_TEST_ASSERT(grid.particleOrientationAcceptedForTest() == accepted);
             const auto bytes = grid.observations().m_particle_orientation_bytes;
+
+            // All submitted readers have completed. Only this encoder can
+            // still prevent replacing the slot's timing queries.
+            const auto completed = renderer.completedFenceValue();
+            PPR_TEST_ASSERT(grid.setParticleTimingQueriesForTest({}, completed) == std::errc::device_or_resource_busy);
             grid.discardUnsubmittedParticles();
+            PPR_TEST_ASSERT(not grid.setParticleTimingQueriesForTest({}, completed));
             PPR_TEST_ASSERT(grid.particleOrientationAcceptedForTest() == accepted);
             return bytes;
         };
