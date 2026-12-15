@@ -139,7 +139,6 @@ export namespace pP::game {
         void requestClose() const noexcept;
         [[nodiscard]] bool takeClose() noexcept;
         [[nodiscard]] bool acknowledgmentsPending() const noexcept;
-        [[nodiscard]] Array<SessionDelivery> takeAcknowledgments();
         void takeAcknowledgments(Array<SessionDelivery> &out);
         void provisionInbox(std::size_t count);
 
@@ -168,7 +167,7 @@ export namespace pP::game {
 
     class GameSession {
         std::unique_ptr<colony::ColonyDriver> m_active{}, m_retiring{};
-        Array<SessionDelivery> m_retained_deliveries{};
+        Array<SessionDelivery> m_retained_deliveries{}, m_frame_acknowledgments{};
         std::size_t m_delivery_cursor{};
         std::optional<colony::MatterRequest> m_startup{};
 
@@ -176,7 +175,6 @@ export namespace pP::game {
 
     public:
         colony::MatterRuntime m_matter_runtime{};
-        Array<game::SessionDelivery> m_frame_acknowledgments{};
         game::SessionService m_service{};
 
         /// The host supplies device dependencies synchronously. Only the session
@@ -186,7 +184,10 @@ export namespace pP::game {
         /// Collect startup once. Later requests are collected by their own coordinators.
         [[nodiscard]] Expected<bool> advanceRuntime();
 
-        void collectAcknowledgments();
+        void provisionInbox(std::size_t count);
+        /// Snapshot both queues before applying results. Pumped arrivals wait for the next turn.
+        [[nodiscard]] std::error_code settleAcknowledgments(
+            std23::function_ref<std::error_code(const SessionDelivery &)> apply);
         void retain(Array<SessionDelivery> deliveries);
         void clearDeliveries() noexcept {
             m_retained_deliveries.clear();

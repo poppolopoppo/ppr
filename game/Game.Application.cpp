@@ -3674,19 +3674,6 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] std::error_code settleSessionFrames_(const TimePoint now, bool &edit_rejected) {
-            auto &acknowledgments = m_session.m_frame_acknowledgments;
-            PPR_DEFER {
-                acknowledgments.clear();
-            };
-
-            m_session.collectAcknowledgments();
-            for (const auto &acknowledgment: acknowledgments) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, applySessionDelivery_(acknowledgment, now, edit_rejected));
-            }
-            return {};
-        }
-
         void scheduleSession_(const TimePoint now) noexcept {
             const bool pending = (m_automation.m_repro_target and m_diagnostics.m_inspection_capture_requested) or
                                  (m_session.driver() and (m_session.driver()->matterServicePending() or
@@ -3705,7 +3692,9 @@ namespace demo {
             }
 
             bool edit_rejected = false;
-            PPR_RETURN_ERROR_ON_FAIL(Demo, settleSessionFrames_(now, edit_rejected));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.settleAcknowledgments([&](const game::SessionDelivery &delivery) {
+                return applySessionDelivery_(delivery, now, edit_rejected);
+            }));
             if (m_session.m_service.takeClose()) {
                 m_close_requested.store(true, std::memory_order_release);
             }
@@ -4079,8 +4068,7 @@ namespace demo {
         [[nodiscard]] std::error_code initialize() override {
             PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::initialize());
-            m_session.m_frame_acknowledgments.reserve(FrameRequestSlots::kCapacity + 2u);
-            m_session.m_service.provisionInbox(FrameRequestSlots::kCapacity + 2u);
+            m_session.provisionInbox(FrameRequestSlots::kCapacity + 2u);
             m_tools.m_ui_feedback.provision(0u);
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();

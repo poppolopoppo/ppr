@@ -807,7 +807,8 @@ namespace pP::game::tests::detail {
         SessionService service;
         PPR_TEST_ASSERT(not service.post(retained));
 
-        auto acknowledgments = service.takeAcknowledgments();
+        Array<SessionDelivery> acknowledgments;
+        service.takeAcknowledgments(acknowledgments);
         PPR_TEST_ASSERT(acknowledgments.size() == 1u);
 
         const auto &delivered = std::get<RenderFrameResult>(acknowledgments[0u]);
@@ -1080,7 +1081,8 @@ namespace pP::game::tests::detail {
         service.requestClose();
 
         PPR_TEST_ASSERT(service.acknowledgmentsPending());
-        auto acknowledgments = service.takeAcknowledgments();
+        Array<SessionDelivery> acknowledgments;
+        service.takeAcknowledgments(acknowledgments);
         PPR_TEST_ASSERT(acknowledgments.size() == 2u);
         PPR_TEST_ASSERT(std::get<RenderFrameResult>(acknowledgments[0]).m_frame_id == 17u);
         PPR_TEST_ASSERT(std::get<GridWorldResult>(acknowledgments[1]).m_sequence == 19u);
@@ -1092,6 +1094,57 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(std::get<SessionWorldAction>(batch->m_deliveries[0]).m_job == 11u);
         PPR_TEST_ASSERT(std::get<SessionWorldAction>(batch->m_deliveries[1]).m_job == 12u);
         service.endService();
+    };
+
+    PPR_UNIT_TEST (session_acknowledgments_skip_consumed_results_and_isolate_pumped_arrivals) {
+        GameSession session;
+        Array<SessionDelivery> retained;
+        retained.emplace_back(RenderFrameResult{.m_frame_id = 1u});
+        retained.emplace_back(SessionWorldAction{2u, ui::EWorldAction::retry});
+        retained.emplace_back(GridWorldResult{.m_sequence = 3u});
+        session.retain(std::move(retained));
+
+        auto &runtime = session.m_matter_runtime;
+        auto drain = runtime.beginDrain();
+        PPR_TEST_ASSERT(drain.has_value());
+
+        const auto started = session.dispatch([](const SessionDelivery &delivery) {
+            PPR_TEST_ASSERT(std::get<RenderFrameResult>(delivery).m_frame_id == 1u);
+            return std::error_code{};
+        });
+        PPR_TEST_ASSERT(started and *started == GameSession::Dispatch::yield);
+
+        PPR_TEST_ASSERT(not session.m_service.post(RenderFrameResult{.m_frame_id = 4u}));
+
+        unsigned applied{};
+        const auto result = session.settleAcknowledgments([&](const SessionDelivery &delivery) {
+            if (++applied == 1u) {
+                PPR_TEST_ASSERT(std::get<RenderFrameResult>(delivery).m_frame_id == 4u);
+                return session.m_service.post(RenderFrameResult{.m_frame_id = 5u});
+            }
+
+            PPR_TEST_ASSERT(std::get<GridWorldResult>(delivery).m_sequence == 3u);
+            return std::make_error_code(std::errc::io_error);
+        });
+        PPR_TEST_ASSERT(result == std::errc::io_error and applied == 2u);
+
+        PPR_TEST_ASSERT(not session.settleAcknowledgments([&](const SessionDelivery &delivery) {
+            PPR_TEST_ASSERT(std::get<RenderFrameResult>(delivery).m_frame_id == 5u);
+            ++applied;
+            return std::error_code{};
+        }));
+        PPR_TEST_ASSERT(applied == 3u);
+
+        const auto completed = runtime.advance(*drain);
+        PPR_TEST_ASSERT(completed and *completed and (**completed).m_execution.m_ran);
+        PPR_TEST_ASSERT(not (**completed).m_execution.m_operation_error);
+
+        const auto remaining = session.dispatch([&](const SessionDelivery &delivery) {
+            PPR_TEST_ASSERT(std::get<SessionWorldAction>(delivery).m_job == 2u);
+            ++applied;
+            return std::error_code{};
+        });
+        PPR_TEST_ASSERT(remaining and *remaining == GameSession::Dispatch::proceed and applied == 4u);
     };
 
     // ------------------------------------------------------------------
@@ -1969,6 +2022,7 @@ namespace pP::game::tests {
             detail::world_transition_cancel_before_preparation_restores_the_retained_pause,
             detail::world_transition_admission_freezes_selection_and_cancellation_cannot_roll_back,
             detail::pending_owner_extracts_acknowledgments_and_close_without_mutation_overtaking,
+            detail::session_acknowledgments_skip_consumed_results_and_isolate_pumped_arrivals,
             detail::lane_pump_defers_owned_ack_and_ordered_controls_until_next_service,
             detail::acknowledged_precommit_error_releases_service_and_preserves_pumped_arrivals,
             detail::blocked_tool_retries_do_not_make_fresh_service_immediately_due,

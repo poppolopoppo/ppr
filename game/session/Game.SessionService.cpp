@@ -317,6 +317,24 @@ namespace pP::game {
     // ------------------------------------------------------------------
 
     namespace {
+        [[nodiscard]] bool isAcknowledgment(const SessionDelivery &delivery) noexcept {
+            return std::holds_alternative<RenderFrameResult>(delivery) or
+                   std::holds_alternative<GridWorldResult>(delivery);
+        }
+
+        void extractAcknowledgments(
+            Array<SessionDelivery> &inbox, const std::size_t first, Array<SessionDelivery> &out) {
+            auto current = inbox.begin() + static_cast<std::ptrdiff_t>(first);
+            while (current != inbox.end()) {
+                if (isAcknowledgment(*current)) {
+                    out.push_back(std::move(*current));
+                    current = inbox.erase(current);
+                } else {
+                    ++current;
+                }
+            }
+        }
+
         /// Retry identity is exact: a re-issued order updates only the same
         /// blocked gesture, so distinct orders keep their own budget.
         [[nodiscard]] bool sameToolOrder(const SessionToolOrder &left, const SessionToolOrder &right) noexcept {
@@ -352,9 +370,7 @@ namespace pP::game {
     }
 
     std::error_code SessionService::post(SessionDelivery delivery) {
-        const bool acknowledgment = std::holds_alternative<RenderFrameResult>(delivery) or
-                                    std::holds_alternative<GridWorldResult>(delivery);
-        if (not m_receiver_open or (not m_controls_open and not acknowledgment)) {
+        if (not m_receiver_open or (not m_controls_open and not isAcknowledgment(delivery))) {
             // Teardown closes admission before the lane and world-completion
             // hooks deliver their final acknowledgments. Cancellation is the
             // expected outcome there, so return it without an error-severity
@@ -434,29 +450,11 @@ namespace pP::game {
 
     bool SessionService::acknowledgmentsPending() const noexcept {
         return m_close.load(std::memory_order_acquire) == ECloseState::pending or
-               std::ranges::any_of(m_pending, [](const SessionDelivery &delivery) {
-                   return std::holds_alternative<RenderFrameResult>(delivery) or
-                          std::holds_alternative<GridWorldResult>(delivery);
-               });
-    }
-
-    Array<SessionDelivery> SessionService::takeAcknowledgments() {
-        Array<SessionDelivery> results;
-        takeAcknowledgments(results);
-        return results;
+               std::ranges::any_of(m_pending, isAcknowledgment);
     }
 
     void SessionService::takeAcknowledgments(Array<SessionDelivery> &out) {
-        auto current = m_pending.begin();
-        while (current != m_pending.end()) {
-            if (std::holds_alternative<RenderFrameResult>(*current) or
-                std::holds_alternative<GridWorldResult>(*current)) {
-                out.push_back(std::move(*current));
-                current = m_pending.erase(current);
-            } else {
-                ++current;
-            }
-        }
+        extractAcknowledgments(m_pending, 0u, out);
     }
 
     void SessionService::provisionInbox(const std::size_t count) {
@@ -482,10 +480,7 @@ namespace pP::game {
         m_close.store(ECloseState::stopped, std::memory_order_release);
         m_retries.clear();
         m_expired.clear();
-        std::erase_if(m_pending, [](const SessionDelivery &delivery) {
-            return not std::holds_alternative<RenderFrameResult>(delivery) and
-                   not std::holds_alternative<GridWorldResult>(delivery);
-        });
+        std::erase_if(m_pending, std::not_fn(isAcknowledgment));
     }
 
     std::error_code SessionService::close() {
@@ -541,20 +536,24 @@ namespace pP::game {
         return not exclusive and (m_service.pending() or retained_ready) ? std::optional{TimePoint{}} : scheduled;
     }
 
-    void GameSession::collectAcknowledgments() {
-        auto &acknowledgments = m_frame_acknowledgments;
-        m_service.takeAcknowledgments(acknowledgments);
+    void GameSession::provisionInbox(const std::size_t count) {
+        m_frame_acknowledgments.reserve(count);
+        m_service.provisionInbox(count);
+    }
 
-        auto current = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor);
-        while (current != m_retained_deliveries.end()) {
-            if (std::holds_alternative<RenderFrameResult>(*current) or
-                std::holds_alternative<GridWorldResult>(*current)) {
-                acknowledgments.push_back(std::move(*current));
-                current = m_retained_deliveries.erase(current);
-            } else {
-                ++current;
-            }
+    std::error_code GameSession::settleAcknowledgments(
+        const std23::function_ref<std::error_code(const SessionDelivery &)> apply) {
+        PPR_DEFER {
+            m_frame_acknowledgments.clear();
+        };
+
+        m_service.takeAcknowledgments(m_frame_acknowledgments);
+        extractAcknowledgments(m_retained_deliveries, m_delivery_cursor, m_frame_acknowledgments);
+        for (const auto &delivery: m_frame_acknowledgments) {
+            PPR_RETURN_ERROR_ON_FAIL(SessionDeliveryLog, apply(delivery));
         }
+
+        return {};
     }
 
     void GameSession::retain(Array<SessionDelivery> deliveries) {
