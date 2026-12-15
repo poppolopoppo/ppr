@@ -103,7 +103,7 @@ paired production performance remain separate executable acceptance gates.
 |---|---|---|
 | `game.colony` | `Colony.cppm/.cpp` | RAII grid ownership and generation lifecycle |
 | `game.colony.world_progress` | `WorldProgress.cppm` | Shared world-work state/stage/read-only progress vocabulary, independent of the application host |
-| `game.application:world_job` | `WorldJob.cppm/.cpp` | Asynchronous candidate preparation, cancellation, pointer publication and retirement; optional owned per-request Prepare overrides reuse the default worker/context/cleanup pipeline |
+| `game.application:world_job` | [../world/WorldJob.cppm](../world/WorldJob.cppm) / [implementation](../world/WorldJob.cpp) | Asynchronous candidate preparation, cancellation, pointer publication and retirement; optional owned per-request Prepare overrides reuse the default worker/context/cleanup pipeline |
 | `game.colony.worldgen` | `WorldGen.cppm/.cpp`, `WorldGen.Plan.cpp`, `WorldGen.LightingLab.cpp` | Authored numeric-plan preparation, fixed Lighting Lab recipe, rendered-extent admission |
 | `game.colony.worldgen_preview` | `WorldGen.Preview.cppm/.cpp`, `WorldGen.Preview.Export.cpp` | Bounded biome samples and exact crops of cached production worlds, canonical initial particles, diagnostic/source export |
 | `game.colony.worldgen_panel` | `../ui/WorldGenPanel.cppm/.cpp` | Merged authoring workspace, embedded stable-key browser, all-document property controls and preview/Start/Return/Quit intents; no I/O or renderer mutation |

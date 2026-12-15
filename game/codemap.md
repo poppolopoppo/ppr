@@ -30,7 +30,7 @@ proposing changes to rendering, simulation, or shared world state.
 ## Interactive flow
 
 1. Initialize the editor and lane-affine game matter runtime, then request a candidate session. Independent main-owner simulation service admits worker generation and publishes the CPU driver after acknowledged simulation-resource preparation; a loading presentation is telemetry, not admission permission.
-2. `Game.SimulationController.*` owns wall time, pause, step, speed changes, the next tick deadline and completed-tick measurements. Only fresh admission spends elapsed time; pending GPU completions and held slices use zero elapsed. The session settles frame acknowledgments, finishes pending physics, delivers controls, then admits due work without requiring another frame. Presentation advances platform/input/camera/UI and captures only committed owned `SimFramePacket` state. Preparation validates tick/world-generation coherence and builds owned `GridStagedFrame`; debug instances become `TriangleStagedFrame`. The UI uses client data and result-fed render diagnostics, not live worker caches.
+2. `session/Game.SimulationController.*` owns wall time, pause, step, speed changes, the next tick deadline and completed-tick measurements. Only fresh admission spends elapsed time; pending GPU completions and held slices use zero elapsed. The session settles frame acknowledgments, finishes pending physics, delivers controls, then admits due work without requiring another frame. Presentation advances platform/input/camera/UI and captures only committed owned `SimFramePacket` state. Preparation validates tick/world-generation coherence and builds owned `GridStagedFrame`; debug instances become `TriangleStagedFrame`. The UI uses client data and result-fed render diagnostics, not live worker caches.
 3. Editor render sends owned frame/pass/UI payloads to the render lane. Grid/triangle pass mutation, upload preparation, encoding and presentation run there. Inline hosts consume the same request structure without transport.
 4. `game.application:session_service` owns typed control/result delivery. The base frame-credit receiver settles immediately; game acknowledgments, UI controls and native close wait for exclusive main service through GPU publication and dependent Scene commit. FIFO controls preserve repeated toggles/steps; native close is an unordered safe-point latch. World/job stamps reject stale orders. Dropped or unapplied presentation payloads remain pending for a real later frame.
 5. Shutdown stops mutating-control admission, detaches/drains matter on the live lane, proves independent frame/control completion while retaining CPU header owners, closes the finite result receiver, drains detached worker owners, and finally delegates service/window teardown. Unknown completion fail-stops before dependent release.
@@ -61,10 +61,10 @@ changes discard measurement windows. A speed change preserves earned credit
 at the previous rate; overload reports the actual rate without changing the
 selection. `--repro-ticks` stops at the requested joint release.
 
-`GameSession` in `Game.SessionService.*` owns the active and retiring
+`GameSession` in `session/Game.SessionService.*` owns the active and retiring
 drivers, matter runtime and delivery queues. It transfers exclusive driver
 ownership to `WorldJob` for preview, checkpoint and retirement.
-`WorldSession` in `Game.WorldSession.*` owns jobs, workshop restoration,
+`WorldSession` in `world/Game.WorldSession.*` owns jobs, workshop restoration,
 transition policy, command admission and acknowledgment identity,
 the shared game/workshop upload sequence (`WorldUpload`), and the
 generation-scoped acknowledgments collected while the worker holds the
@@ -103,7 +103,7 @@ which stages bodies, paths and grid outlines. Resetting sample history
 preserves actor resources and pending uploads across world replacement.
 
 Display settings pace the client. A joint release stages one replaceable
-grid/actor snapshot before the next tick. `Game.Presentation.*` hands it
+grid/actor snapshot before the next tick. `session/Game.Presentation.*` hands it
 off at most once while that tick works on separate particle buffers. The
 lane checks the exact writer and source at enqueue and claim. The solver
 publishes on that same lane, retiring old world offers until main releases
@@ -166,7 +166,7 @@ See [colony/codemap.md](colony/codemap.md) for the `game.colony.*` modules. Sim 
 
 ## Build and tests
 
-`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and thin `main.cpp`. The game and tests share the partitions listed in `Game.Application.cppm`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `Game.SessionService.Tests.cpp` exercises the production inbox through a real render-lane wait pump and stale tool delivery. `colony/Content.Pack.Tests.cpp` checks workshop discard authorization against a changed draft revision. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
+`CMakeLists.txt` registers the colony modules including `game.colony.matter`, plus `game.config`, `game.display`, `game.display_exercise`, `game.profile_capture`, `game.application` and thin `main.cpp`. The game and tests share the partitions listed in `Game.Application.cppm`. `app.game` links core/app/math/shader/rhi/sim publicly and physics/matter privately. `session/Game.SessionService.Tests.cpp` exercises the production inbox through a real render-lane wait pump and stale tool delivery. `world/WorldJob.Tests.cpp` covers candidate cancellation, frozen capture and retirement in `world/WorldJob.*`. `colony/Content.Pack.Tests.cpp` checks workshop discard authorization against a changed draft revision. Every explicit executable build stages shaders, textures and meshes when present through the independent `app.game.assets` prerequisite. Asset edits, additions and missing deployment files do not require relinking; files removed from source are pruned from deployment.
 
 The game build registers `game.tests`, the split `game.tests.worldgen_preview`
 entry, the bounded `game.tests.lighting_lab` entry, three independently locked GPU lifecycle entries
@@ -291,7 +291,7 @@ including explicit use of retired options on the command line.
 
 ## Joint world transition
 
-`Game.WorldSession` owns value-only transition phases used by the real host
+`world/Game.WorldSession.*` owns value-only transition phases used by the real host
 and focused tests. Replacement snapshots/logically detaches the old driver
 before candidate GPU preparation, keeps the old Runtime owner valid through
 reversible preparation, and treats renderer activation admission as commit

@@ -14,7 +14,7 @@ import game.colony.content;
 import game.colony.worldgen;
 import std;
 
-#include "Colony.AuthoredFixture.Tests.h"
+#include "../colony/Colony.AuthoredFixture.Tests.h"
 
 namespace pP::game::tests::detail::world_job {
     // ------------------------------------------------------------------

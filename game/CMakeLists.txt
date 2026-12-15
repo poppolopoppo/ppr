@@ -37,10 +37,10 @@ set(game_shared_modules
     ui/Game.UI.cppm
     ui/Game.UI.Model.cppm
     Game.Application.cppm
-    Game.SessionService.cppm
-    Game.Presentation.cppm
-    Game.SimulationController.cppm
-    Game.WorldSession.cppm
+    session/Game.SessionService.cppm
+    session/Game.Presentation.cppm
+    session/Game.SimulationController.cppm
+    world/Game.WorldSession.cppm
     Game.Diagnostics.cppm
     Game.Tools.cppm
     Game.WorkshopDocuments.cppm
@@ -68,7 +68,7 @@ set(game_shared_modules
     colony/WorldGen.Preview.cppm
     ui/WorldGenPanel.cppm
     colony/WorldProgress.cppm
-    colony/WorldJob.cppm
+    world/WorldJob.cppm
     Game.Config.cppm
     Game.Display.cppm
     Game.DisplayExercise.cppm
@@ -78,16 +78,16 @@ set(game_shared_modules
 set(game_shared_sources
     ui/Game.UI.cpp
     ui/Game.UI.Model.cpp
-    Game.Presentation.cpp
-    Game.SimulationController.cpp
-    Game.WorldSession.cpp
+    session/Game.Presentation.cpp
+    session/Game.SimulationController.cpp
+    world/Game.WorldSession.cpp
     Game.Diagnostics.cpp
     Game.Tools.cpp
     Game.WorkshopDocuments.cpp
     Game.WorldAcceptance.cpp
     Game.DisplaySession.cpp
     Game.TerrainExercise.cpp
-    Game.SessionService.cpp
+    session/Game.SessionService.cpp
     Game.WorldgenWorkshop.cpp
     colony/Agents.cpp
     ui/AssetBrowserPanel.cpp
@@ -123,7 +123,7 @@ set(game_shared_sources
     colony/WorldGen.Preview.cpp
     colony/WorldGen.Preview.Export.cpp
     ui/WorldGenPanel.cpp
-    colony/WorldJob.cpp
+    world/WorldJob.cpp
     Game.Config.cpp
     Game.Display.cpp
     Game.DisplayExercise.cpp
@@ -217,7 +217,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             Game.DisplayExercise.Tests.cpp
             Game.ProfileCapture.Tests.cpp
             Game.Tests.cpp
-            Game.SessionService.Tests.cpp
+            session/Game.SessionService.Tests.cpp
             Game.Config.Tests.cpp
             Game.Display.Tests.cpp
             ui/AssetBrowserPanel.Tests.cpp
@@ -236,7 +236,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
             colony/Colony.AuthoredFixture.Tests.h
             colony/WorldGen.Preview.Tests.cpp
             colony/WorldGen.LightingLab.Tests.cpp
-            colony/WorldJob.Tests.cpp
+            world/WorldJob.Tests.cpp
             colony/Movement.Tests.cpp
     )
 
