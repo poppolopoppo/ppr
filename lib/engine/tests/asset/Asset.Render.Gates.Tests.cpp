@@ -42,6 +42,7 @@ namespace pP::tests::detail {
         PPR_DEFINE_LOG_CATEGORY(GridMaterialGate, info, none)
 
         struct GateEditorApp : ApplicationEditor {
+            TrianglePass::TriangleStagedFrame m_box{};
             std::optional<RenderFrameResult> m_last_capture_result{};
             std::shared_ptr<const SurfaceFramePixels> m_capture{};
             std::error_code m_capture_error{};
@@ -69,10 +70,25 @@ namespace pP::tests::detail {
             }
             [[nodiscard]] std::error_code tick(const TimeSpan dt) {
                 PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, serviceControls_());
-                return ApplicationEditor::update(dt);
+                PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, ApplicationEditor::update(dt));
+                submitTriangleStage(m_box);
+                return {};
             }
             [[nodiscard]] std::error_code draw() {
                 return ApplicationEditor::render();
+            }
+
+            void releaseBox(const TrianglePass::UploadedScene &uploaded) {
+                // This fixture disables the lane. Revoke retained inputs on the
+                // inline owner and prove completion before releasing the receipt.
+                m_box.m_instances.clear();
+                getGridPass().invalidateReleasedScene();
+                getTrianglePass().invalidateSceneActors();
+                getPostProcessPassForTest().invalidateRetainedPicture();
+
+                PPR_TEST_ASSERT(not getRenderer().waitOnHost());
+                getTrianglePass().clearInstances();
+                PPR_TEST_ASSERT(not getTrianglePass().releaseScene(uploaded));
             }
 
             [[nodiscard]] std::error_code rearmCapture() {
@@ -336,33 +352,40 @@ namespace pP::tests::detail {
             return dist;
         }
 
-        // §7 submission mirror for tests that drive the pass directly: one
-        // instance per (scene instance, prim) with the node world matrix,
-        // joined through the shared mesh-major table.
-        [[nodiscard]] std::error_code submitScene_(
-            TrianglePass &pass, const mesh::SceneAsset &scene, const TrianglePass::UploadedScene &uploaded) {
-            pass.clearInstances();
+        // Build the same instance payload for direct and editor-driven draws.
+        [[nodiscard]] TrianglePass::TriangleStagedFrame sceneStage_(
+            const mesh::SceneAsset &scene, const TrianglePass::UploadedScene &uploaded) {
+            TrianglePass::TriangleStagedFrame stage{};
             for (const mesh::SceneInstance &instance: scene.m_instances) {
                 const std::size_t mesh_index = static_cast<std::size_t>(*instance.m_mesh);
                 const std::size_t node_index = static_cast<std::size_t>(*instance.m_node);
-                if (mesh_index >= scene.m_meshes.size() or node_index >= scene.m_nodes.size()) {
-                    return std::make_error_code(std::errc::invalid_argument);
-                }
+                PPR_TEST_ASSERT(mesh_index < scene.m_meshes.size() and node_index < scene.m_nodes.size());
+
                 const float4x4 world = scene.m_nodes[node_index].m_world.toMatrix();
                 for (std::size_t prim_slot = 0u; prim_slot < scene.m_meshes[mesh_index].m_primitives.size();
                     ++prim_slot) {
-                    Expected<TrianglePass::JoinedInstancePrim> joined = TrianglePass::joinInstancePrim(
-                        scene, uploaded, instance, prim_slot);
-                    if (not joined.has_value()) {
-                        return joined.error();
-                    }
-                    if (const std::error_code submit_err = pass.submitInstance(
-                            joined->m_bag, joined->m_material, world)) {
-                        return submit_err;
-                    }
+                    const auto joined = TrianglePass::joinInstancePrim(scene, uploaded, instance, prim_slot);
+                    PPR_TEST_ASSERT(joined.has_value());
+                    stage.m_instances.push_back(
+                        TrianglePass::SubmittedInstance{
+                            .m_bag = joined->m_bag, .m_material = joined->m_material, .m_model = world});
                 }
             }
-            return default_value_v;
+
+            return stage;
+        }
+
+        [[nodiscard]] TrianglePass::UploadedScene uploadBox_(TrianglePass &pass, const mesh::SceneAsset &scene) {
+            PPR_TEST_ASSERT(scene.m_meshes.size() == 1u and not scene.m_instances.empty());
+            PPR_TEST_ASSERT(scene.m_images.size() == 1u and scene.m_images.front().m_is_file);
+            const auto decoded = decodeFilePng(scene.m_images.front().m_rel_path);
+            PPR_TEST_ASSERT(decoded.has_value());
+
+            Array<image::ImageAsset> images{};
+            images.push_back(*decoded);
+            auto uploaded = pass.uploadScene(scene, images);
+            PPR_TEST_ASSERT(uploaded.has_value());
+            return std::move(*uploaded);
         }
 
         void checkTexturedBox_(const GatePixels &pixels) {
@@ -412,17 +435,9 @@ namespace pP::tests::detail {
 
             const Expected<mesh::SceneAsset> scene = mesh::importAndConvert(gateMeshDir(), "textured_box.gltf");
             PPR_TEST_ASSERT(scene.has_value());
-            PPR_TEST_ASSERT(scene->m_meshes.size() == 1u);
-            PPR_TEST_ASSERT(not scene->m_instances.empty());
-            const Expected<image::ImageAsset> decoded = decodeFilePng("textured_box.png");
-            PPR_TEST_ASSERT(decoded.has_value());
-
-            Array<image::ImageAsset> images{};
-            images.push_back(*decoded);
-            const Expected<TrianglePass::UploadedScene> uploaded = pass.uploadScene(*scene, images);
-            PPR_TEST_ASSERT(uploaded.has_value());
+            const auto uploaded = uploadBox_(pass, *scene);
             PPR_TEST_ASSERT(pass.textureCache().descriptorBuffer() != nullptr);
-            PPR_TEST_ASSERT(not submitScene_(pass, *scene, *uploaded));
+            PPR_TEST_ASSERT(not pass.applyStagedFrame(sceneStage_(*scene, uploaded)));
 
             const mesh::StaticMeshAsset &mesh_asset = scene->m_meshes.front();
             const float3 center = mesh_asset.m_bounds.center();
@@ -444,7 +459,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(pixels.has_value());
             checkTexturedBox_(*pixels);
 
-            PPR_TEST_ASSERT(not pass.releaseScene(*uploaded));
+            PPR_TEST_ASSERT(not pass.releaseScene(uploaded));
         };
 
         PPR_UNIT_TEST (triangle_depth_occlusion_gate) {
@@ -597,7 +612,7 @@ namespace pP::tests::detail {
             PPR_DEFER {
                 PPR_TEST_ASSERT(not pass.releaseScene(*uploaded));
             };
-            PPR_TEST_ASSERT(not submitScene_(pass, scene, *uploaded));
+            PPR_TEST_ASSERT(not pass.applyStagedFrame(sceneStage_(scene, *uploaded)));
 
             const mesh::StaticMeshAsset &box = scene.m_meshes.front();
             const float3 center = box.m_bounds.center();
@@ -5890,8 +5905,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(not renderer->waitOnHost());
         };
 
-        // §7 editor flow end to end: boot editor, loadScene, per-frame submit
-        // via update, render the pass offscreen, release on unload/teardown.
+        // Drive the editor as a client: stage the box each tick, verify replay
+        // and capture, then release on the inline cache owner before teardown.
         PPR_UNIT_TEST (editor_scene_flow) {
             constexpr u32 particle_material = 1u;
             constexpr auto frame_delta = std::chrono::milliseconds{16};
@@ -5962,7 +5977,10 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(geometry->m_framebuffer_size.x % 64 != 0);
             }
 
-            PPR_TEST_ASSERT(not test_app.loadScene(gateMeshDir(), "textured_box.gltf"));
+            const auto bounds_scene = mesh::importAndConvert(gateMeshDir(), "textured_box.gltf");
+            PPR_TEST_ASSERT(bounds_scene.has_value());
+            const auto uploaded = uploadBox_(test_app.getTrianglePass(), *bounds_scene);
+            test_app.m_box = sceneStage_(*bounds_scene, uploaded);
             PPR_TEST_ASSERT(not test_app.tick(frame_delta));
 
             const auto rhi = test_app.getServices().get<IRhiService>();
@@ -6033,10 +6051,6 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             // Only a consumed editor draw replays the staged instances. Reframe
             // that same geometry from the lit side for the calibrated box gate.
-            const Expected<mesh::SceneAsset> bounds_scene = mesh::importAndConvert(gateMeshDir(), "textured_box.gltf");
-            PPR_TEST_ASSERT(bounds_scene.has_value());
-            PPR_TEST_ASSERT(bounds_scene->m_meshes.size() == 1u);
-
             const float3 box_center = bounds_scene->m_meshes.front().m_bounds.center();
             const float3 box_size = bounds_scene->m_meshes.front().m_bounds.size();
             const float box_max = std::max({box_size.x, box_size.y, box_size.z});
@@ -6456,7 +6470,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(test_app.m_capture_attempts == 2u and test_app.m_capture == second_capture);
             test_app.m_capture.reset();
 
-            PPR_TEST_ASSERT(not test_app.unloadScene());
+            test_app.releaseBox(uploaded);
+
             // Release the device ref BEFORE teardown: the render target holds a
             // DeviceChild ref and RHI destroy asserts on live children (same
             // contract as the frame-fence EditorShutdownHarness).
