@@ -12,6 +12,23 @@ namespace pP::game {
     PPR_DEFINE_LOG_CATEGORY(WorldAcceptanceLog, info, none)
 
     // ------------------------------------------------------------------
+    // Repro source lifetime
+    // ------------------------------------------------------------------
+
+    std::error_code ReproTarget::checkSource(const colony::ColonyDriver *const driver, const TimePoint now) const {
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldAcceptanceLog, now < m_deadline ? std::error_code{} : std::make_error_code(std::errc::timed_out));
+
+        const bool current = driver and
+                             driver->releasedBoundary() == m_boundary and
+                             driver->worldGeneration() == m_particles.m_world.m_world_generation and
+                             driver->tickCount() == m_particles.m_joint_tick;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldAcceptanceLog, current ? std::error_code{} : std::make_error_code(std::errc::operation_canceled));
+        return {};
+    }
+
+    // ------------------------------------------------------------------
     // Joint world generation and presentation acceptance
     // ------------------------------------------------------------------
 

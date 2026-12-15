@@ -43,7 +43,8 @@ namespace demo {
 
     static_assert(sizeof(LiveMatterHeader) == 40u);
 
-    [[nodiscard]] Expected<bool> pinReproTarget(game::GameAutomation &automation, const colony::ColonyDriver &driver) {
+    [[nodiscard]] Expected<bool> pinReproTarget(
+        game::GameAutomation &automation, const colony::ColonyDriver &driver, const TimePoint now) {
         if (not automation.m_repro_ticks or
             automation.m_repro_target or
             driver.tickCount() < *automation.m_repro_ticks) {
@@ -66,46 +67,13 @@ namespace demo {
                       : std::make_error_code(std::errc::state_not_recoverable));
 
         automation.m_repro_target = game::ReproTarget{
-            *boundary, {view->m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick}};
+            *boundary, {view->m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick},
+            now + std::chrono::seconds{8}};
         return true;
     }
 
-    [[nodiscard]] std::error_code writeReproCapture(
-        const std::filesystem::path &path, const RenderFrameResult &frame, const game::ReproTarget &target,
-        const colony::ColonyDriver *const driver) {
-        PPR_RETURN_ERROR_ON_FAIL(
-            Demo, frame.m_world_boundary == target.m_boundary and frame.m_presented_particles == target.m_particles
-                      ? std::error_code{}
-                      : std::make_error_code(std::errc::state_not_recoverable));
-
-        auto sidecar = path;
-        sidecar.replace_extension(".pprbasin");
-        PPR_RETURN_ERROR_ON_FAIL(
-            Demo, sidecar != path ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
-
-        // Both destinations are evidence. Exclusive creation also rejects aliases
-        // through a pre-existing hard link or symlink before truncating either.
-        PPR_RETURN_ERROR_ON_FAIL(Demo, writeSurfacePng(*frame.m_surface_pixels, path, ESurfacePngWriteMode::exclusive));
-
-        const auto &particles = target.m_particles;
-        PPR_RETURN_ERROR_ON_FAIL(
-            Demo, driver and
-                          driver->releasedBoundary() == target.m_boundary and
-                          driver->worldGeneration() == particles.m_world.m_world_generation and
-                          driver->particleSnapshotTick() == particles.m_joint_tick
-                      ? std::error_code{}
-                      : std::make_error_code(std::errc::operation_canceled));
-
-        const auto *const snapshot = driver->matterState();
-        const colony::MatterIdentity identity{
-            particles.m_world.m_world_generation, particles.m_publication, particles.m_terrain_revision};
-        PPR_RETURN_ERROR_ON_FAIL(
-            Demo,
-            snapshot and snapshot->m_identity == identity and snapshot->m_particles.size() == snapshot->m_records.size()
-                ? std::error_code{}
-                : std::make_error_code(std::errc::state_not_recoverable));
-
-        const auto &state = *snapshot;
+    [[nodiscard]] static std::error_code writeReproSidecar(
+        const std::filesystem::path &sidecar, const colony::MatterState &state) {
         const LiveMatterHeader header{
             .m_gpu_count = static_cast<u32>(state.m_particles.size()),
             .m_record_count = static_cast<u32>(state.m_records.size()),
@@ -144,6 +112,59 @@ namespace demo {
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Demo, error);
+        }
+
+        return {};
+    }
+
+    [[nodiscard]] std::error_code writeReproCapture(
+        const std::filesystem::path &path, const RenderFrameResult &frame, const game::ReproTarget &target,
+        const colony::ColonyDriver *const driver, const ITimerClock &clock) {
+        const auto &particles = target.m_particles;
+        const auto failure = [&](const char *const stage, const std::error_code error) {
+            PPR_LOG(
+                Demo, error, "repro capture failed",
+                {{"stage", stage}, {"tick", particles.m_joint_tick}, {"publication", particles.m_publication},
+                    {"world", particles.m_world.m_world_generation}, {"error", error.message()}});
+            return error;
+        };
+
+        if (const auto error = target.checkSource(driver, clock.now())) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("source", error));
+        }
+
+        if (frame.m_world_boundary != target.m_boundary or frame.m_presented_particles != particles) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, failure("presentation", std::make_error_code(std::errc::state_not_recoverable)));
+        }
+
+        const auto *const snapshot = driver->matterState();
+        const colony::MatterIdentity identity{
+            particles.m_world.m_world_generation, particles.m_publication, particles.m_terrain_revision};
+        if (not snapshot or
+            snapshot->m_identity != identity or
+            driver->particleSnapshotTick() != particles.m_joint_tick or
+            snapshot->m_particles.size() != snapshot->m_records.size()) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("snapshot", std::make_error_code(std::errc::state_not_recoverable)));
+        }
+
+        auto sidecar = path;
+        sidecar.replace_extension(".pprbasin");
+        if (sidecar == path) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("alias", std::make_error_code(std::errc::invalid_argument)));
+        }
+
+        // Exclusive creation rejects pre-existing aliases, including hard links.
+        if (const auto error = writeSurfacePng(*frame.m_surface_pixels, path, ESurfacePngWriteMode::exclusive)) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("png", error));
+        }
+
+        if (const auto error = writeReproSidecar(sidecar, *snapshot)) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("sidecar", error));
+        }
+
+        if (clock.now() >= target.m_deadline) {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, failure("deadline", std::make_error_code(std::errc::timed_out)));
         }
 
         return {};

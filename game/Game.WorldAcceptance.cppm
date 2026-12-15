@@ -20,6 +20,9 @@ namespace pP::game {
     struct ReproTarget {
         WorldBoundary m_boundary{};
         GridParticlePresentationIdentity m_particles{};
+        TimePoint m_deadline{};
+
+        [[nodiscard]] std::error_code checkSource(const colony::ColonyDriver *driver, TimePoint now) const;
     };
 }
 

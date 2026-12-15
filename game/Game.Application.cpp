@@ -53,10 +53,11 @@ namespace demo {
     // ------------------------------------------------------------------
 
     [[nodiscard]] int runWorldgenValidation(const game::GameSettings &settings);
-    [[nodiscard]] Expected<bool> pinReproTarget(game::GameAutomation &automation, const colony::ColonyDriver &driver);
+    [[nodiscard]] Expected<bool> pinReproTarget(
+        game::GameAutomation &automation, const colony::ColonyDriver &driver, TimePoint now);
     [[nodiscard]] std::error_code writeReproCapture(
         const std::filesystem::path &path, const RenderFrameResult &frame, const game::ReproTarget &target,
-        const colony::ColonyDriver *driver);
+        const colony::ColonyDriver *driver, const ITimerClock &clock);
 
     // ------------------------------------------------------------------
     // interactive editor
@@ -4312,7 +4313,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code advancePlayableWorld_(const TimePoint now) {
-            const auto pinned = pinReproTarget(m_automation, *m_session.driver());
+            const auto pinned = pinReproTarget(m_automation, *m_session.driver(), now);
             PPR_RETURN_ERROR_ON_FAIL(Demo, pinned);
             if (*pinned) {
                 m_session.driver()->setPaused(true);
@@ -4342,6 +4343,11 @@ namespace demo {
             if (m_diagnostics.m_inspection_capture_requested and
                 not m_session.driver()->physicsPending() and
                 not m_session.driver()->editPending()) {
+                if (m_automation.m_repro_target and m_diagnostics.m_capture_frame_path) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        Demo, m_automation.m_repro_target->checkSource(m_session.driver(), m_observation_clock->now()));
+                }
+
                 const auto captured = m_session.driver()->advanceMatterSnapshot();
                 PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
                 if (*captured) {
@@ -4789,8 +4795,6 @@ namespace demo {
                 return;
             }
 
-            m_diagnostics.m_capture_frame_complete.store(true, std::memory_order_release);
-
             std::error_code capture_error = result.m_surface_capture_error;
             if (not capture_error and
                 (not result.m_presented or result.m_dropped or result.m_error or not result.m_surface_pixels)) {
@@ -4799,15 +4803,18 @@ namespace demo {
 
             if (not capture_error) {
                 const auto &path = *m_diagnostics.m_capture_frame_path;
-                capture_error = m_automation.m_repro_target
-                                    ? writeReproCapture(path, result, *m_automation.m_repro_target, m_session.driver())
-                                    : writeSurfacePng(*result.m_surface_pixels, path);
+                capture_error = m_automation.m_repro_target ? writeReproCapture(
+                                                                  path, result, *m_automation.m_repro_target,
+                                                                  m_session.driver(), *m_observation_clock)
+                                                            : writeSurfacePng(*result.m_surface_pixels, path);
             }
 
+            m_diagnostics.m_capture_frame_complete.store(true, std::memory_order_release);
             if (capture_error) {
                 PPR_LOG(
                     Demo, error, "final frame capture failed",
-                    {{"frame", result.m_frame_id}, {"error", capture_error.message()}});
+                    {{"frame", result.m_frame_id}, {"path", m_diagnostics.m_capture_frame_path->string()},
+                        {"error", capture_error.message()}});
             } else {
                 PPR_LOG(
                     Demo, info, "final frame captured",
