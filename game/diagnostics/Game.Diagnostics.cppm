@@ -147,6 +147,10 @@ namespace pP::game {
     // Runtime observations and capture ownership
     // ------------------------------------------------------------------
 
+    /// Only a matching attempted readback consumes an automated capture.
+    [[nodiscard]] std::optional<std::error_code> takeFrameCapture(
+        std::optional<u64> &sequence, const RenderFrameResult &frame) noexcept;
+
     struct GameDiagnostics {
         struct PendingScreenshot {
             std::filesystem::path m_destination{};
@@ -170,10 +174,18 @@ namespace pP::game {
         bool m_worldgen_report{};
         bool m_profile_backend_noted{};
         bool m_screenshot_failed{};
-        bool m_capture_exit_pending{};
         std::atomic<bool> m_capture_frame_complete{};
-        mutable std::atomic<bool> m_capture_deferred{};
         bool m_inspection_capture_requested{};
+
+        [[nodiscard]] bool capturePending() const noexcept {
+            return m_screenshot or m_capture_frame_sequence;
+        }
+        [[nodiscard]] bool deferCaptureExit() const noexcept;
+        [[nodiscard]] bool takeCaptureRequest() noexcept {
+            return m_capture_deferred.exchange(false, std::memory_order_acq_rel) and
+                   not m_capture_frame_sequence and
+                   not m_capture_frame_complete.load(std::memory_order_acquire);
+        }
 
         struct SdkResult {
             ProfileCaptureSdkStatus m_status{};
@@ -191,6 +203,7 @@ namespace pP::game {
         }
 
     private:
+        mutable std::atomic<bool> m_capture_deferred{};
         SdkResult m_sdk_result{};
         std::unique_ptr<RenderLaneOperation> m_sdk_work{};
         std::optional<RenderLaneOperationTicket> m_sdk_ticket{};

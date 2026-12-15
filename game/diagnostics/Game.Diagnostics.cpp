@@ -731,6 +731,34 @@ namespace pP::game {
     }
 
     // ------------------------------------------------------------------
+    // Automated frame capture
+    // ------------------------------------------------------------------
+
+    std::optional<std::error_code> takeFrameCapture(
+        std::optional<u64> &sequence, const RenderFrameResult &frame) noexcept {
+        if (not sequence or not frame.m_surface_capture_attempted or frame.m_surface_capture_sequence != sequence) {
+            return std::nullopt;
+        }
+
+        sequence.reset();
+        if (frame.m_surface_capture_error) {
+            return frame.m_surface_capture_error;
+        }
+        if (not frame.m_presented or frame.m_dropped or frame.m_error or not frame.m_surface_pixels) {
+            return std::make_error_code(std::errc::state_not_recoverable);
+        }
+        return std::error_code{};
+    }
+
+    bool GameDiagnostics::deferCaptureExit() const noexcept {
+        if (not m_capture_frame_path or m_capture_frame_complete.load(std::memory_order_acquire)) {
+            return false;
+        }
+        m_capture_deferred.store(true, std::memory_order_release);
+        return true;
+    }
+
+    // ------------------------------------------------------------------
     // Profile SDK admission and completion
     // ------------------------------------------------------------------
 

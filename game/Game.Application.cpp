@@ -3642,8 +3642,7 @@ namespace demo {
             return uncappedPresentation_() and
                    not requiresExactSample_(driver) and
                    not m_presentation.requiresRefresh() and
-                   not m_diagnostics.m_screenshot and
-                   not m_diagnostics.m_capture_exit_pending;
+                   not m_diagnostics.capturePending();
         }
 
         [[nodiscard]] std::error_code applySessionDelivery_(
@@ -3759,9 +3758,7 @@ namespace demo {
             // A pending capture owns the next update: defer the exit so one
             // more interactive frame can be presented and written, then the
             // settled capture requests the real exit.
-            if (m_diagnostics.m_capture_frame_path and
-                not m_diagnostics.m_capture_frame_complete.load(std::memory_order_acquire)) {
-                m_diagnostics.m_capture_deferred.store(true, std::memory_order_release);
+            if (m_diagnostics.deferCaptureExit()) {
                 return true;
             }
             if (not m_defer_close.load(std::memory_order_acquire)) {
@@ -3887,7 +3884,7 @@ namespace demo {
         // ------------------------------------------------------------------
 
         [[nodiscard]] ui::EScreenshotState screenshotStatus_() const noexcept {
-            if (m_diagnostics.m_screenshot or m_diagnostics.m_capture_exit_pending) {
+            if (m_diagnostics.capturePending()) {
                 return ui::EScreenshotState::pending;
             }
             // Automated capture modes reserve the same one-shot admission.
@@ -3978,10 +3975,6 @@ namespace demo {
         /// owns the pending bit and the sequence; this side only remembers the
         /// sequence it must settle.
         [[nodiscard]] std::error_code armCaptureFrame_() {
-            if (m_diagnostics.m_capture_frame_sequence) {
-                return {};
-            }
-
             if (m_automation.m_repro_ticks and colony::isLightingLabProfile(m_world.m_worldgen_profile)) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     Demo, m_automation.m_repro_target and not m_diagnostics.m_inspection_capture_requested
@@ -3997,22 +3990,14 @@ namespace demo {
         /// Writes the captured frame and finishes a deferred exit. Runs on
         /// main; the result is the session-delivered copy of the lane frame.
         void settleCaptureFrame_(const RenderFrameResult &result) {
-            if (not m_diagnostics.m_capture_frame_path or
-                m_diagnostics.m_capture_frame_complete.load(std::memory_order_acquire) or
-                not m_diagnostics.m_capture_frame_sequence or
-                not result.m_surface_capture_attempted or
-                result.m_surface_capture_sequence != m_diagnostics.m_capture_frame_sequence) {
+            const auto capture = game::takeFrameCapture(m_diagnostics.m_capture_frame_sequence, result);
+            if (not capture) {
                 return;
             }
 
-            std::error_code capture_error = result.m_surface_capture_error;
-            if (not capture_error and
-                (not result.m_presented or result.m_dropped or result.m_error or not result.m_surface_pixels)) {
-                capture_error = std::make_error_code(std::errc::state_not_recoverable);
-            }
-
+            const auto &path = *m_diagnostics.m_capture_frame_path;
+            auto capture_error = *capture;
             if (not capture_error) {
-                const auto &path = *m_diagnostics.m_capture_frame_path;
                 capture_error = m_automation.m_repro_target ? writeReproCapture(
                                                                   path, result, *m_automation.m_repro_target,
                                                                   m_session.driver(), *m_observation_clock)
@@ -4023,23 +4008,16 @@ namespace demo {
             if (capture_error) {
                 PPR_LOG(
                     Demo, error, "final frame capture failed",
-                    {{"frame", result.m_frame_id}, {"path", m_diagnostics.m_capture_frame_path->string()},
-                        {"error", capture_error.message()}});
+                    {{"frame", result.m_frame_id}, {"path", path.string()}, {"error", capture_error.message()}});
             } else {
                 PPR_LOG(
                     Demo, info, "final frame captured",
-                    {{"path", m_diagnostics.m_capture_frame_path->string()}, {"frame", result.m_frame_id},
+                    {{"path", path.string()}, {"frame", result.m_frame_id},
                         {"width", result.m_surface_pixels->m_extent.x}, {"height", result.m_surface_pixels->m_extent.y},
                         {"format", rhi::getFormatInfo(result.m_surface_pixels->m_format).name}});
             }
 
-            if (std::exchange(m_diagnostics.m_capture_exit_pending, false)) {
-                if (capture_error) {
-                    requestExit(capture_error);
-                } else {
-                    requestExit();
-                }
-            }
+            requestExit(capture_error);
         }
 
         void settleGameFrame_(const RenderFrameResult &result) {
@@ -4224,13 +4202,8 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code update(const TimeSpan dt) override {
-            // A deferred graceful exit means one final frame must capture.
-            // Arm the existing one-shot request here on main; the settlement
-            // writes the file and completes the exit.
-            if (m_diagnostics.m_capture_deferred.exchange(false, std::memory_order_acq_rel) and
-                not m_diagnostics.m_capture_frame_complete.load(std::memory_order_acquire)) {
+            if (m_diagnostics.takeCaptureRequest()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, armCaptureFrame_());
-                m_diagnostics.m_capture_exit_pending = true;
             }
             setFrameCaptureEligible(not m_diagnostics.m_screenshot);
             PPR_RETURN_ERROR_ON_FAIL(Demo, advanceAcceptanceTrace_());
