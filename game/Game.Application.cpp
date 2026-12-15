@@ -2381,29 +2381,14 @@ namespace demo {
             if (not m_automation.m_display_exercise) {
                 return 1;
             }
-            const std::error_code result = m_automation.m_display_exercise->finish(cleanup_error);
-            const game::EDisplayExerciseStatus status = m_automation.m_display_exercise->status();
-            std::size_t passed = 0u;
-            std::size_t unsupported = 0u;
-            std::size_t incomplete = 0u;
-            std::size_t failed = 0u;
-            for (const game::DisplayExerciseCase &entry: m_automation.m_display_exercise->cases()) {
-                switch (entry.m_status) {
-                    case game::EDisplayExerciseStatus::passed: ++passed; break;
-                    case game::EDisplayExerciseStatus::unsupported: ++unsupported; break;
-                    case game::EDisplayExerciseStatus::incomplete:
-                    case game::EDisplayExerciseStatus::pending: ++incomplete; break;
-                    case game::EDisplayExerciseStatus::failed: ++failed; break;
-                }
-            }
-            std::println(
-                "[display-exercise] status={} passed={} failed={} unsupported={} incomplete={} report={}",
-                game::displayExerciseStatusName(status), passed, failed, unsupported, incomplete,
-                (m_automation.m_display_exercise->output() / "display-exercise.json").string());
+
+            auto &exercise = *m_automation.m_display_exercise;
+            const auto result = exercise.finish(cleanup_error);
+            std::println("{}", exercise.summary());
             if (result and cleanup_error) {
                 std::cerr << "[display-exercise] cleanup: " << cleanup_error.message() << '\n';
             }
-            return game::displayExerciseExitCode(status);
+            return game::displayExerciseExitCode(exercise.status());
         }
 
         // ------------------------------------------------------------------

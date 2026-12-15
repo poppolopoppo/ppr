@@ -44,8 +44,6 @@ export namespace pP::game {
         incomplete,
     };
 
-    [[nodiscard]] std::string_view displayExerciseStatusName(EDisplayExerciseStatus status) noexcept;
-
     /// Exit mapping: 0=passed, 1=failed, 2=invalid invocation (outside this
     /// driver), 3=incomplete-or-unsupported (not a pass).
     [[nodiscard]] int displayExerciseExitCode(EDisplayExerciseStatus status) noexcept;
@@ -270,6 +268,7 @@ export namespace pP::game {
         /// persists the final atomic report. Returns the exit-mapped status as
         /// an error code (success only for a genuine pass).
         [[nodiscard]] std::error_code finish(std::error_code cleanup_error);
+        [[nodiscard]] std::string summary() const;
 
         [[nodiscard]] EDisplayExerciseStatus status() const noexcept {
             return m_status;
@@ -389,7 +388,6 @@ export namespace pP::game {
             const DisplayCapabilities &capabilities) const;
         [[nodiscard]] DisplayExerciseCase *findCase_(std::string_view id) noexcept;
         [[nodiscard]] bool cliOverrides_(std::string_view property) const;
-        void computeFinalStatus_();
 
         // ------------------------------------------------------------------
         // artifacts
@@ -401,10 +399,8 @@ export namespace pP::game {
         [[nodiscard]] static std::string jsonString_(std::string_view value);
         [[nodiscard]] static std::string jsonVector_(const int2 &value);
         [[nodiscard]] static std::string jsonGrid_(const PresentationGrid &grid);
-        [[nodiscard]] static std::string statusText_(EDisplayExerciseStatus status);
         [[nodiscard]] static std::string_view actionName_(EDisplayExerciseActionKind kind) noexcept;
-        [[nodiscard]] std::string describeRequested_(
-            const Step &step, const DisplayExerciseObservation &observed) const;
+        [[nodiscard]] static std::string describeRequested_(const DisplayExerciseAction &action);
 
         // ------------------------------------------------------------------
         // state

@@ -201,38 +201,30 @@ namespace pP::game {
         return "unknown";
     }
 
-    std::string DisplayExercise::describeRequested_(
-        const Step &step, const DisplayExerciseObservation &observed) const {
-        switch (step.m_kind) {
+    std::string DisplayExercise::describeRequested_(const DisplayExerciseAction &action) {
+        switch (action.m_kind) {
             case EDisplayExerciseActionKind::apply_display:
-            case EDisplayExerciseActionKind::invalid_draft:
+            case EDisplayExerciseActionKind::invalid_draft: {
+                const auto &draft = action.m_draft;
                 return std::format(
                     "window_mode={} monitor={} width={} height={} refresh_hz={} pacing={} cap_hz={} paced_vsync={} throttle_unfocused={}",
-                    static_cast<u32>(step.m_draft.m_window_mode), step.m_draft.m_monitor, step.m_draft.m_width,
-                    step.m_draft.m_height, step.m_draft.m_refresh_hz, static_cast<u32>(step.m_draft.m_pacing),
-                    step.m_draft.m_cap_hz, step.m_draft.m_paced_vsync, step.m_draft.m_throttle_unfocused);
+                    static_cast<u32>(draft.m_window_mode), draft.m_monitor, draft.m_width, draft.m_height,
+                    draft.m_refresh_hz, static_cast<u32>(draft.m_pacing), draft.m_cap_hz, draft.m_paced_vsync,
+                    draft.m_throttle_unfocused);
+            }
             case EDisplayExerciseActionKind::live_picture: {
-                const WorldLightDisplaySettings light = step.m_keep_world_light ? observed.m_live_world_light
-                                                                                : step.m_world_light;
-                const PixelDisplaySettings pixel = step.m_keep_pixel ? observed.m_live_pixel : step.m_pixel;
-                const PostDisplaySettings post = step.m_keep_post ? observed.m_live_post : step.m_post;
+                const auto &light = action.m_world_light;
+                const auto &pixel = action.m_pixel;
+                const auto &post = action.m_post;
+
                 return std::format(
                     "pixel_scale={} sky_hour={} diagnostic={} auto_exposure={} exposure_ev={} adaptation_tau={} ev_min={} ev_max={} bloom={} bloom_intensity={} bloom_threshold={}",
                     pixel.m_pixel_scale, light.m_sky_hour, static_cast<u32>(light.m_diagnostic), post.m_auto_exposure,
                     post.m_exposure_ev, post.m_adaptation_tau, post.m_ev_min, post.m_ev_max, post.m_bloom,
                     post.m_bloom_intensity, post.m_bloom_threshold);
             }
-            case EDisplayExerciseActionKind::capture_image: return "image=" + step.m_image;
-            case EDisplayExerciseActionKind::minimize_window:
-            case EDisplayExerciseActionKind::restore_window:
-            case EDisplayExerciseActionKind::reset_display:
-            case EDisplayExerciseActionKind::reset_live_picture:
-            case EDisplayExerciseActionKind::restore_live_baseline:
-            case EDisplayExerciseActionKind::save_display:
-            case EDisplayExerciseActionKind::reload_overlay:
-            case EDisplayExerciseActionKind::wait_suspension:
-            case EDisplayExerciseActionKind::quit: return std::string{actionName_(step.m_kind)};
-            default: return std::string{actionName_(step.m_kind)};
+            case EDisplayExerciseActionKind::capture_image: return "image=" + action.m_image;
+            default: return std::string{actionName_(action.m_kind)};
         }
     }
 
@@ -240,7 +232,7 @@ namespace pP::game {
     // status and exit mapping
     // ------------------------------------------------------------------
 
-    std::string_view displayExerciseStatusName(const EDisplayExerciseStatus status) noexcept {
+    static std::string_view displayExerciseStatusName(const EDisplayExerciseStatus status) noexcept {
         switch (status) {
             case EDisplayExerciseStatus::pending: return "pending";
             case EDisplayExerciseStatus::passed: return "passed";
@@ -249,6 +241,34 @@ namespace pP::game {
             case EDisplayExerciseStatus::incomplete: return "incomplete";
         }
         return "incomplete";
+    }
+
+    struct ExerciseCounts {
+        std::size_t m_passed{}, m_failed{}, m_unsupported{}, m_incomplete{};
+
+        [[nodiscard]] EDisplayExerciseStatus status(const std::error_code cleanup_error) const noexcept {
+            if (cleanup_error or m_failed) {
+                return EDisplayExerciseStatus::failed;
+            }
+            if (m_incomplete) {
+                return EDisplayExerciseStatus::incomplete;
+            }
+            return m_unsupported ? EDisplayExerciseStatus::unsupported : EDisplayExerciseStatus::passed;
+        }
+    };
+
+    static ExerciseCounts countCases_(const std::span<const DisplayExerciseCase> cases) noexcept {
+        ExerciseCounts counts{};
+        for (const auto &entry: cases) {
+            switch (entry.m_status) {
+                case EDisplayExerciseStatus::passed: ++counts.m_passed; break;
+                case EDisplayExerciseStatus::failed: ++counts.m_failed; break;
+                case EDisplayExerciseStatus::unsupported: ++counts.m_unsupported; break;
+                case EDisplayExerciseStatus::pending:
+                case EDisplayExerciseStatus::incomplete: ++counts.m_incomplete; break;
+            }
+        }
+        return counts;
     }
 
     int displayExerciseExitCode(const EDisplayExerciseStatus status) noexcept {
@@ -979,7 +999,8 @@ namespace pP::game {
         markUnreached_(
             cleanup_error ? withDetails("incomplete run", cleanup_error.message())
                           : std::string{"run ended before case completion"});
-        computeFinalStatus_();
+
+        m_status = countCases_(cases()).status(cleanup_error);
         writeLog_(
             std::format(
                 "finish status={} cleanup_error={}", displayExerciseStatusName(m_status),
@@ -1368,7 +1389,7 @@ namespace pP::game {
 
         if (DisplayExerciseCase *entry = findCase_(step.m_case); entry != nullptr and step.m_record_as_tested) {
             entry->m_action = std::string{actionName_(step.m_kind)};
-            entry->m_requested = describeRequested_(step, observed);
+            entry->m_requested = describeRequested_(action);
             entry->m_start_seconds = time::seconds(now >= m_begin ? now - m_begin : TimeSpan{});
             if (step.m_draft.m_width != 0u or step.m_draft.m_height != 0u) {
                 entry->m_requested_width = step.m_draft.m_width;
@@ -2192,31 +2213,6 @@ namespace pP::game {
         std::ignore = now;
     }
 
-    void DisplayExercise::computeFinalStatus_() {
-        bool has_failed = false;
-        bool has_incomplete = false;
-        bool has_unsupported = false;
-        bool has_pending = false;
-        for (const DisplayExerciseCase &entry: m_cases) {
-            switch (entry.m_status) {
-                case EDisplayExerciseStatus::failed: has_failed = true; break;
-                case EDisplayExerciseStatus::incomplete: has_incomplete = true; break;
-                case EDisplayExerciseStatus::unsupported: has_unsupported = true; break;
-                case EDisplayExerciseStatus::pending: has_pending = true; break;
-                case EDisplayExerciseStatus::passed: break;
-            }
-        }
-        if (m_cleanup_error or has_failed) {
-            m_status = EDisplayExerciseStatus::failed;
-        } else if (has_incomplete or has_pending) {
-            m_status = EDisplayExerciseStatus::incomplete;
-        } else if (has_unsupported) {
-            m_status = EDisplayExerciseStatus::unsupported;
-        } else {
-            m_status = EDisplayExerciseStatus::passed;
-        }
-    }
-
     bool DisplayExercise::cliOverrides_(const std::string_view property) const {
         for (const std::string &entry: m_cli_assignments) {
             if (entry == property) {
@@ -2263,15 +2259,19 @@ namespace pP::game {
             jsonVector_(grid.m_backing), grid.m_pixel_scale);
     }
 
-    std::string DisplayExercise::statusText_(const EDisplayExerciseStatus status) {
-        return std::string{displayExerciseStatusName(status)};
+    std::string DisplayExercise::summary() const {
+        const auto counts = countCases_(cases());
+        return std::format(
+            "[display-exercise] status={} passed={} failed={} unsupported={} incomplete={} report={}",
+            displayExerciseStatusName(m_status), counts.m_passed, counts.m_failed, counts.m_unsupported,
+            counts.m_incomplete, m_report_path.string());
     }
 
     std::string DisplayExercise::reportJson_() const {
         std::string json;
         json += std::format(
             "{{\n\"schema_version\":1,\n\"status\":{},\n\"command\":\"exercise-display\",\n",
-            jsonString_(statusText_(m_status)));
+            jsonString_(displayExerciseStatusName(m_status)));
         json += std::format(
             "\"identity\":{{\"executable\":{},\"bytes\":{},\"build\":{},\"backend\":{},\"gpu\":{},\"source_identity\":{},\"driver\":\"unavailable in RHI DeviceInfo\"}},\n",
             jsonString_(m_executable_path), m_executable_bytes, jsonString_(kBuildKind), jsonString_(m_backend),
@@ -2339,9 +2339,9 @@ namespace pP::game {
             json += std::format(
                 "{}{{\"id\":{},\"group\":{},\"description\":{},\"status\":{},\"reason\":{},\"action\":{},\"requested\":{},\"requested_logical\":[{},{}],\"observed_logical\":{},\"observed_framebuffer\":{},\"final_logical\":{},\"final_framebuffer\":{},\"fullscreen\":{},\"monitor\":{},\"refresh_hz\":{},\"ack_revision\":{},\"presented_frame\":{},\"timestamps\":{{\"start_seconds\":{:.3f},\"end_seconds\":{:.3f}}},\"presentation_grid\":{},\"history\":{{\"reset\":{},\"frame\":{},\"index\":{},\"phase\":{},\"grid\":{}}},\"trial\":{{\"armed\":{},\"kept\":{},\"seconds_left\":{:.2f}}},\"image\":{}",
                 index == 0u ? "" : ",", jsonString_(entry.m_id), jsonString_(entry.m_group),
-                jsonString_(entry.m_description), jsonString_(statusText_(entry.m_status)), jsonString_(entry.m_reason),
-                jsonString_(entry.m_action), jsonString_(entry.m_requested), entry.m_requested_width,
-                entry.m_requested_height, jsonVector_(entry.m_observed_logical),
+                jsonString_(entry.m_description), jsonString_(displayExerciseStatusName(entry.m_status)),
+                jsonString_(entry.m_reason), jsonString_(entry.m_action), jsonString_(entry.m_requested),
+                entry.m_requested_width, entry.m_requested_height, jsonVector_(entry.m_observed_logical),
                 jsonVector_(entry.m_observed_framebuffer), jsonVector_(entry.m_final_logical),
                 jsonVector_(entry.m_final_framebuffer), entry.m_fullscreen, jsonString_(entry.m_monitor),
                 entry.m_refresh_hz ? std::format("{}", *entry.m_refresh_hz) : "null", entry.m_ack_revision,
