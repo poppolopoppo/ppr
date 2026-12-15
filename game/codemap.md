@@ -67,7 +67,9 @@ request; `advanceRuntime` collects it once and only checks readiness for work
 owned by other coordinators. The session transfers exclusive driver
 ownership to `WorldJob` for preview, checkpoint and retirement. It pauses the
 driver for capture, restores its pause state on rejected admission and keeps
-it unavailable while held by a job or draining for disposal. `settleDeviceWork`
+it unavailable while held by a job or draining for disposal. `GameSession`
+resumes ordinary captures, restoring pause on checkpoint completion or preview
+settlement. Workshop returns use the world transition instead. `settleDeviceWork`
 collects pending startup, detaches active, retiring and job-held drivers, then
 collects runtime shutdown. The host supplies the native and render wait pump
 and requires proof of device quiescence before releasing presentation owners.

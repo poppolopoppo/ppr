@@ -178,7 +178,6 @@ export namespace pP::game {
         colony::MatterRuntime m_matter_runtime{};
         Array<game::SessionDelivery> m_frame_acknowledgments{};
         game::SessionService m_service{};
-        bool m_resume_matter{};
 
         /// The host supplies device dependencies synchronously. Only the session
         /// retains the resulting request, including through partial startup.
@@ -270,7 +269,15 @@ export namespace pP::game {
         void publish(colony::WorldJob &job);
         void retire(colony::WorldJob &job);
         [[nodiscard]] Expected<bool> advanceDisposal(colony::WorldJob &job);
-        void restore(colony::WorldJob &job, bool retain_presentation);
+        /// Workshop owns its own return transition. Ordinary preview retains
+        /// staging until publication; checkpoint releases it immediately.
+        void restoreWorkshop(colony::WorldJob &job);
+        void restoreCapture(colony::WorldJob &job);
+        void restoreCapturePause() noexcept;
+        [[nodiscard]] Expected<bool> advanceCaptureResume();
+        [[nodiscard]] bool runtimePending() const noexcept {
+            return m_resume_matter or m_matter_runtime.requestPending();
+        }
         [[nodiscard]] std::error_code preview(
             colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);
         [[nodiscard]] std::error_code checkpoint(
@@ -284,5 +291,6 @@ export namespace pP::game {
 
     private:
         bool m_disposing{};
+        bool m_capture_paused{}, m_resume_matter{};
     };
 }

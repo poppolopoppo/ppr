@@ -148,7 +148,6 @@ namespace demo {
             m_tools.clearControlInput();
             cancelToolGesture_();
 
-            m_world.m_pause_before_job = m_session.driver()->paused();
             const auto generation = m_session.driver()->worldGeneration();
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_session.preview(
@@ -194,7 +193,6 @@ namespace demo {
             endTerrainGesture_(game::ESessionTerrainInput::release);
             clearToolGesture_();
 
-            m_world.m_pause_before_job = m_session.driver()->paused();
             const auto generation = m_session.driver()->worldGeneration();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, std::move(*slot)));
 
@@ -431,9 +429,8 @@ namespace demo {
                 [this](const auto &command) { return submitGridWorld(command); });
         }
 
-        void resumeCapturedWorld_(const bool retain_presentation) {
-            m_session.restore(*m_world.m_job, retain_presentation);
-            m_session.m_resume_matter = not m_session.driver()->matterAttached();
+        void resumeCapturedWorld_() {
+            m_session.restoreCapture(*m_world.m_job);
             m_simulation.suspend();
 
             m_presentation.resumeGridAcks(*m_session.driver());
@@ -447,8 +444,8 @@ namespace demo {
 
                 const auto captured = m_world.m_job->view();
                 if (m_presentation.deferringGridAcks() and captured.m_state == colony::EWorldJobState::prepared) {
-                    resumeCapturedWorld_(false);
-                    m_session.driver()->setPaused(m_world.m_pause_before_job);
+                    resumeCapturedWorld_();
+                    m_session.restoreCapturePause();
                     m_world.m_modal = false;
                     if (captured.m_error) {
                         m_tools.m_notices.notice("World save was not confirmed.", captured.m_error);
@@ -494,7 +491,7 @@ namespace demo {
 
             if (m_presentation.deferringGridAcks() and
                 m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
-                resumeCapturedWorld_(true);
+                resumeCapturedWorld_();
             }
 
             if (m_world.m_preview_job and
@@ -635,7 +632,7 @@ namespace demo {
                 } else if (m_world.m_published and m_world.m_frame_presented and not view.unsuccessful()) {
                     m_world.m_modal = false;
                     if (m_world.m_preview_job) {
-                        m_session.driver()->setPaused(m_world.m_pause_before_job);
+                        m_session.restoreCapturePause();
                         m_tools.clearControlInput();
                         m_world.m_preview_job = false;
                     }
@@ -650,7 +647,7 @@ namespace demo {
                         m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview_mode;
                         m_tools.m_ui_state.m_temperature_min_k = m_world.m_committed_temperature_min_k;
                         m_tools.m_ui_state.m_temperature_max_k = m_world.m_committed_temperature_max_k;
-                        m_session.driver()->setPaused(m_world.m_pause_before_job);
+                        m_session.restoreCapturePause();
                     }
 
                     m_world.m_cancel_requested = false;
@@ -3317,7 +3314,7 @@ namespace demo {
                     m_world.m_workshop_error = m_world.m_job->view().m_error.message();
                 }
 
-                m_session.restore(*m_world.m_job, false);
+                m_session.restoreWorkshop(*m_world.m_job);
                 m_world.m_workshop_capturing = false;
 
                 // Entry requires a restorable game picture before replacing it.
@@ -3838,14 +3835,10 @@ namespace demo {
                 return {};
             }
 
-            if (m_session.m_resume_matter and m_session.driver()) {
-                auto resumed = m_session.driver()->advanceResumeMatter(m_session.m_matter_runtime);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, resumed);
-                if (not *resumed) {
-                    return {};
-                }
-
-                m_session.m_resume_matter = false;
+            const auto resumed = m_session.advanceCaptureResume();
+            PPR_RETURN_ERROR_ON_FAIL(Demo, resumed);
+            if (not *resumed) {
+                return {};
             }
 
             // An owned door must reach its coordinator below: ordinary update
@@ -3930,7 +3923,7 @@ namespace demo {
 
             if (m_world.m_job) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
-                if (m_session.m_matter_runtime.requestPending() or m_session.m_resume_matter) {
+                if (m_session.runtimePending()) {
                     m_tools.clearControlInput();
                     m_simulation.suspend();
                     return {};

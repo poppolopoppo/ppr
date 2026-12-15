@@ -474,12 +474,35 @@ namespace pP::game::tests::detail::world_job {
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::prepared);
         PPR_TEST_ASSERT(job.view().m_error == std::errc::operation_canceled);
 
-        session.restore(job, false);
+        session.restoreWorkshop(job);
         PPR_TEST_ASSERT(session.driverReady() and session.driver() == owner and owner->paused());
+        PPR_TEST_ASSERT(not session.runtimePending());
+        const auto ready = session.advanceCaptureResume();
+        PPR_TEST_ASSERT(ready and *ready);
         settle(job);
+
+        owner->setPaused(false);
+        PPR_TEST_ASSERT(not session.preview(job, EGridDiagnosticMode::biome, 200.0f, 400.0f));
+        job.cancel();
+        PPR_TEST_ASSERT(not job.update(true));
+        settle(job);
+        PPR_TEST_ASSERT(job.view().m_error == std::errc::operation_canceled);
+
+        session.restoreCapture(job);
+        PPR_TEST_ASSERT(session.driver() == owner and owner->paused() and job.busy());
+        PPR_TEST_ASSERT(session.runtimePending());
+        job.discardPrepared(job.view().m_error);
+        settle(job);
+        session.restoreCapturePause();
+        PPR_TEST_ASSERT(not owner->paused());
+
+        // The bare driver cannot attach. Propagate that failure before teardown.
+        const auto resumed = session.advanceCaptureResume();
+        PPR_TEST_ASSERT(not resumed and resumed.error() == std::errc::operation_not_permitted);
 
         const auto disposed = session.advanceDisposal(job);
         PPR_TEST_ASSERT(disposed and *disposed and not session.driverReady() and not session.driver());
+        PPR_TEST_ASSERT(not session.runtimePending());
         settle(job);
         PPR_TEST_ASSERT(not job.shutdown());
     };

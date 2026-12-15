@@ -416,7 +416,6 @@ namespace pP::game {
         beginCandidate(generation);
         m_workshop_game_particles.reset();
         m_requested_seed = seed;
-        m_pause_before_job = previous.m_paused;
 
         m_transition.m_previous = m_workshop_open ? m_workshop_game_facts : previous;
         m_transition.m_phase = ESessionWorldPhase::detaching;

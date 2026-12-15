@@ -72,13 +72,35 @@ namespace pP::game {
         }
 
         job.dispose(std::move(m_active));
+        m_resume_matter = false;
         m_disposing = false;
         return true;
     }
 
-    void GameSession::restore(colony::WorldJob &job, const bool retain_presentation) {
+    void GameSession::restoreWorkshop(colony::WorldJob &job) {
         PPR_ASSERT(not m_active);
-        m_active = job.takeCaptured(retain_presentation);
+        m_active = job.takeCaptured();
+    }
+
+    void GameSession::restoreCapture(colony::WorldJob &job) {
+        PPR_ASSERT(not m_active);
+        m_active = job.takeCaptured(not job.checkpointJob());
+        m_resume_matter = not m_active->matterAttached();
+    }
+
+    void GameSession::restoreCapturePause() noexcept {
+        m_active->setPaused(m_capture_paused);
+    }
+
+    Expected<bool> GameSession::advanceCaptureResume() {
+        if (not m_resume_matter or not m_active) {
+            return true;
+        }
+
+        const auto resumed = m_active->advanceResumeMatter(m_matter_runtime);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, resumed);
+        m_resume_matter = not *resumed;
+        return *resumed;
     }
 
     std::error_code GameSession::capture_(const std23::function_ref<std::error_code()> admit) {
@@ -91,6 +113,8 @@ namespace pP::game {
         const auto error = admit();
         if (error) {
             m_active->setPaused(paused);
+        } else {
+            m_capture_paused = paused;
         }
 
         return error;
@@ -197,6 +221,7 @@ namespace pP::game {
 
     std::error_code GameSession::shutdownActive() {
         auto active = std::move(m_active);
+        m_resume_matter = false;
         return active ? active->shutdown() : std::error_code{};
     }
 

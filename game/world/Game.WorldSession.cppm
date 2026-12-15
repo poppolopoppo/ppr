@@ -240,7 +240,6 @@ namespace pP::game {
         bool m_modal{true};
         bool m_published{};
         bool m_frame_presented{};
-        bool m_pause_before_job{};
         bool m_candidate_activated{};
         bool m_cancel_requested{};
         bool m_preview_job{};
