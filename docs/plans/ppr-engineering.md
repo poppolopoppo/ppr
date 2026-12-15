@@ -274,6 +274,18 @@ For moves: compare explicit before/after target source sets with old→new path 
 
 - **High DPI** (`ux-xvjzdzth/`, uncapped, `xrdb` verified `Xft.dpi: 192`). B showed three legible choices at 1280×720. After Escape and resize to 480×320 the ribbon occupied four rows (~150 px) and eight rail icons collapsed to tiny clipped fragments. Restoring 1280×720 recovered the icons and two-row ribbon. Treat compact reachability as a functional gate.
 
+#### Display and terrain replay baseline · `cf86b31f`
+
+Release `--exercise-display --exercise-output=<fresh directory>` on the normal Linux display, 102 cases. Reports below are `run/display-exercise.json` and `.log` under the local campaign directory. **No complete pass.**
+
+|Initial ImGui layout|Result|First divergence|
+|---|---|---|
+|Existing (`display-kz68xeut/`), then only `[Window][colony_summary]` at `(276,301)`, `480×252` (`display-panel-any0u8t6/`)|Both exit 1, 100 passed, 2 failed|Toolbar roundtrip passes. Surface and continuous replay both miss `terrain_material` after three hover retries. The button occupies `(290,619)–(356,649)` below the panel bottom at 553.|
+|Same isolated panel, height alone increased to 450 (`display-panel-ptzof5_5/`)|Exit 1, 101 passed, 1 failed|All three terrain cases pass at the same button coordinates. `trial_apply_timeout` reports early rollback. The exercise saw a settled revision while waiting for a fresh surface at +32.142 s and recorded rollback at +46.999 s. It starts `m_ack_time` only after fresh presentation; actual production countdown start is unmeasured.|
+|Clean (`display-clean-7n4va1_d/`)|Exit 3, 100 passed, 2 incomplete|Material click and continuous replay pass. One presentation advances in the first minimized interval. During brush surface, focus losses increase 2→3; at the 120 s deadline phase 3 still expects the held stroke, but the driver reports none and the cursor is outside the target.|
+
+T2 regression: require reachable material selection at the persisted short height and preserve native hover, press, release and publication checks. Keep minimize, timeout and interrupted-stroke recovery separate. A taller saved panel is a control, not a fix. Neither isolated panel run advanced on stale acknowledgment or emitted actions after close.
+
 #### Construction task comparison to test in T1
 
 ```text
