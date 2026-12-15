@@ -101,7 +101,7 @@ namespace pP::game {
         return capture_([&] { return job.requestPreview(m_active, mode, minimum, maximum); });
     }
 
-    std::error_code GameSession::checkpoint(colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot) {
+    std::error_code GameSession::checkpoint(colony::WorldJob &job, std::optional<colony::WorldCheckpointSlot> slot) {
         return capture_([&] { return job.requestCheckpoint(m_active, std::move(slot)); });
     }
 

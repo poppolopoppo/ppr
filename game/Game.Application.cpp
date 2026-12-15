@@ -173,20 +173,15 @@ namespace demo {
         // world checkpoint requests
         // ------------------------------------------------------------------
 
-        [[nodiscard]] std::error_code ensureCheckpointSlot_() {
-            if (not m_world.m_checkpoint_slot) {
-                const auto directory = m_automation.m_display_exercise
-                                           ? m_automation.m_exercise_output
-                                           : hal::process::currentExecutablePath().parent_path();
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo,
-                    directory.empty() ? std::make_error_code(std::errc::no_such_file_or_directory) : std::error_code{});
-
-                m_world.m_checkpoint_slot = std::make_shared<colony::WorldCheckpointSlot>(
-                    directory / "world.checkpoint");
+        [[nodiscard]] Expected<colony::WorldCheckpointSlot> checkpointSlot_() const {
+            auto directory = m_automation.m_display_exercise ? m_automation.m_exercise_output
+                                                             : hal::process::currentExecutablePath().parent_path();
+            if (directory.empty()) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, std::errc::no_such_file_or_directory);
             }
 
-            return {};
+            directory /= "world.checkpoint";
+            return colony::WorldCheckpointSlot{std::move(directory)};
         }
 
         [[nodiscard]] std::error_code requestWorldSave_() {
@@ -199,7 +194,8 @@ namespace demo {
                               not m_presentation.deferringGridAcks()
                           ? std::error_code{}
                           : std::make_error_code(std::errc::device_or_resource_busy));
-            PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
+            auto slot = checkpointSlot_();
+            PPR_RETURN_ERROR_ON_FAIL(Demo, slot);
 
             m_tools.clearControlInput();
             // Checkpoint drain owns the accepted bends, including a cursor
@@ -209,7 +205,7 @@ namespace demo {
 
             m_world.m_pause_before_job = m_session.driver()->paused();
             const auto generation = m_session.driver()->worldGeneration();
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, m_world.m_checkpoint_slot));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.checkpoint(*m_world.m_job, std::move(*slot)));
 
             m_presentation.deferGridAcks(generation);
             m_world.m_modal = true;
@@ -220,12 +216,13 @@ namespace demo {
             const auto *const prepared = m_session.driver() ? m_session.driver()->preparedWorld() : nullptr;
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, prepared ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
-            PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
+            auto slot = checkpointSlot_();
+            PPR_RETURN_ERROR_ON_FAIL(Demo, slot);
 
-            auto recover = [slot = m_world.m_checkpoint_slot, catalog = prepared->catalogOwner()](
+            auto recover = [slot = std::move(*slot), catalog = prepared->catalogOwner()](
                                const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
                                config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
-                auto checkpoint = slot->recover(*catalog, execution.m_context);
+                auto checkpoint = slot.recover(*catalog, execution.m_context);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, checkpoint);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, colony::admitRenderedWorldCheckpoint(*checkpoint));
 

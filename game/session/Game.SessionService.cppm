@@ -274,7 +274,7 @@ export namespace pP::game {
         [[nodiscard]] std::error_code preview(
             colony::WorldJob &job, EGridDiagnosticMode mode, float minimum, float maximum);
         [[nodiscard]] std::error_code checkpoint(
-            colony::WorldJob &job, std::shared_ptr<colony::WorldCheckpointSlot> slot);
+            colony::WorldJob &job, std::optional<colony::WorldCheckpointSlot> slot);
 
         /// Pump the host while outstanding callbacks still own driver and device storage.
         [[nodiscard]] GpuQuiescenceResult settleDeviceWork(

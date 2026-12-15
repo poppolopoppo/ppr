@@ -11,7 +11,6 @@ import :world_job;
 import :worldgen_workshop;
 import :workshop_documents;
 import engine.math;
-import game.colony.checkpoint;
 import game.colony.worldgen_panel;
 import game.colony.worldgen_preview;
 import game.colony.content.authoring;
@@ -209,7 +208,6 @@ namespace pP::game {
         game::SessionWorldFacts m_workshop_game_facts{};
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
         std::unique_ptr<colony::WorldJob> m_job{};
-        std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         colony::WorldJobView m_view{};
         u64 m_consumed_terminal_job{};

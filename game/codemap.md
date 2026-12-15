@@ -86,6 +86,8 @@ and diagnostic capture, then applies them when the driver returns.
 cleanup permissions independently. A retained begin header blocks cleanup.
 `WorldJob::checkpointJob()` identifies the last admitted job through retirement;
 rejected requests do not replace that classification.
+Save and reopen workers own their slot path by value. The host chooses the
+exercise directory or executable directory; storage locking remains with the slot.
 `prepareGameDriver` in `world/WorldJob.cpp` attaches the generation-matched
 presentation and initializes a playable driver for both ordinary generation
 and Workshop drafts.

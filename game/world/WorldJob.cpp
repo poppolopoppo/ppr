@@ -264,12 +264,13 @@ namespace pP::colony {
     }
 
     std::error_code WorldJob::requestCheckpoint(
-        std::unique_ptr<ColonyDriver> &frozen, std::shared_ptr<WorldCheckpointSlot> slot) {
+        std::unique_ptr<ColonyDriver> &frozen, std::optional<WorldCheckpointSlot> slot) {
         PPR_RETURN_ERROR_ON_FAIL(WorldJobs, queueCapture_(frozen, ECapture::checkpoint));
 
         State *const state = m_job.get();
 
-        state->m_capture = [state, slot = std::move(slot)](const ColonyDriver &driver, const IContext &context) {
+        state->m_capture = [state, slot = std::move(slot)](
+                               const ColonyDriver &driver, const IContext &context) mutable {
             const auto *const prepared = driver.preparedWorld();
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldJobs, prepared ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));

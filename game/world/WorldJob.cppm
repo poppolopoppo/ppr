@@ -53,7 +53,7 @@ export namespace pP::colony {
         /// Takes exclusive ownership, finishes the admitted update and drains
         /// accepted tools before taking the demand snapshot.
         [[nodiscard]] std::error_code requestCheckpoint(
-            std::unique_ptr<ColonyDriver> &frozen, std::shared_ptr<WorldCheckpointSlot> slot = {});
+            std::unique_ptr<ColonyDriver> &frozen, std::optional<WorldCheckpointSlot> slot = {});
         /// Move the owned result before releasing capture access. Encoding/I/O
         /// must continue off-main using this value, never the live session.
         [[nodiscard]] WorldCheckpoint takeCheckpoint();
