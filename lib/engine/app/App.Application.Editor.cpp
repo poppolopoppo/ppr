@@ -127,6 +127,11 @@ namespace pP {
     // lifecycle
     // ------------------------------------------------------------------
 
+    namespace {
+        template<typename Pass>
+        void rollbackPass_(std::unique_ptr<Pass> pass) noexcept;
+    }
+
     std::error_code ApplicationEditor::initialize() {
         PPR_RETURN_ERROR_ON_FAIL(Editor, Application::initialize());
 
@@ -224,22 +229,14 @@ namespace pP {
         m_grid_pass = std::make_unique<GridPass>();
         const std::error_code grid_err = m_grid_pass->initialize(*rhi_service, *shader_service, getContentDir());
         if (grid_err) [[unlikely]] {
-            // run() also calls shutdown on failed initialization. Clean the
-            // partially initialized pass now, retaining the original error.
-            std::error_code cleanup_err{};
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, cleanup_err, m_grid_pass->shutdown());
-            m_grid_pass.reset();
+            rollbackPass_(std::move(m_grid_pass));
             return grid_err;
         }
 
         m_post_process = std::make_unique<PostProcessPass>();
         const std::error_code post_err = m_post_process->initialize(*shader_service, getContentDir());
         if (post_err) [[unlikely]] {
-            // Mirror the grid failure path: release whatever the partial
-            // initialization created and retain the original error.
-            std::error_code cleanup_err{};
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, cleanup_err, m_post_process->shutdown());
-            m_post_process.reset();
+            rollbackPass_(std::move(m_post_process));
             PPR_RETURN_ERROR_ON_FAIL(Editor, post_err);
         }
 
@@ -249,11 +246,8 @@ namespace pP {
         m_reconstruction = std::make_unique<ReconstructionPass>();
         const std::error_code reconstruction_err = m_reconstruction->initialize(*shader_service, getContentDir());
         if (reconstruction_err) [[unlikely]] {
-            std::error_code cleanup_err{};
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, cleanup_err, m_reconstruction->shutdown());
-            m_reconstruction.reset();
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, cleanup_err, m_post_process->shutdown());
-            m_post_process.reset();
+            rollbackPass_(std::move(m_reconstruction));
+            rollbackPass_(std::move(m_post_process));
             PPR_RETURN_ERROR_ON_FAIL(Editor, reconstruction_err);
         }
 
@@ -610,6 +604,14 @@ namespace pP {
             } catch (...) {
                 // The original failure is already retained; continue independent releases.
             }
+        }
+
+        // Consume failed startup ownership on main before run() enters shutdown.
+        // Report cleanup failures without replacing the initialization error.
+        template<typename Pass>
+        void rollbackPass_(std::unique_ptr<Pass> pass) noexcept {
+            std::error_code cleanup_error{};
+            settlePass_(cleanup_error, pass, &Pass::shutdown);
         }
     }
 
