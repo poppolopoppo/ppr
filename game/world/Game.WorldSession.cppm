@@ -8,6 +8,7 @@ import engine.sim;
 import game.colony.driver;
 import game.colony.matter;
 import :world_job;
+import :session_service;
 import :worldgen_workshop;
 import :workshop_documents;
 import engine.math;
@@ -313,6 +314,8 @@ namespace pP::game {
 
         using FramePreview = std23::function_ref<std::error_code(const colony::WorldgenPreviewResult &)>;
 
+        [[nodiscard]] std::error_code enterWorkshop(GameSession &session);
+        [[nodiscard]] Expected<WorkshopStep> advanceWorkshop(bool closing, GameSession &session, FramePreview frame);
         [[nodiscard]] bool publishingWorkshop() const noexcept {
             return m_staged.m_frame != nullptr;
         }
@@ -338,8 +341,6 @@ namespace pP::game {
         [[nodiscard]] Expected<WorkshopReturn> advanceWorkshopReturn(
             colony::ColonyDriver *current, colony::MatterRuntime &runtime, bool closing,
             std23::function_ref<std::error_code()> restore_camera);
-        [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
-            bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
     private:
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
@@ -350,6 +351,8 @@ namespace pP::game {
         std::optional<Preview> m_preview_job{};
 
         [[nodiscard]] const colony::ContentAuthoringSession *validatedWorkshopDraft() const;
+        [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
+            bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
         void beginCandidate(u64 generation);
         [[nodiscard]] bool replacementCommitted() const noexcept;

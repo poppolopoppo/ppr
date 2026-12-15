@@ -2946,21 +2946,9 @@ namespace demo {
                 return {};
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_world.m_job->busy() and not m_world.m_upload.pending()
-                          ? std::error_code{}
-                          : std::make_error_code(std::errc::device_or_resource_busy));
             m_tools.clearControlInput();
             cancelToolGesture_();
-            m_world.m_preview_pending.reset();
-            m_world.m_workshop_game_facts = currentWorldFacts_();
-            m_world.m_transition = {};
-
-            const auto final_particles = m_session.driver() ? m_session.driver()->particleView() : std::nullopt;
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, not m_session.driver() or (final_particles and final_particles->current())
-                          ? std::error_code{}
-                          : std::make_error_code(std::errc::state_not_recoverable));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.enterWorkshop(m_session));
 
             if (m_tools.m_pan_controller) {
                 m_world.m_workshop_game_centre = m_tools.m_pan_controller->getCentre();
@@ -2969,30 +2957,6 @@ namespace demo {
                 m_tools.m_pan_controller->resetInputState();
             }
 
-            if (m_session.driver() and not m_world.m_documents.exiting()) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo, m_session.preview(
-                              *m_world.m_job, m_world.m_committed_preview.m_mode, m_world.m_committed_preview.m_minimum,
-                              m_world.m_committed_preview.m_maximum));
-                m_world.m_workshop_capturing = true;
-            }
-
-            m_world.m_workshop_game_particles = final_particles;
-            m_world.m_workshop_open = true;
-            m_world.m_workshop_edit_terrain = false;
-            m_world.m_workshop_pending = false;
-            m_world.m_workshop_closing = false;
-            m_world.m_workshop_focused = false;
-            m_world.m_workshop_displayed = false;
-            m_world.m_modal = true;
-            if (not m_world.m_workshop->session()) {
-                const auto error = m_world.m_workshop->open(m_world.m_worldgen_roots);
-                if (error) {
-                    m_world.m_workshop_error = error.message();
-                } else {
-                    m_world.m_documents.beginLoad(*m_world.m_workshop, m_world.m_worldgen_roots.front());
-                }
-            }
             return {};
         }
 
@@ -3120,29 +3084,8 @@ namespace demo {
                 acceptWorkshopExit_();
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_job->update(true));
-            if (m_world.m_workshop_capturing and m_world.m_job->view().m_state == colony::EWorldJobState::prepared) {
-                if (not m_world.m_job->view().m_error) {
-                    m_world.m_workshop_restore = std::make_unique<GridStagedFrame>(
-                        std::move(m_world.m_job->presentation()));
-                } else {
-                    m_world.m_workshop_error = m_world.m_job->view().m_error.message();
-                }
-
-                m_session.restoreWorkshop(*m_world.m_job);
-                m_world.m_workshop_capturing = false;
-
-                // Entry requires a restorable game picture before replacing it.
-                if (not m_world.m_workshop_restore) {
-                    PPR_LOG(
-                        Demo, warning, "Workshop entry failed; retaining game presentation",
-                        {{"error", m_world.m_workshop_error}});
-                    return finishWorkshop_();
-                }
-            }
-
-            const auto step = m_world.advanceWorkshopUpload(
-                m_close_requested.load(std::memory_order_acquire), m_session.driver(), [this](const auto &preview) {
+            const auto step = m_world.advanceWorkshop(
+                m_close_requested.load(std::memory_order_acquire), m_session, [this](const auto &preview) {
                     return m_tools.m_pan_controller ? frameWorkshopPreview_(preview) : std::error_code{};
                 });
             PPR_RETURN_ERROR_ON_FAIL(Demo, step);
@@ -3722,8 +3665,7 @@ namespace demo {
             if (m_world.m_workshop_pending and
                 m_session.driver() and
                 m_session.driver()->captureReady() and
-                not m_world.m_job->busy() and
-                not m_world.m_upload.pending()) {
+                m_world.jobSettled()) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, openWorkshop_());
                 m_simulation.suspend();
                 return {};

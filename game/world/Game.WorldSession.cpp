@@ -811,6 +811,76 @@ namespace pP::game {
     // Workshop preview publication and game picture restoration
     // ------------------------------------------------------------------
 
+    std::error_code WorldSession::enterWorkshop(GameSession &session) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldSessionLog,
+            jobSettled() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+
+        const auto *const driver = session.driver();
+        const auto particles = driver ? driver->particleView() : std::nullopt;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldSessionLog, not driver or (particles and particles->current())
+                                 ? std::error_code{}
+                                 : std::make_error_code(std::errc::state_not_recoverable));
+
+        const auto previous = facts(session.driverReady(), driver and driver->paused());
+        const bool capture = driver and not m_documents.exiting();
+        if (capture) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldSessionLog,
+                session.preview(
+                    *m_job, m_committed_preview.m_mode, m_committed_preview.m_minimum, m_committed_preview.m_maximum));
+        }
+
+        m_preview_pending.reset();
+        m_transition = {};
+        m_workshop_game_facts = previous;
+        m_workshop_game_particles = particles;
+        m_workshop_capturing = capture;
+        m_workshop_open = true;
+        m_workshop_edit_terrain = false;
+        m_workshop_pending = false;
+        m_workshop_closing = false;
+        m_workshop_focused = false;
+        m_workshop_displayed = false;
+        m_modal = true;
+
+        if (not m_workshop->session()) {
+            if (const auto error = m_workshop->open(m_worldgen_roots)) {
+                m_workshop_error = error.message();
+            } else {
+                m_documents.beginLoad(*m_workshop, m_worldgen_roots.front());
+            }
+        }
+
+        return {};
+    }
+
+    Expected<WorldSession::WorkshopStep> WorldSession::advanceWorkshop(
+        const bool closing, GameSession &session, const FramePreview frame) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_job->update(true));
+        if (m_workshop_capturing) {
+            const auto view = m_job->view();
+            if (view.m_state == colony::EWorldJobState::prepared) {
+                if (not view.m_error) {
+                    m_workshop_restore = std::make_unique<GridStagedFrame>(std::move(m_job->presentation()));
+                }
+
+                session.restoreWorkshop(*m_job);
+                m_workshop_capturing = false;
+                if (view.m_error) {
+                    m_workshop_error = view.m_error.message();
+                    PPR_LOG(
+                        WorldSessionLog, warning, "Workshop entry failed; retaining game presentation",
+                        {{"error", m_workshop_error}});
+                    return WorkshopStep::finish;
+                }
+            }
+        }
+
+        return advanceWorkshopUpload(closing, session.driver(), frame);
+    }
+
     void WorldSession::clearWorkshopPictures() noexcept {
         m_staged = {};
         m_queued = {};
