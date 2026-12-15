@@ -7,6 +7,7 @@ import engine.core;
 import engine.math;
 import engine.sim;
 import game.colony.driver;
+import game.colony.panel;
 import :terrain_exercise;
 import game.config;
 import game.display_exercise;
@@ -117,6 +118,9 @@ namespace pP::game {
         std::optional<ReproTarget> m_repro_target{};
 
         [[nodiscard]] std::error_code beginDisplayExercise(const GameInvocation &invocation, TimePoint now);
+        [[nodiscard]] DisplayExerciseObservation displayObservation(const TerrainExercise::Inputs &inputs);
+        void noteDisplaySubmission(const colony::ColonyUiState &state);
+        void reloadExerciseOverlay(const std::filesystem::path &path);
         bool settleExerciseCapture(const RenderFrameResult &result);
     };
 }

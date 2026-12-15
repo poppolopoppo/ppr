@@ -379,6 +379,58 @@ namespace pP::game {
         return {};
     }
 
+    static void observeDisplayError(DisplayExerciseObservation &observation, const colony::ColonyUiState &state) {
+        if (not observation.m_action_error and state.m_notice.m_error) {
+            observation.m_action_error = state.m_notice.m_error;
+            observation.m_action_message = state.m_display.m_last_error.empty() ? state.m_notice.m_text
+                                                                                : state.m_display.m_last_error;
+        }
+    }
+
+    DisplayExerciseObservation GameAutomation::displayObservation(const TerrainExercise::Inputs &inputs) {
+        auto observation = m_evidence;
+        const auto &state = inputs.m_ui_state;
+        observation.m_ack_settled = not state.m_display.m_watch_ack;
+        observation.m_confirm_armed = state.m_display.m_confirm.m_armed;
+        observation.m_confirm_seconds_left = state.m_display.m_confirm.m_seconds_left;
+
+        observation.m_live_world_light = state.m_world_light;
+        observation.m_live_pixel = PixelDisplaySettings{state.m_pixel_scale};
+        observation.m_live_post = state.m_post;
+
+        m_terrain_exercise.observe(inputs, observation);
+        observeDisplayError(observation, state);
+        return observation;
+    }
+
+    void GameAutomation::noteDisplaySubmission(const colony::ColonyUiState &state) {
+        m_evidence.m_action_submitted = state.m_display.m_watch_ack;
+        observeDisplayError(m_evidence, state);
+    }
+
+    void GameAutomation::reloadExerciseOverlay(const std::filesystem::path &path) {
+        m_evidence.m_reload_complete = true;
+        if (path.empty()) {
+            m_evidence.m_reload_error = std::make_error_code(std::errc::no_such_file_or_directory);
+            return;
+        }
+
+        config::Diagnostics diagnostics{};
+        char program[]{"ppr"};
+        char *argv[]{program};
+        const auto invocation = resolveGameInvocationWithOverlay(1, argv, path, diagnostics);
+        if (not invocation) {
+            m_evidence.m_reload_error = std::make_error_code(std::errc::invalid_argument);
+            return;
+        }
+
+        m_evidence.m_reload_error = {};
+        m_evidence.m_reload_display = invocation->m_display.m_value;
+        m_evidence.m_reload_world_light = invocation->m_world_light.m_value;
+        m_evidence.m_reload_pixel = invocation->m_pixel.m_value;
+        m_evidence.m_reload_post = invocation->m_post.m_value;
+    }
+
     bool GameAutomation::settleExerciseCapture(const RenderFrameResult &result) {
         const auto capture = takeFrameCapture(m_exercise_capture_sequence, result);
         if (not capture) {

@@ -1535,7 +1535,7 @@ namespace demo {
 
         [[nodiscard]] game::DisplayExerciseObservation buildDisplayExerciseObservation_(
             const game::TerrainExercise::Inputs &inputs) {
-            auto observation = m_automation.m_evidence;
+            auto observation = m_automation.displayObservation(inputs);
 
             if (m_automation.m_display_exercise->needsCapabilities()) {
                 if (auto capabilities = displayCapabilities()) {
@@ -1551,18 +1551,6 @@ namespace demo {
             observation.m_settings_revision = displayController().resolved().m_revision;
             observation.m_surface_generation = displayController().applied().m_generation;
             observation.m_transaction_pending = displayController().pending().has_value();
-            observation.m_ack_settled = not m_tools.m_ui_state.m_display.m_watch_ack;
-            observation.m_confirm_armed = m_tools.m_ui_state.m_display.m_confirm.m_armed;
-            observation.m_confirm_seconds_left = m_tools.m_ui_state.m_display.m_confirm.m_seconds_left;
-
-            m_automation.m_terrain_exercise.observe(inputs, observation);
-
-            if (not observation.m_action_error and m_tools.m_ui_state.m_notice.m_error) {
-                observation.m_action_error = m_tools.m_ui_state.m_notice.m_error;
-                observation.m_action_message = m_tools.m_ui_state.m_display.m_last_error.empty()
-                                                   ? m_tools.m_ui_state.m_notice.m_text
-                                                   : m_tools.m_ui_state.m_display.m_last_error;
-            }
 
             if (auto geometry = displayWindowGeometry()) {
                 observation.m_logical_extent = geometry->m_size;
@@ -1582,10 +1570,6 @@ namespace demo {
 
             observation.m_world_ready = m_session.driverReady() and m_world.admitted();
 
-            observation.m_live_world_light = m_tools.m_ui_state.m_world_light;
-            observation.m_live_pixel = game::PixelDisplaySettings{m_tools.m_ui_state.m_pixel_scale};
-            observation.m_live_post = m_tools.m_ui_state.m_post;
-
             observation.m_close_requested = m_close_requested.load(std::memory_order_acquire);
             observation.m_shutdown_error = m_tools.m_input_error;
 
@@ -1602,102 +1586,74 @@ namespace demo {
             m_tools.m_ui_state.m_notice = {};
             m_tools.m_ui_state.m_display.m_last_error.clear();
 
-            // The panel's Apply/Reset/Revert use the same once-a-second
-            // capability/geometry telemetry cache. With the Display window
-            // closed nothing refreshes it, so refresh through that exact
-            // production path before a transactional dispatch rather than
-            // substituting an exercise-only policy or private setter.
-            if (action.m_kind == game::EDisplayExerciseActionKind::apply_display or
-                action.m_kind == game::EDisplayExerciseActionKind::invalid_draft or
-                action.m_kind == game::EDisplayExerciseActionKind::revert_display or
-                action.m_kind == game::EDisplayExerciseActionKind::reset_display) {
+            using Action = game::EDisplayExerciseActionKind;
+            using Intent = colony::EColonyIntent;
+            const auto submit = [&](const Intent intent) {
+                // With the panel closed, refresh its production cache before dispatch.
                 std::ignore = m_display_session.refreshMonitors();
-            }
-
-            const auto captureResult = [this]() {
-                m_automation.m_evidence.m_action_submitted = m_tools.m_ui_state.m_display.m_watch_ack;
-                if (m_tools.m_ui_state.m_notice.m_error) {
-                    m_automation.m_evidence.m_action_error = m_tools.m_ui_state.m_notice.m_error;
-                    m_automation.m_evidence.m_action_message = m_tools.m_ui_state.m_display.m_last_error.empty()
-                                                                   ? m_tools.m_ui_state.m_notice.m_text
-                                                                   : m_tools.m_ui_state.m_display.m_last_error;
+                if (intent == Intent::display_apply) {
+                    m_tools.m_ui_state.m_display.m_draft = action.m_draft;
+                    m_tools.m_ui_state.m_display.m_synced = true;
                 }
+
+                applyIntent_({0u, intent, false});
+                m_automation.noteDisplaySubmission(m_tools.m_ui_state);
             };
 
             switch (action.m_kind) {
-                case game::EDisplayExerciseActionKind::apply_display:
-                case game::EDisplayExerciseActionKind::invalid_draft:
-                    m_tools.m_ui_state.m_display.m_draft = action.m_draft;
-                    m_tools.m_ui_state.m_display.m_synced = true;
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_apply, false});
-                    captureResult();
-                    break;
-                case game::EDisplayExerciseActionKind::keep_display:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_keep, false});
-                    break;
-                case game::EDisplayExerciseActionKind::revert_display:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_revert, false});
-                    captureResult();
-                    break;
-                case game::EDisplayExerciseActionKind::reset_display:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_reset_overrides, false});
-                    captureResult();
-                    break;
-                case game::EDisplayExerciseActionKind::save_display:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::display_save, false});
+                case Action::apply_display:
+                case Action::invalid_draft: submit(Intent::display_apply); break;
+                case Action::revert_display: submit(Intent::display_revert); break;
+                case Action::reset_display: submit(Intent::display_reset_overrides); break;
+                case Action::keep_display: applyIntent_({0u, Intent::display_keep, false}); break;
+                case Action::save_display:
+                    applyIntent_({0u, Intent::display_save, false});
                     m_automation.m_evidence.m_save_complete = true;
                     m_automation.m_evidence.m_save_error = m_tools.m_ui_state.m_notice.m_error;
                     break;
-                case game::EDisplayExerciseActionKind::live_picture:
+                case Action::live_picture:
                     m_tools.m_ui_state.m_world_light = action.m_world_light;
                     m_tools.m_ui_state.m_pixel_scale = action.m_pixel.m_pixel_scale;
                     m_tools.m_ui_state.m_post = action.m_post;
                     ++m_automation.m_evidence.m_live_revision;
                     break;
-                case game::EDisplayExerciseActionKind::reset_live_picture:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::reset_lighting_post, false});
+                case Action::reset_live_picture:
+                    applyIntent_({0u, Intent::reset_lighting_post, false});
                     ++m_automation.m_evidence.m_live_revision;
                     break;
-                case game::EDisplayExerciseActionKind::restore_live_baseline:
+                case Action::restore_live_baseline:
                     m_tools.m_ui_state.m_world_light = m_automation.m_evidence.m_startup_world_light;
                     m_tools.m_ui_state.m_pixel_scale = m_automation.m_evidence.m_startup_pixel.m_pixel_scale;
                     m_tools.m_ui_state.m_post = m_automation.m_evidence.m_startup_post;
                     ++m_automation.m_evidence.m_live_revision;
                     break;
-                case game::EDisplayExerciseActionKind::minimize_window:
-                    if (const safe_ptr<IWindowService> windows = getServices().tryGet<IWindowService>();
-                        windows.isValid()) {
-                        const SharedWindow &main = windows->getMainWindow();
-                        if (main.isValid()) {
-                            windows->iconifyWindow(*main);
-                        }
+                case Action::minimize_window:
+                case Action::restore_window: {
+                    const auto windows = getServices().tryGet<IWindowService>();
+                    if (not windows.isValid()) {
+                        break;
+                    }
+
+                    const auto &main = windows->getMainWindow();
+                    if (not main.isValid()) {
+                        break;
+                    }
+
+                    if (action.m_kind == Action::minimize_window) {
+                        windows->iconifyWindow(*main);
+                    } else {
+                        windows->restoreWindow(*main);
+                        windows->focusWindow(*main);
                     }
                     break;
-                case game::EDisplayExerciseActionKind::restore_window:
-                    if (const safe_ptr<IWindowService> windows = getServices().tryGet<IWindowService>();
-                        windows.isValid()) {
-                        const SharedWindow &main = windows->getMainWindow();
-                        if (main.isValid()) {
-                            windows->restoreWindow(*main);
-                            windows->focusWindow(*main);
-                        }
-                    }
-                    break;
-                case game::EDisplayExerciseActionKind::reload_overlay: reloadExerciseOverlay_(); break;
-                case game::EDisplayExerciseActionKind::capture_image: armExerciseCapture_(action.m_image); break;
-                case game::EDisplayExerciseActionKind::terrain_toolbar_roundtrip:
-                    m_automation.m_terrain_exercise.startToolbar();
-                    break;
-                case game::EDisplayExerciseActionKind::terrain_brush_surface:
-                    m_automation.m_terrain_exercise.startSurface();
-                    break;
-                case game::EDisplayExerciseActionKind::terrain_continuous_replay:
-                    m_automation.m_terrain_exercise.startReplay();
-                    break;
-                case game::EDisplayExerciseActionKind::wait_suspension: break;
-                case game::EDisplayExerciseActionKind::quit:
-                    applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::quit, false});
-                    break;
+                }
+                case Action::reload_overlay: m_automation.reloadExerciseOverlay(m_display_session.overlayPath()); break;
+                case Action::capture_image: armExerciseCapture_(action.m_image); break;
+                case Action::terrain_toolbar_roundtrip: m_automation.m_terrain_exercise.startToolbar(); break;
+                case Action::terrain_brush_surface: m_automation.m_terrain_exercise.startSurface(); break;
+                case Action::terrain_continuous_replay: m_automation.m_terrain_exercise.startReplay(); break;
+                case Action::wait_suspension: break;
+                case Action::quit: applyIntent_({0u, Intent::quit, false}); break;
             }
         }
 
@@ -1718,28 +1674,6 @@ namespace demo {
             if (m_automation.settleExerciseCapture(result)) {
                 m_automation.m_evidence.m_capture_error = rearmFrameCapture();
             }
-        }
-
-        void reloadExerciseOverlay_() {
-            m_automation.m_evidence.m_reload_complete = true;
-            m_automation.m_evidence.m_reload_error = {};
-            if (m_display_session.overlayPath().empty()) {
-                m_automation.m_evidence.m_reload_error = std::make_error_code(std::errc::no_such_file_or_directory);
-                return;
-            }
-
-            config::Diagnostics diagnostics{};
-            const char *reload_argv[]{"ppr"};
-            auto invocation = game::resolveGameInvocationWithOverlay(
-                1, const_cast<char **>(reload_argv), m_display_session.overlayPath(), diagnostics);
-            if (not invocation) {
-                m_automation.m_evidence.m_reload_error = std::make_error_code(std::errc::invalid_argument);
-                return;
-            }
-            m_automation.m_evidence.m_reload_display = invocation->m_display.m_value;
-            m_automation.m_evidence.m_reload_world_light = invocation->m_world_light.m_value;
-            m_automation.m_evidence.m_reload_pixel = invocation->m_pixel.m_value;
-            m_automation.m_evidence.m_reload_post = invocation->m_post.m_value;
         }
 
         /// Tool selection keeps the dig invariant (armed == tool == dig).
