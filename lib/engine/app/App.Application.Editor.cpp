@@ -32,9 +32,7 @@ import :window.viewport;
 import :window.monitor;
 
 import engine.core;
-import engine.image;
 import engine.math;
-import engine.mesh;
 import engine.rhi;
 import std;
 
@@ -451,17 +449,6 @@ namespace pP {
             m_ui_capacity_pending = not ready;
         }
 
-        if (m_scene) {
-            std::size_t instances{};
-            for (const auto &instance: m_scene->m_instances) {
-                if (instance.m_mesh < m_scene->m_meshes.size()) {
-                    instances += m_scene->m_meshes[instance.m_mesh].m_primitives.size();
-                }
-            }
-
-            provisionTriangleStage(instances);
-        }
-
         return Application::serviceControls_();
     }
 
@@ -533,7 +520,7 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // scene flow
+    // camera controller replacement
     // ------------------------------------------------------------------
 
     std::error_code ApplicationEditor::replaceMainCameraController(
@@ -576,154 +563,6 @@ namespace pP {
         listener.addInputMapping(m_camera_input_mapping, static_cast<int>(EInputMappingPriority::camera));
         m_camera->setCameraMode(projection);
         m_camera->signalCameraCutNextFrame();
-        return default_value_v;
-    }
-
-    std::error_code ApplicationEditor::loadScene(const std::filesystem::path &dir, const std::string_view file) {
-        PPR_RETURN_ERROR_ON_FAIL(Editor, unloadScene());
-        if (not m_triangle_pass) [[unlikely]] {
-            return make_error_code(std::errc::not_connected);
-        }
-
-        Expected<mesh::SceneAsset> scene = mesh::importAndConvert(dir, file);
-        if (not scene.has_value()) [[unlikely]] {
-            return scene.error();
-        }
-
-        return setLoadedScene(dir, std::move(*scene));
-    }
-
-    std::error_code ApplicationEditor::setLoadedScene(
-        const std::filesystem::path &dir, mesh::SceneAsset &&loaded_scene) {
-        const hal::ProfileScope profile_scope{"ApplicationEditor::setLoadedScene", "Scene"};
-        Array<image::ImageAsset> images{};
-        for (const mesh::ImageRef &ref: loaded_scene.m_images) {
-            mem::SharedBuffer bytes{};
-            if (ref.m_is_file) {
-                Expected<mem::SharedBuffer> mapped = mem::SharedBuffer::mapFile(dir / ref.m_rel_path);
-                if (not mapped.has_value()) [[unlikely]] {
-                    return mapped.error();
-                }
-
-                bytes = *mapped;
-            } else {
-                bytes = ref.m_bytes;
-            }
-
-            if (not bytes.isValid()) [[unlikely]] {
-                return make_error_code(std::errc::invalid_argument);
-            }
-
-            Expected<image::ImageAsset> decoded = image::decodeToRgba8(
-                bytes.getBufferData(), ref.m_ext, image::ImageDecodeDesc{}, image::EImageUsage::color);
-            if (not decoded.has_value()) [[unlikely]] {
-                return decoded.error();
-            }
-
-            images.push_back(*decoded);
-        }
-
-        if (m_scene) {
-            PPR_RETURN_ERROR_ON_FAIL(Editor, unloadScene());
-        }
-
-        Expected<TrianglePass::UploadedScene> uploaded = m_triangle_pass->uploadScene(loaded_scene, images);
-        if (not uploaded.has_value()) [[unlikely]] {
-            return uploaded.error();
-        }
-
-        m_scene = std::move(loaded_scene);
-        m_images = std::move(images);
-        m_uploaded_scene = std::move(*uploaded);
-
-        PPR_LOG(
-            Editor, info, "scene loaded",
-            {
-                {"meshes", m_scene->m_meshes.size()},
-                {"images", m_images.size()},
-                {"prims", m_uploaded_scene.m_primitives.size()},
-            });
-        return default_value_v;
-    }
-
-    std::error_code ApplicationEditor::unloadScene() {
-        std::error_code first_err{};
-        // Release on main: the GpuCaches that own these scene handles have
-        // main-thread affinity (pass caches are main-initialized). The
-        // per-frame instance list is a lane-side replay now: dropping the
-        // client stage below empties it next execute. Explicit
-        // affinity-and-quiescence contract: startup and quiesced/shutdown
-        // only — mid-run use rides the staged payload on the owner lane.
-        if (m_scene.has_value() and m_triangle_pass) {
-            const auto revoke = [this]() -> std::error_code {
-                if (auto *const lane = renderLane(); lane and lane->hasQueuedFrames()) {
-                    return std::make_error_code(std::errc::device_or_resource_busy);
-                }
-
-                invalidateReleasedScene_();
-                if (m_post_process) {
-                    m_post_process->invalidateRetainedPicture();
-                }
-
-                return gpuTeardownDisposition() == GpuQuiescence::kUnknown ? getRenderer().waitOnHost()
-                                                                           : std::error_code{};
-            };
-            if (renderLaneOwnsRenderer_()) {
-                auto operation = std::make_unique<RenderLaneOperation>(revoke);
-                const auto ticket = renderLane()->tryBeginOperation(operation);
-                PPR_RETURN_ERROR_ON_FAIL(Editor, ticket);
-                const auto done = renderLane()->waitOperation(*ticket);
-                PPR_RETURN_ERROR_ON_FAIL(Editor, done);
-                PPR_RETURN_ERROR_ON_FAIL(Editor, done->m_transport_error);
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Editor, done->m_ran ? std::error_code{} : make_error_code(std::errc::operation_canceled));
-                PPR_RETURN_ERROR_ON_FAIL(Editor, done->m_operation_error);
-            } else if (m_post_process) {
-                PPR_RETURN_ERROR_ON_FAIL(Editor, revoke());
-            }
-
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->releaseScene(m_uploaded_scene));
-        }
-
-        m_uploaded_scene = TrianglePass::UploadedScene{};
-        m_images.clear();
-        m_scene.reset();
-        m_triangle_stage.m_instances.clear();
-        return first_err;
-    }
-
-    std::error_code ApplicationEditor::submitSceneInstances_() {
-        const hal::ProfileScope profile_scope{"App.Editor.Update.SubmitInstances", "Update"};
-        // Stage owned instances instead of mutating the pass: the lane
-        // replays this payload onto the pass inside executeRenderWork_.
-        m_triangle_stage.m_instances.clear();
-
-        const mesh::SceneAsset &scene = *m_scene;
-
-        for (const mesh::SceneInstance &instance: scene.m_instances) {
-            if (instance.m_mesh >= scene.m_meshes.size() or instance.m_node >= scene.m_nodes.size()) [[unlikely]] {
-                return make_error_code(std::errc::invalid_argument);
-            }
-
-            const mesh::StaticMeshAsset &mesh_asset = scene.m_meshes[instance.m_mesh];
-            const float4x4 world = scene.m_nodes[instance.m_node].m_world.toMatrix();
-            for (std::size_t prim_slot = 0u; prim_slot < mesh_asset.m_primitives.size(); ++prim_slot) {
-                Expected<TrianglePass::JoinedInstancePrim> joined = TrianglePass::joinInstancePrim(
-                    scene, m_uploaded_scene, instance, prim_slot);
-                if (not joined.has_value()) [[unlikely]] {
-                    return joined.error();
-                }
-
-                if (m_triangle_stage.m_instances.size() == m_triangle_stage.m_instances.capacity()) {
-                    deferClientFrame();
-                    return {};
-                }
-
-                m_triangle_stage.m_instances.push_back(
-                    TrianglePass::SubmittedInstance{
-                        .m_bag = joined->m_bag, .m_material = joined->m_material, .m_model = world});
-            }
-        }
         return default_value_v;
     }
 
@@ -818,9 +657,7 @@ namespace pP {
                             // below: its GpuCaches captured the initializing
                             // main thread and reject other threads.
                         }
-                        // Triangle scene release runs on main below (scene
-                        // handles before triangle caches, while they are
-                        // still alive).
+
                         if (m_grid_pass) {
                             PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->shutdown());
                         }
@@ -875,12 +712,8 @@ namespace pP {
                     failStopOnUnknownGpuTeardown_(terminal);
                 }
             }
-            // Main-side triangle teardown (main-owned GpuCaches affinity:
-            // the pass caches captured the initializing main thread at
-            // Editor.cpp:221-222 and reject other threads, so quiescence
-            // above permits the release here — it never migrates ownership
-            // to the lane). Release scene handles before triangle caches;
-            // finish before the base shutdown releases renderer/RHI below.
+            // Triangle caches retain affinity to the initializing main thread.
+            // Finish here before base shutdown releases the renderer and RHI.
             // No further triangle work is admitted after. Each stage retains
             // the first error and continues independent cleanup; no
             // exception escapes past the resets and the base shutdown's
@@ -898,17 +731,7 @@ namespace pP {
                     first_err = std::make_error_code(std::errc::state_not_recoverable);
                 }
             }
-            try {
-                if (m_scene.has_value() and m_triangle_pass) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->releaseScene(m_uploaded_scene));
-                }
-            } catch (const std::bad_alloc &) {
-                hal::fatalExit("allocation-failure");
-            } catch (...) {
-                if (not first_err) {
-                    first_err = std::make_error_code(std::errc::state_not_recoverable);
-                }
-            }
+
             try {
                 if (m_triangle_pass) {
                     PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->shutdown());
@@ -920,14 +743,7 @@ namespace pP {
                     first_err = std::make_error_code(std::errc::state_not_recoverable);
                 }
             }
-            // CPU-side scene clear on main; the guarded blocks below observe
-            // the resets and skip (no double release).
-            m_uploaded_scene = TrianglePass::UploadedScene{};
-            m_images.clear();
-            m_scene.reset();
-            if (m_triangle_pass) {
-                m_triangle_pass->clearInstances();
-            }
+
             m_grid_pass.reset();
             m_post_process.reset();
             m_reconstruction.reset();
@@ -941,6 +757,11 @@ namespace pP {
             // above likewise precedes release of unconsumed main-side stages.
             m_grid_stage = GridPass::GridStagedFrame{};
             m_triangle_stage = TrianglePass::TriangleStagedFrame{};
+
+            invalidateReleasedScene_();
+            if (m_post_process) {
+                m_post_process->invalidateRetainedPicture();
+            }
         }
 
         if (device_loss_confirmed and not lane_releases_done and not renderLaneOwnsRenderer_()) {
@@ -960,12 +781,6 @@ namespace pP {
             }
         }
 
-        // Release scene GPU handles while the pass caches are still alive,
-        // before the §2.4 pass shutdown below. Skipped when the lane already
-        // released them above (resets make every guard below a no-op).
-        if (m_scene.has_value() and not lane_releases_done) {
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, unloadScene());
-        }
         noteTeardownStage_("scene");
 
         // Detach detector first so no callback fires during teardown.
@@ -1273,19 +1088,8 @@ namespace pP {
             }
         }
 
-        // P2 pass-affinity: pass mutations run ON the owner lane (worker
-        // or inline) inside executeRenderWork_ via the owned staged
-        // payloads — the client only builds the owned payload here and
-        // never touches pass state (m_camera_view / m_submitted_tiles /
-        // m_submitted_instances / tile caches).
-        if (m_scene.has_value()) {
-            PPR_RETURN_ERROR_ON_FAIL(Editor, submitSceneInstances_());
-        } else {
-            // No scene: the staging payload is empty so the lane replay
-            // clears the per-frame instance list, mirroring the old
-            // clearInstances-on-unload edge.
-            m_triangle_stage.m_instances.clear();
-        }
+        // A client that submits no actors must not replay a prior frame.
+        m_triangle_stage.m_instances.clear();
 
         if (m_ui_service) [[likely]] {
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_ui_service->update(dt, *m_main_viewport));

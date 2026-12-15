@@ -190,7 +190,9 @@ The fixtures provision six GridPass owners plus one small grading
 candidate/program lifecycle rather than initializing its full family for every
 case.
 
-The private `asset/render/quarantine/editor_scene_flow` reuses its existing Editor/RHI owner for opt-in final-surface readback after the resolved post output and detached native UI, checks a known UI pixel plus completion/owned-byte lifetime, suppresses repeated attempts, and checks rejected/no-image capture plus capability persistence through existing surface transactions. These source assertions require execution on a supported surface; they are not a new GPU fixture.
+The private `asset/render/quarantine/editor_scene_flow` uploads the textured box on the inline cache owner and submits triangle instances after each editor update. After a presented draw, it reframes the replayed geometry and applies the same multi-pixel check as the direct bindless gate. The fixture revokes retained inputs and waits for GPU completion before releasing the upload receipt.
+
+The same editor exercises final-surface readback after the resolved post output and detached native UI. It checks a known UI pixel, completion and owned-byte lifetime, rejection and retry, and capture capability across surface changes. Teardown must also release an unconsumed grid stage.
 
 That Editor leaf additionally chooses an even non-64-multiple framebuffer width to require nonempty 256-byte copy-row padding, validates meaningful UI pixels and zero CPU padding/tail, and uses the existing delayed-retirement seam with real offscreen submissions to prove an armed capture survives busy credits before succeeding once. Stale surface rejection checks the explicit no-acquisition outcome before retrying with a current identity.
 

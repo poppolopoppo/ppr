@@ -19,9 +19,7 @@ import :service.input;
 import :ui.imgui;
 
 import engine.core;
-import engine.image;
 import engine.math;
-import engine.mesh;
 import engine.rhi;
 import engine.shader;
 import std;
@@ -67,17 +65,9 @@ export namespace pP {
         [[nodiscard]] safe_ptr<const InputContext> getMainInputContext() const noexcept;
         [[nodiscard]] safe_ptr<InputContext> getMainInputContext() noexcept;
 
-    public:
-        // §7 scene flow: editor-owned SceneAsset + decoded ImageAssets +
-        // pass-uploaded GPU handles. loadScene imports, decodes (mapFile for
-        // file refs, embedded bytes otherwise) and uploads with partial
-        // rollback; update() submits one instance per (scene instance, prim)
-        // with the node world matrix; unloadScene releases in reverse order.
-        [[nodiscard]] std::error_code loadScene(const std::filesystem::path &dir, std::string_view file);
-
-        [[nodiscard]] std::error_code setLoadedScene(const std::filesystem::path &dir, mesh::SceneAsset &&loaded_scene);
-
-        [[nodiscard]] std::error_code unloadScene();
+        // ------------------------------------------------------------------
+        // Frame capture and presentation
+        // ------------------------------------------------------------------
 
         // Main-side one-shot request. Loading/held pictures are never captured.
         // A transient rejection before acquisition leaves the request pending.
@@ -191,8 +181,6 @@ export namespace pP {
         // focus event. Focus detection and input routing are unchanged.
         [[nodiscard]] bool backgroundThrottleWanted_(bool focused) const noexcept;
 
-        [[nodiscard]] std::error_code submitSceneInstances_();
-
         // P2 client/lane split (explicit hooks, no wholesale virtual move):
         // submitRenderWork_ runs on the CLIENT lane (main): it detaches the
         // UI frame and either enqueues the owned packet (worker) or runs it
@@ -202,11 +190,8 @@ export namespace pP {
         // executeRenderWork_ for lane-side work instead of moving virtuals.
         [[nodiscard]] std::error_code submitRenderWork_(FramePacket packet);
 
-        // Owned per-frame pass staging payloads, built on main (scene
-        // instances by the editor, world tiles by the game's present
-        // phase, debug instances by the game). Transported to the lane
-        // inside RenderFrameRequest and applied there — the client never
-        // touches pass state directly.
+        // The client builds owned tile and instance payloads on main.
+        // RenderFrameRequest carries them to the lane for replay.
         TrianglePass::TriangleStagedFrame m_triangle_stage{};
         GridPass::GridStagedFrame m_grid_stage{};
 
@@ -456,10 +441,6 @@ export namespace pP {
             const RenderFrameRequest &request, const PresentationGrid &grid, SurfaceIdentity surface) noexcept;
         void mirrorReleasedScene_() noexcept;
         void invalidateReleasedScene_() noexcept;
-
-        std::optional<mesh::SceneAsset> m_scene{};
-        Array<image::ImageAsset> m_images{};
-        TrianglePass::UploadedScene m_uploaded_scene{};
 
         // Resolves the stage-A/B attachment views for this frame (scene color
         // and post output), recreating a cached view only when its texture
