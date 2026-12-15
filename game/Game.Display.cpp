@@ -160,7 +160,7 @@ namespace pP::game {
             try {
                 throw;
             } catch (const std::bad_alloc &) {
-                return std::make_error_code(std::errc::not_enough_memory);
+                hal::fatalExit("allocation-failure");
             } catch (const std::system_error &error) {
                 return error.code() ? error.code() : std::make_error_code(std::errc::state_not_recoverable);
             } catch (...) {

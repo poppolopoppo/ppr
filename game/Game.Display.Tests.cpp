@@ -213,23 +213,28 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(not displayDraftMatches(edited, committed));
     };
 
-    PPR_UNIT_TEST (monitor_copy_failure_never_substitutes_defaults) {
+    PPR_UNIT_TEST (draft_monitor_allocation_failure_is_fatal, UnitTest::expect_crash) {
+        DisplaySettings committed{};
+        committed.m_monitor = std::string(512u, 'm');
+
+        const AllocationFailure fault{};
+        (void) displayDraftFrom(committed);
+    };
+
+    PPR_UNIT_TEST (settings_monitor_allocation_failure_is_fatal, UnitTest::expect_crash) {
+        DisplayDraft draft{};
+        draft.m_monitor = std::string(512u, 'm');
+
+        const AllocationFailure fault{};
+        (void) displaySettingsFrom(draft);
+    };
+
+    PPR_UNIT_TEST (monitor_comparison_does_not_allocate) {
         DisplaySettings committed{};
         committed.m_monitor = std::string(512u, 'm');
         DisplayDraft draft{};
         draft.m_monitor = committed.m_monitor;
-        {
-            const AllocationFailure fault{};
-            const auto result = displayDraftFrom(committed);
-            PPR_TEST_ASSERT(not result);
-            PPR_TEST_ASSERT(result.error() == std::errc::not_enough_memory);
-        }
-        {
-            const AllocationFailure fault{};
-            const auto result = displaySettingsFrom(draft);
-            PPR_TEST_ASSERT(not result);
-            PPR_TEST_ASSERT(result.error() == std::errc::not_enough_memory);
-        }
+
         {
             const AllocationFailure fault{};
             PPR_TEST_ASSERT(displayDraftMatches(draft, committed));
@@ -237,7 +242,7 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(committed.m_monitor == draft.m_monitor);
     };
 
-    PPR_UNIT_TEST (confirm_preparation_failure_preserves_complete_snapshot) {
+    PPR_UNIT_TEST (confirm_geometry_allocation_failure_is_fatal, UnitTest::expect_crash) {
         DisplaySettings prior{};
         prior.m_monitor = std::string(512u, 'p');
         std::optional<WindowDisplayGeometry> geometry{std::in_place};
@@ -245,28 +250,20 @@ namespace pP::game::tests::detail::display {
         geometry->m_size = int2{1280, 720};
         geometry->m_fullscreen = true;
         DisplayConfirm confirm{};
-        PPR_TEST_ASSERT(not armDisplayConfirm(confirm, DisplaySettings{}));
-        const DisplaySettings original = confirm.m_prior;
-        const float seconds = confirm.m_seconds_left;
-        for (const int fail_after: {0, 1}) {
-            const AllocationFailure fault{fail_after};
-            const auto error = armDisplayConfirm(confirm, prior, geometry);
-            PPR_TEST_ASSERT(error == std::errc::not_enough_memory);
-            PPR_TEST_ASSERT(displaySettingsEqual(confirm.m_prior, original));
-            PPR_TEST_ASSERT(not confirm.m_has_prior_geometry);
-            PPR_TEST_ASSERT(confirm.m_armed);
-            PPR_TEST_ASSERT(confirm.m_seconds_left == seconds);
-        }
-        PPR_TEST_ASSERT(not armDisplayConfirm(confirm, prior, geometry));
-        for (const int fail_after: {0, 1}) {
-            const AllocationFailure fault{fail_after};
-            const auto revert = displayRevertSettings(confirm);
-            PPR_TEST_ASSERT(not revert);
-            PPR_TEST_ASSERT(revert.error() == std::errc::not_enough_memory);
-            PPR_TEST_ASSERT(confirm.m_prior.m_monitor == prior.m_monitor);
-            PPR_TEST_ASSERT(confirm.m_prior_geometry.m_monitor == geometry->m_monitor);
-            PPR_TEST_ASSERT(displayTrialUnresolved(confirm));
-        }
+
+        const AllocationFailure fault{1};
+        (void) armDisplayConfirm(confirm, prior, geometry);
+    };
+
+    PPR_UNIT_TEST (revert_geometry_allocation_failure_is_fatal, UnitTest::expect_crash) {
+        DisplayConfirm confirm{};
+        confirm.m_prior.m_monitor = std::string(512u, 'p');
+        confirm.m_has_prior_geometry = true;
+        confirm.m_prior_geometry.m_monitor = std::string(1024u, 'g');
+        confirm.m_prior_geometry.m_fullscreen = true;
+
+        const AllocationFailure fault{1};
+        (void) displayRevertSettings(confirm);
     };
 
     PPR_UNIT_TEST (acknowledgement_moves_owned_snapshots_without_allocation) {
@@ -901,7 +898,7 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(not error);
     };
 
-    PPR_UNIT_TEST (atomic_write_allocation_failure_is_not_enough_memory) {
+    PPR_UNIT_TEST (atomic_write_allocation_failure_is_fatal, UnitTest::expect_crash) {
         const std::filesystem::path path{std::string(1024u, 'x')};
 #if defined(_MSC_VER) and defined(_ITERATOR_DEBUG_LEVEL)
         const AllocationFailure fault{_ITERATOR_DEBUG_LEVEL != 0 ? 1 : 0};
@@ -909,13 +906,12 @@ namespace pP::game::tests::detail::display {
         // MSVC Debug path::string first allocates an iterator proxy inside
         // basic_string's noexcept allocator constructor. Failing that proxy
         // terminates within the STL; fail the following payload allocation
-        // instead to exercise the recoverable application boundary.
+        // instead to exercise the application fatal boundary.
         const AllocationFailure fault{1};
 #else
         const AllocationFailure fault{};
 #endif
-        const auto failed = writeFileAtomically(path, "replacement");
-        PPR_TEST_ASSERT(failed == std::errc::not_enough_memory);
+        (void) writeFileAtomically(path, "replacement");
     };
 
     PPR_UNIT_TEST (atomic_write_diagnostic_allocation_preserves_open_error) {
@@ -1380,8 +1376,11 @@ namespace pP::game::tests {
         _.recurse({
             detail::display::screenshot_settlement_saves_unique_png_and_logs_reproduction,
             detail::display::draft_round_trip_matches_committed,
-            detail::display::monitor_copy_failure_never_substitutes_defaults,
-            detail::display::confirm_preparation_failure_preserves_complete_snapshot,
+            detail::display::draft_monitor_allocation_failure_is_fatal,
+            detail::display::settings_monitor_allocation_failure_is_fatal,
+            detail::display::monitor_comparison_does_not_allocate,
+            detail::display::confirm_geometry_allocation_failure_is_fatal,
+            detail::display::revert_geometry_allocation_failure_is_fatal,
             detail::display::acknowledgement_moves_owned_snapshots_without_allocation,
             detail::display::runtime_layer_preserves_long_monitor_name,
             detail::display::switching_round_trip_matches_committed,
@@ -1411,7 +1410,7 @@ namespace pP::game::tests {
             detail::display::atomic_write_round_trips_and_clears_temp,
             detail::display::atomic_write_failure_preserves_destination_and_cleans_staging,
             detail::display::atomic_write_open_failure_reports_error_without_creating_destination,
-            detail::display::atomic_write_allocation_failure_is_not_enough_memory,
+            detail::display::atomic_write_allocation_failure_is_fatal,
             detail::display::atomic_write_diagnostic_allocation_preserves_open_error,
             detail::display::confirm_counts_down_and_expires_once,
             detail::display::confirm_holds_while_revert_pends,
