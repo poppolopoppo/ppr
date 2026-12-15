@@ -523,15 +523,7 @@ namespace pP {
 
     static void glfwWindowSizeCallback_(::GLFWwindow *p_glfw_window, const int size_x, const int size_y) {
         Window &window = getWindowFromGlfwHandle_(p_glfw_window);
-        [[maybe_unused]] const int2 old_size = window.m_window_size;
         window.m_window_size = int2{size_x, size_y};
-
-#if 0 // The framebuffer callback below is the single driver of m_when_resized: see comment bellow
-        window.m_when_resized(window, old_size);
-
-        auto &g_service = GlfwWindow::get();
-        PPR_LOG_WARNING_ON_FAIL(GlfwWindow, g_service.m_when_window_resized(window, old_size));
-#endif
     }
 
     // The framebuffer callback below is the single driver of m_when_resized: rendering and

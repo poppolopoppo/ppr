@@ -228,12 +228,6 @@ namespace pP {
                                          duration_cast<nanoseconds>(entry.m_timestamp - m_started_at).count()) /
                                      1e9;
 
-#if 0
-        hal::outputDebugFmt("{} [{:08.3f}][{}][{}] -- {} {}\n",
-            toString_<char>(entry.m_site.m_verbosity),
-            elapsed_seconds, entry.m_thread_id, entry.m_site.m_category.m_name.view(),
-            entry.m_message, entry.m_params);
-#else
         if (not entry.m_message.empty()) {
             std::println(
                 std::cout, "{:08.3f} {} {} [{:16}] -- {} {}", elapsed_seconds, entry.m_thread_id,
@@ -250,7 +244,6 @@ namespace pP {
         if (entry.m_site.m_category.m_flags & Category::immediate) {
             std::cout.flush();
         }
-#endif
     }
 
     void Log::Handler::backgroundWorkerLoop_(Handler &handler) noexcept {

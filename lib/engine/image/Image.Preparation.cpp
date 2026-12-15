@@ -530,15 +530,4 @@ namespace pP::image {
 
         return result;
     }
-#if 0
-    Expected<TexturePreparation> prepareTextures(
-        std::shared_ptr<const asset::PackSet> packs, Array<TextureDefinition> textures,
-        const asset::RequestGeneration generation, SharedContext context, config::Diagnostics &diagnostics,
-        const TexturePreparationLimits &limits) {
-        return TexturePreparation::start(
-            parallel::backgroundPool(), std::move(packs), TextureProcessor{std::move(textures), limits}, generation,
-            std::move(context), diagnostics);
-    }
-#else
-#endif
 }

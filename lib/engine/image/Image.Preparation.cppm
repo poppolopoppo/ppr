@@ -138,14 +138,6 @@ export namespace pP::image {
 
     using TexturePreparation = asset::PreparationRequest<TextureProcessor>;
 
-#if 0
-    /// Thin factory; lifecycle, generation and owning result stamps are shared
-    /// engine.asset behavior. No worker step uploads GPU data.
-    [[nodiscard]] Expected<TexturePreparation> prepareTextures(
-        std::shared_ptr<const asset::PackSet> packs, Array<TextureDefinition> textures,
-        asset::RequestGeneration generation, SharedContext context, config::Diagnostics &diagnostics,
-        const TexturePreparationLimits &limits = {});
-#else
     /// Thin factory; lifecycle, generation and owning result stamps are shared
     /// engine.asset behavior. No worker step uploads GPU data.
     [[nodiscard]] inline Expected<TexturePreparation> prepareTextures(
@@ -156,5 +148,4 @@ export namespace pP::image {
             parallel::backgroundPool(), packs, TextureProcessor{textures, limits, reusable}, generation,
             std::move(context), diagnostics);
     }
-#endif
 }
