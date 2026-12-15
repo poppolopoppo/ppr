@@ -319,9 +319,7 @@ namespace demo {
             const auto boundary = m_session.driver() ? m_session.driver()->presentationBoundary() : std::nullopt;
             const bool particle_held = stage.m_particle_presentation == EParticlePresentation::held;
             const bool returning = m_world.awaitingWorkshopPicture();
-            if (m_world.m_workshop_open and
-                m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::generating and
-                not returning) {
+            if (m_world.m_workshop_open and not m_world.generatingWorkshopGame() and not returning) {
                 if (m_world.activationPending() or m_world.returningFromWorkshop()) {
                     stage.m_offer = NoWorldScreen{ENoWorldReason::ui_screen};
                 } else if (m_world.m_workshop_displayed and
@@ -3051,7 +3049,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code advanceWorkshop_() {
-            if (m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating) {
+            if (m_world.generatingWorkshopGame()) {
                 return advanceWorldJob_();
             }
 
@@ -3059,16 +3057,8 @@ namespace demo {
                 m_close_requested.store(false, std::memory_order_release);
                 PPR_RETURN_ERROR_ON_FAIL(Demo, requestWorkshopExit_());
             }
-            if (m_world.m_workshop_closing) {
-                if (m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::draining_preview) {
-                    m_world.abandonWorkshopGame();
-                }
 
-                m_world.m_workshop->configureLivePreview(false, {}, m_world.m_workshop_ui.m_mode);
-                m_world.cancelWorkshopPreview();
-            }
-
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.m_workshop->update());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_world.updateWorkshopPreview());
             const bool awaiting_exit = m_world.m_documents.exiting();
             if (const auto error = m_world.m_documents.settle(*m_world.m_workshop)) {
                 m_world.m_workshop_error = error.message();
@@ -3123,12 +3113,7 @@ namespace demo {
                 case colony::EWorkshopIntent::preview_settings_changed:
                     error = m_world.m_workshop->setWorldEdge(m_world.m_workshop_ui.m_world_edge);
                     break;
-                case colony::EWorkshopIntent::cancel:
-                    m_world.cancelWorkshopPreview();
-                    if (m_world.publishingWorkshop() and not m_world.activationPending()) {
-                        m_world.m_upload.cancel();
-                    }
-                    break;
+                case colony::EWorkshopIntent::cancel: m_world.cancelWorkshopPreview(); break;
                 case colony::EWorkshopIntent::save: error = m_world.m_workshop->save(); break;
                 case colony::EWorkshopIntent::reload: error = m_world.m_documents.reload(*m_world.m_workshop); break;
                 case colony::EWorkshopIntent::revert:
@@ -3153,7 +3138,6 @@ namespace demo {
                 }
                 case colony::EWorkshopIntent::return_to_game:
                     if (m_session.driver() or m_world.m_workshop_capturing) {
-                        m_world.m_workshop->configureLivePreview(false, {}, m_world.m_workshop_ui.m_mode);
                         m_world.m_workshop_closing = true;
                     }
                     break;
@@ -3173,7 +3157,6 @@ namespace demo {
                     }
 
                     if (m_session.driver()) {
-                        m_world.m_workshop->configureLivePreview(false, {}, m_world.m_workshop_ui.m_mode);
                         m_world.m_workshop_closing = true;
                     } else {
                         error = edit_rejected ? std::make_error_code(std::errc::operation_not_permitted)
@@ -3214,12 +3197,6 @@ namespace demo {
                     m_world.m_workshop_edit_diagnostics.clear();
                 }
             }
-        }
-
-        void configureWorkshopPreview_() {
-            m_world.m_workshop->configureLivePreview(
-                m_world.m_workshop_ui.m_automatic_live and not m_world.workshopTransitionPending(),
-                m_world.m_documents.previewSpec(), m_world.m_workshop_ui.m_mode);
         }
 
         void applyUnsavedAction_(const game::ui::EUnsavedAction action) {
@@ -3288,7 +3265,7 @@ namespace demo {
                                     m_world.m_workshop_displayed_preview.get() == m_world.m_workshop->preview(),
                     .m_draft_invalid = m_world.m_workshop->draftInvalid(),
                     .m_has_game = m_session.driver() != nullptr or m_world.m_workshop_capturing,
-                    .m_starting = m_world.m_workshop_game_phase != game::WorldSession::WorkshopGamePhase::none,
+                    .m_starting = m_world.startingWorkshopGame(),
                     .m_can_start_game = not m_world.m_workshop_capturing and m_world.workshopProfileSelected()};
             }();
 
@@ -3639,7 +3616,6 @@ namespace demo {
             }
 
             if (m_world.m_workshop_open) {
-                configureWorkshopPreview_();
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorkshop_());
                 m_simulation.suspend();
                 return {};
@@ -4452,8 +4428,7 @@ namespace demo {
                 if (not m_world.returningFromWorkshop()) {
                     drawWorkshop_();
                 }
-                if (m_world.returningFromWorkshop() or
-                    m_world.m_workshop_game_phase == game::WorldSession::WorkshopGamePhase::generating) {
+                if (m_world.returningFromWorkshop() or m_world.generatingWorkshopGame()) {
                     std::ignore = drawWorldModal_();
                 }
 

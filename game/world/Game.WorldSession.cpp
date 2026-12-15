@@ -465,10 +465,6 @@ namespace pP::game {
             current->setPaused(true);
         }
 
-        if (m_pending_authored_game_source) {
-            m_workshop_game_phase = WorkshopGamePhase::generating;
-        }
-
         return {};
     }
 
@@ -597,7 +593,7 @@ namespace pP::game {
             }
 
             m_cancel_requested = false;
-            if (m_workshop_game_phase == WorkshopGamePhase::generating) {
+            if (startingWorkshopGame()) {
                 m_workshop_error = view.m_error ? view.m_error.message() + "\n" + std::string{m_job->diagnosticText()}
                                                 : "Game preparation cancelled; authoring draft retained.";
                 abandonWorkshopGame();
@@ -867,6 +863,12 @@ namespace pP::game {
 
     Expected<WorldSession::WorkshopStep> WorldSession::advanceWorkshop(
         const bool closing, GameSession &session, const FramePreview frame) {
+        // Document settlement can authorize exit after the worker update.
+        // A superseded start must not run when the user dismisses the prompt.
+        if (startingWorkshopGame() and (m_workshop_closing or m_documents.pending())) {
+            abandonWorkshopGame();
+        }
+
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_job->update(true));
         if (m_workshop_capturing) {
             const auto view = m_job->view();
@@ -897,9 +899,23 @@ namespace pP::game {
         m_workshop_restore.reset();
     }
 
+    std::error_code WorldSession::updateWorkshopPreview() {
+        m_workshop->configureLivePreview(
+            m_workshop_ui.m_automatic_live and not workshopTransitionPending(), m_documents.previewSpec(),
+            m_workshop_ui.m_mode);
+        if (m_workshop_closing) {
+            cancelWorkshopPreview();
+        }
+
+        return m_workshop->update();
+    }
+
     void WorldSession::cancelWorkshopPreview() {
         m_workshop->cancel();
         m_queued = {};
+        if (canCancelWorkshopUpload()) {
+            m_upload.cancel();
+        }
     }
 
     const colony::ContentAuthoringSession *WorldSession::validatedWorkshopDraft() const {
@@ -943,19 +959,20 @@ namespace pP::game {
             session->draftSnapshot(), qualified->string());
         m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
         cancelWorkshopPreview();
-        m_workshop_game_phase = WorkshopGamePhase::draining_preview;
+
+        // A retry can follow a restored transition. Only admission starts a new one.
+        m_transition = {};
         return {};
     }
 
     bool WorldSession::driverPublished() {
         m_published = true;
         m_committed_preview.m_mode = EGridDiagnosticMode::textured;
-        if (m_workshop_game_phase != WorkshopGamePhase::generating) {
+        if (not generatingWorkshopGame()) {
             return false;
         }
 
         m_authored_game_source = std::move(m_pending_authored_game_source);
-        m_workshop_game_phase = WorkshopGamePhase::none;
         m_workshop_open = false;
         clearWorkshopPictures();
         m_workshop_displayed = false;
@@ -965,7 +982,6 @@ namespace pP::game {
     void WorldSession::abandonWorkshopGame() noexcept {
         m_pending_authored_game_source.reset();
         m_workshop_edit_terrain = false;
-        m_workshop_game_phase = WorkshopGamePhase::none;
     }
 
     void WorldSession::beginWorkshopReturn(colony::ColonyDriver &driver, const u64 reservation_epoch) {
@@ -1044,7 +1060,7 @@ namespace pP::game {
 
     Expected<WorldSession::WorkshopStep> WorldSession::advanceWorkshopUpload(
         const bool closing, const colony::ColonyDriver *const current, const FramePreview frame) {
-        const bool accepting = not m_workshop_closing and m_workshop_game_phase == WorkshopGamePhase::none;
+        const bool accepting = not m_workshop_closing and not startingWorkshopGame();
         if (auto prepared = m_workshop->takePresentation(); prepared and accepting) {
             m_queued = {std::move(prepared), m_workshop->previewHandle(), m_workshop->session()->root()};
         }
@@ -1062,7 +1078,7 @@ namespace pP::game {
             }
         }
 
-        if (publishingWorkshop() and not m_workshop_restoring and not activationPending()) {
+        if (canCancelWorkshopUpload()) {
             const bool stale = m_staged.m_preview and not m_documents.matches(
                                                           *m_workshop, *m_staged.m_preview, m_staged.m_root,
                                                           m_staged.m_frame->m_diagnostic_mode);
@@ -1098,7 +1114,7 @@ namespace pP::game {
         }
 
         const bool idle = not m_workshop->busy();
-        if (m_workshop_game_phase == WorkshopGamePhase::draining_preview and idle and not m_job->busy()) {
+        if (startingWorkshopGame() and idle and not m_job->busy()) {
             return WorkshopStep::start_game;
         }
 

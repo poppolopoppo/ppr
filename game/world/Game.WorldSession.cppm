@@ -184,12 +184,6 @@ namespace pP::game {
         WorldSession(const WorldSession &) = delete;
         WorldSession &operator=(const WorldSession &) = delete;
 
-        enum class WorkshopGamePhase : u8 {
-            none,
-            draining_preview,
-            generating
-        };
-
         enum class WorkshopStep : u8 {
             wait,
             submit,
@@ -237,7 +231,6 @@ namespace pP::game {
         std::filesystem::path m_workshop_edit_diagnostics_root{};
         float m_workshop_game_plane_height{};
         EGridDiagnosticMode m_workshop_displayed_mode{EGridDiagnosticMode::textured};
-        WorkshopGamePhase m_workshop_game_phase{};
 
         bool m_modal{true};
         bool m_published{};
@@ -330,9 +323,16 @@ namespace pP::game {
             return publishingWorkshop() or m_queued.m_frame;
         }
         void clearWorkshopPictures() noexcept;
+        [[nodiscard]] std::error_code updateWorkshopPreview();
         void cancelWorkshopPreview();
+        [[nodiscard]] bool startingWorkshopGame() const noexcept {
+            return m_pending_authored_game_source != nullptr;
+        }
+        [[nodiscard]] bool generatingWorkshopGame() const noexcept {
+            return startingWorkshopGame() and m_transition.m_phase != ESessionWorldPhase::idle;
+        }
         [[nodiscard]] bool workshopTransitionPending() const noexcept {
-            return m_workshop_closing or m_documents.pending() or m_workshop_game_phase != WorkshopGamePhase::none;
+            return m_workshop_closing or m_documents.pending() or startingWorkshopGame();
         }
         [[nodiscard]] bool workshopProfileSelected() const;
         [[nodiscard]] std::error_code requestWorkshopGame(config::Diagnostics &diagnostics);
@@ -358,6 +358,9 @@ namespace pP::game {
         std::optional<Preview> m_preview_job{};
 
         [[nodiscard]] const colony::ContentAuthoringSession *validatedWorkshopDraft() const;
+        [[nodiscard]] bool canCancelWorkshopUpload() const noexcept {
+            return publishingWorkshop() and not m_workshop_restoring and not activationPending();
+        }
         [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
             bool closing, const colony::ColonyDriver *current, FramePreview frame);
 
