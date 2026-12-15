@@ -8,6 +8,8 @@ import game.display;
 import std;
 
 namespace pP::game {
+    PPR_DEFINE_LOG_CATEGORY(GameDiagnosticsLog, info, none)
+
     // ------------------------------------------------------------------
     // profile capture readiness
     // ------------------------------------------------------------------
@@ -847,6 +849,38 @@ namespace pP::game {
     // ------------------------------------------------------------------
     // Profile SDK admission and completion
     // ------------------------------------------------------------------
+
+    Expected<ProfileCaptureObservation> GameDiagnostics::profileObservation(
+        RenderLane *const lane, const std::optional<u64> tick, const TimePoint now,
+        const std23::function_ref<EProfileCaptureBackend()> backend) {
+        if (not std::exchange(m_profile_backend_noted, true)) {
+            m_profile_capture->noteBackend(backend(), now);
+        }
+
+        auto result = advanceSdk(lane);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GameDiagnosticsLog, result);
+
+        ProfileCaptureObservation observation{};
+        if (*result) {
+            observation.m_sdk_operation_completed = true;
+            observation.m_sdk_operation = (**result).m_operation;
+            observation.m_sdk_operation_error = (**result).m_error;
+            observation.m_sdk_status = std::move((**result).m_status);
+        }
+
+        observation.m_accepted_scene_frames = std::exchange(m_profile_frames.m_accepted, 0u);
+        observation.m_ui_only_frames = std::exchange(m_profile_frames.m_ui_only, 0u);
+        observation.m_rejected_frames = std::exchange(m_profile_frames.m_rejected, 0u);
+        observation.m_active_presentation_seconds = std::exchange(m_profile_frames.m_active_seconds, 0.0);
+
+        m_profile_last_tick = tick.value_or(m_profile_last_tick);
+        observation.m_tick = m_profile_last_tick;
+        observation.m_scene_frame_index = m_profile_frames.m_frame;
+        observation.m_screen_frame_index = m_profile_frames.m_frame;
+        observation.m_world_id = m_profile_frames.m_world.m_world_generation;
+        observation.m_publication_id = m_profile_frames.m_world.m_job_id;
+        return observation;
+    }
 
     void GameDiagnostics::requestSdk(
         const EProfileCaptureSdkOperation operation, Renderer &renderer, const EProfileCaptureBackend backend) {

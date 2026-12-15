@@ -2432,15 +2432,14 @@ namespace demo {
         /// constructed only for this requested capture.
         [[nodiscard]] std::error_code setProfileCapture(
             const game::EProfileCaptureTool tool, const game::EProfileCaptureWorkload workload,
-            std::filesystem::path output) {
-            m_diagnostics.m_profile_output = std::move(output);
+            const std::filesystem::path &output) {
             m_diagnostics.m_profile_sdk = game::createProfileCaptureSdk();
 
             m_diagnostics.m_profile_capture = std::make_unique<game::ProfileCapture>();
             PPR_RETURN_ERROR_ON_FAIL(
                 Demo, m_diagnostics.m_profile_capture->begin(
-                          m_diagnostics.m_profile_output, tool, workload, std::string_view{}, 0u,
-                          m_diagnostics.m_profile_sdk.get(), ITimerClock::steady().now()));
+                          output, tool, workload, std::string_view{}, 0u, m_diagnostics.m_profile_sdk.get(),
+                          ITimerClock::steady().now()));
             return {};
         }
 
@@ -2454,23 +2453,18 @@ namespace demo {
                 return false;
             }
 
-            const bool pending = m_diagnostics.m_profile_capture->pauseBeforeFirstTickPending();
-            if (m_session.driver()->paused()) {
-                if (pending) {
-                    m_diagnostics.m_profile_capture->notePauseApplied(m_session.driver()->tickCount());
-                }
-                return false;
-            }
-
             // Production pause action. A world transition can restore a
             // retained unpaused fact, so the freeze is re-asserted until the
             // capture completes.
-            m_session.driver()->setPaused(true);
-            m_tools.clearControlInput();
-            if (pending) {
+            const bool changed = not m_session.driver()->paused();
+            if (changed) {
+                m_session.driver()->setPaused(true);
+                m_tools.clearControlInput();
+            }
+            if (m_diagnostics.m_profile_capture->pauseBeforeFirstTickPending()) {
                 m_diagnostics.m_profile_capture->notePauseApplied(m_session.driver()->tickCount());
             }
-            return true;
+            return changed;
         }
 
         /// One production turn: admit a pending lane-bound vendor operation,
@@ -2520,28 +2514,16 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code advanceProfileCapture_(const TimePoint now) {
-            if (not m_diagnostics.m_profile_capture) {
-                return {};
-            }
+            const auto *const driver = m_session.driver();
+            auto observation = m_diagnostics.profileObservation(
+                renderLane(), driver ? std::optional{driver->tickCount()} : std::nullopt, now,
+                [this] { return profileCaptureBackend_(); });
+            PPR_RETURN_ERROR_ON_FAIL(Demo, observation);
 
-            if (not m_diagnostics.m_profile_backend_noted) {
-                m_diagnostics.m_profile_backend_noted = true;
-                m_diagnostics.m_profile_capture->noteBackend(profileCaptureBackend_(), now);
-            }
-            auto result = m_diagnostics.advanceSdk(renderLane());
-            PPR_RETURN_ERROR_ON_FAIL(Demo, result);
-
-            auto observation = buildProfileCaptureObservation_();
-            if (*result) {
-                observation.m_sdk_operation_completed = true;
-                observation.m_sdk_operation = (**result).m_operation;
-                observation.m_sdk_operation_error = (**result).m_error;
-                observation.m_sdk_status = std::move((**result).m_status);
-            }
-
-            auto action = m_diagnostics.m_profile_capture->advance(observation, now);
+            observeProfileScene_(*observation);
+            auto action = m_diagnostics.m_profile_capture->advance(*observation, now);
             PPR_RETURN_ERROR_ON_FAIL(Demo, action);
-            if (action and action->has_value()) {
+            if (*action) {
                 executeProfileCaptureAction_(**action);
             }
             return {};
@@ -2559,24 +2541,9 @@ namespace demo {
             }
         }
 
-        game::ProfileCaptureObservation buildProfileCaptureObservation_() {
-            game::ProfileCaptureObservation observation{};
-
-            observation.m_accepted_scene_frames = std::exchange(m_diagnostics.m_profile_frames.m_accepted, 0u);
-            observation.m_ui_only_frames = std::exchange(m_diagnostics.m_profile_frames.m_ui_only, 0u);
-            observation.m_rejected_frames = std::exchange(m_diagnostics.m_profile_frames.m_rejected, 0u);
-            observation.m_active_presentation_seconds = std::exchange(
-                m_diagnostics.m_profile_frames.m_active_seconds, 0.0);
-
+        void observeProfileScene_(game::ProfileCaptureObservation &observation) {
             observation.m_world_admitted = m_session.driverReady() and m_world.admitted();
             observation.m_simulation_paused = m_session.driver() and m_session.driver()->paused();
-            observation.m_tick = m_session.driver() ? m_session.driver()->tickCount()
-                                                    : m_diagnostics.m_profile_last_tick;
-            m_diagnostics.m_profile_last_tick = observation.m_tick;
-            observation.m_scene_frame_index = m_diagnostics.m_profile_frames.m_frame;
-            observation.m_screen_frame_index = m_diagnostics.m_profile_frames.m_frame;
-            observation.m_world_id = m_diagnostics.m_profile_frames.m_world.m_world_generation;
-            observation.m_publication_id = m_diagnostics.m_profile_frames.m_world.m_job_id;
 
             if (const safe_ptr<Camera> camera = getMainCamera(); camera.isValid()) {
                 observation.m_camera_origin = camera->getOrigin();
@@ -2591,7 +2558,6 @@ namespace demo {
 
             observation.m_close_requested = m_close_requested.load(std::memory_order_acquire);
             observation.m_shutdown_error = m_tools.m_input_error;
-            return observation;
         }
 
         Array<game::ProfileCaptureSetting> profileCaptureSettings_() const {
@@ -2657,16 +2623,16 @@ namespace demo {
                 return 1;
             }
 
-            const std::error_code result = m_diagnostics.m_profile_capture->finish(cleanup_error);
-            const game::EProfileCaptureStatus status = m_diagnostics.m_profile_capture->status();
+            auto &capture = *m_diagnostics.m_profile_capture;
+            const auto result = capture.finish(cleanup_error);
+            const auto status = capture.status();
             std::println(
                 "[profile-capture] status={} ready={} accepted={} active_s={:.3f} report={}",
-                game::profileCaptureStatusName(status), m_diagnostics.m_profile_capture->readyWritten(),
-                m_diagnostics.m_profile_capture->acceptedFrames(),
-                m_diagnostics.m_profile_capture->activePresentationSeconds(),
-                (m_diagnostics.m_profile_output / "final-state.json").string());
-            if (result and not m_diagnostics.m_profile_capture->reason().empty()) {
-                std::cerr << "[profile-capture] reason: " << m_diagnostics.m_profile_capture->reason() << '\n';
+                game::profileCaptureStatusName(status), capture.readyWritten(), capture.acceptedFrames(),
+                capture.activePresentationSeconds(),
+                (capture.output() / game::kProfileCaptureFinalStateFileName).string());
+            if (result and not capture.reason().empty()) {
+                std::cerr << "[profile-capture] reason: " << capture.reason() << '\n';
             }
             if (result and cleanup_error) {
                 std::cerr << "[profile-capture] cleanup: " << cleanup_error.message() << '\n';
@@ -3817,9 +3783,7 @@ namespace demo {
         void settleGameFrame_(const RenderFrameResult &result) {
             m_presentation.settle(result, reservationEpoch_());
 
-            if (m_diagnostics.m_profile_capture) {
-                m_diagnostics.m_profile_frames.observe(result);
-            }
+            m_diagnostics.observeProfileFrame(result);
             if (m_automation.m_display_exercise) {
                 settleExerciseCapture_(result);
                 if (m_automation.m_exercise_frames.settle(result, m_automation.m_evidence)) {

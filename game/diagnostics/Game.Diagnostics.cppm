@@ -9,7 +9,7 @@ import engine.sim;
 import game.profile_capture;
 import std;
 
-export namespace pP::game {
+namespace pP::game {
     // ------------------------------------------------------------------
     // profile capture readiness
     // ------------------------------------------------------------------
@@ -22,7 +22,9 @@ export namespace pP::game {
 
         void observe(const RenderFrameResult &result) noexcept;
     };
+}
 
+export namespace pP::game {
     // ------------------------------------------------------------------
     // Frame telemetry and asynchronous GPU stage correlation
     // ------------------------------------------------------------------
@@ -168,14 +170,10 @@ namespace pP::game {
         game::GameTelemetry m_telemetry{};
         std::optional<std::filesystem::path> m_capture_frame_path{};
         std::optional<u64> m_capture_frame_sequence{};
-        std::unique_ptr<game::ProfileCapture> m_profile_capture{};
         std::unique_ptr<game::IProfileCaptureSdk> m_profile_sdk{};
-        std::filesystem::path m_profile_output{};
-        game::ProfileFrames m_profile_frames{};
-        u64 m_profile_last_tick{};
+        std::unique_ptr<game::ProfileCapture> m_profile_capture{};
         float m_main_ms_last{0.0f};
         bool m_worldgen_report{};
-        bool m_profile_backend_noted{};
         std::atomic<bool> m_capture_frame_complete{};
         bool m_inspection_capture_requested{};
 
@@ -201,6 +199,15 @@ namespace pP::game {
                    not m_capture_frame_complete.load(std::memory_order_acquire);
         }
 
+        void observeProfileFrame(const RenderFrameResult &result) noexcept {
+            if (m_profile_capture) {
+                m_profile_frames.observe(result);
+            }
+        }
+        [[nodiscard]] Expected<ProfileCaptureObservation> profileObservation(
+            RenderLane *lane, std::optional<u64> tick, TimePoint now,
+            std23::function_ref<EProfileCaptureBackend()> backend);
+
         struct SdkResult {
             ProfileCaptureSdkStatus m_status{};
             std::error_code m_error{};
@@ -218,7 +225,10 @@ namespace pP::game {
 
     private:
         bool m_screenshot_failed{};
+        bool m_profile_backend_noted{};
         mutable std::atomic<bool> m_capture_deferred{};
+        ProfileFrames m_profile_frames{};
+        u64 m_profile_last_tick{};
         SdkResult m_sdk_result{};
         std::unique_ptr<RenderLaneOperation> m_sdk_work{};
         std::optional<RenderLaneOperationTicket> m_sdk_ticket{};
