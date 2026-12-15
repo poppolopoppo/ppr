@@ -572,6 +572,47 @@ namespace pP {
     // teardown
     // ------------------------------------------------------------------
 
+    namespace {
+        // A failing pass (including its diagnostics) must not prevent the
+        // other owners from settling. Record the error before formatting it.
+        template<typename Pass>
+        void settlePass_(std::error_code &first, const std::unique_ptr<Pass> &pass, const auto operation) noexcept {
+            if (not pass) {
+                return;
+            }
+
+            std::error_code error{};
+            try {
+                error = std::invoke(operation, *pass);
+            } catch (const std::bad_alloc &) {
+                hal::fatalExit("allocation-failure");
+            } catch (const std::system_error &failure) {
+                error = failure.code() ? failure.code() : std::make_error_code(std::errc::state_not_recoverable);
+            } catch (...) {
+                error = std::make_error_code(std::errc::state_not_recoverable);
+            }
+
+            if (not error) {
+                return;
+            }
+            if (not first) {
+                first = error;
+            }
+
+            try {
+                PPR_LOG(
+                    Editor, error, "pass teardown failed",
+                    {{"pass", typeid(Pass).name()},
+                        {"operation", operation == &Pass::shutdown ? "shutdown" : "notifyDeviceLost"},
+                        {"category", error.category().name()}, {"value", error.value()}, {"message", error.message()}});
+            } catch (const std::bad_alloc &) {
+                hal::fatalExit("allocation-failure");
+            } catch (...) {
+                // The original failure is already retained; continue independent releases.
+            }
+        }
+    }
+
     std::error_code ApplicationEditor::shutdown() {
         std::error_code first_err{};
         if (auto *const lane = renderLane()) {
@@ -593,27 +634,17 @@ namespace pP {
         // UNKNOWN boundary itself: no exception between classification and
         // the fail-stop may skip _Exit.
         try {
-            if (const std::error_code teardown_err = prepareGpuTeardown_()) {
-                if (not first_err) {
-                    first_err = teardown_err;
-                }
-            }
+            first_err = prepareGpuTeardown_();
             if (gpuTeardownDisposition() == GpuQuiescence::kUnknown) {
                 failStopOnUnknownGpuTeardown_(first_err);
             }
         } catch (...) {
             failStopOnUnknownGpuTeardown_(first_err);
         }
+
         const bool device_loss_confirmed = gpuTeardownDisposition() == GpuQuiescence::kRemovalConfirmed;
-        // P2 teardown order: settle lane packets first (no new lane frame
-        // can start afterwards), then release renderer/lane-owned GPU state
-        // ON the lane while main-owned triangle GPU state releases on main
-        // below (its GpuCaches captured the initializing main thread and
-        // reject other threads). The UI service shuts down on main below
-        // (ImGui context is client-owned); windows die on main after the
-        // base shutdown joins the lane.
-        bool lane_releases_done = false;
-        if (renderLaneOwnsRenderer_()) {
+        const bool threaded = renderLaneOwnsRenderer_();
+        if (threaded) {
             // Gated settle: the drain's handoff error is retained and an
             // unacknowledged drain escalates (no release behind outstanding
             // handoff), mirroring the acknowledged-handoff rule below.
@@ -626,41 +657,38 @@ namespace pP {
                 failStopOnUnknownGpuTeardown_(
                     drain_err ? drain_err : std::make_error_code(std::errc::operation_canceled));
             }
+        }
 
-            // These main-owned packets were never handed to the lane. Release
-            // their GPU leases only below positive quiescence and drain proof,
-            // while their owning passes and RHI service still exist.
-            m_grid_stage = GridPass::GridStagedFrame{};
-            m_triangle_stage = TrianglePass::TriangleStagedFrame{};
+        // Release unsubmitted leases after quiescence and drain proof,
+        // while their owning passes and RHI service still exist.
+        m_grid_stage = GridPass::GridStagedFrame{};
+        m_triangle_stage = TrianglePass::TriangleStagedFrame{};
 
-            releaseOnRenderLane_(first_err, [this, device_loss_confirmed]() -> std::error_code {
+        const auto revoke_scene = [this, threaded, device_loss_confirmed](std::error_code &first) {
+            invalidateReleasedScene_();
+            if (not threaded and m_post_process) {
+                m_post_process->invalidateRetainedPicture();
+            }
+
+            if (device_loss_confirmed) {
+                PPR_LOG(Editor, warning, "shutdown idle wait failed, confirming device loss", {});
+                getRenderer().notifyDeviceLost();
+                settlePass_(first, m_grid_pass, &GridPass::notifyDeviceLost);
+                settlePass_(first, m_post_process, &PostProcessPass::notifyDeviceLost);
+                settlePass_(first, m_reconstruction, &ReconstructionPass::notifyDeviceLost);
+            }
+        };
+        const auto shutdown_passes = [this](std::error_code &first) {
+            settlePass_(first, m_grid_pass, &GridPass::shutdown);
+            settlePass_(first, m_post_process, &PostProcessPass::shutdown);
+            settlePass_(first, m_reconstruction, &ReconstructionPass::shutdown);
+        };
+
+        if (threaded) {
+            releaseOnRenderLane_(first_err, [revoke_scene, shutdown_passes] {
                 std::error_code lane_err{};
-                invalidateReleasedScene_();
-
-                if (device_loss_confirmed) {
-                    PPR_LOG(Editor, warning, "shutdown idle wait failed, confirming device loss", {});
-                    getRenderer().notifyDeviceLost();
-                    if (m_grid_pass) {
-                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->notifyDeviceLost());
-                    }
-                    if (m_post_process) {
-                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->notifyDeviceLost());
-                    }
-                    if (m_reconstruction) {
-                        PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->notifyDeviceLost());
-                    }
-                }
-
-                // Triangle notifications and shutdown retain main-thread cache affinity.
-                if (m_grid_pass) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_grid_pass->shutdown());
-                }
-                if (m_post_process) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_post_process->shutdown());
-                }
-                if (m_reconstruction) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, lane_err, m_reconstruction->shutdown());
-                }
+                revoke_scene(lane_err);
+                shutdown_passes(lane_err);
                 return lane_err;
             });
 
@@ -673,73 +701,25 @@ namespace pP {
                     failStopOnUnknownGpuTeardown_(terminal);
                 }
             }
-            // Triangle caches retain affinity to the initializing main thread.
-            // Finish here before base shutdown releases the renderer and RHI.
-            // No further triangle work is admitted after. Each stage retains
-            // the first error and continues independent cleanup; no
-            // exception escapes past the resets and the base shutdown's
-            // stop/join. UNKNOWN/unacknowledged fail-stop above is preserved
-            // (failStopOnUnknownGpuTeardown_ never returns); ordinary
-            // operation errors propagate via retain only.
-            try {
-                if (device_loss_confirmed and m_triangle_pass) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->notifyDeviceLost());
-                }
-            } catch (const std::bad_alloc &) {
-                hal::fatalExit("allocation-failure");
-            } catch (...) {
-                if (not first_err) {
-                    first_err = std::make_error_code(std::errc::state_not_recoverable);
-                }
-            }
+        } else {
+            revoke_scene(first_err);
+        }
 
-            try {
-                if (m_triangle_pass) {
-                    PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->shutdown());
-                }
-            } catch (const std::bad_alloc &) {
-                hal::fatalExit("allocation-failure");
-            } catch (...) {
-                if (not first_err) {
-                    first_err = std::make_error_code(std::errc::state_not_recoverable);
-                }
-            }
+        // Triangle caches retain affinity to the initializing main thread.
+        if (device_loss_confirmed) {
+            settlePass_(first_err, m_triangle_pass, &TrianglePass::notifyDeviceLost);
+        }
 
+        const auto reset_targets = [this] {
             m_grid_pass.reset();
             m_post_process.reset();
             m_reconstruction.reset();
             releaseStageTargets_();
+        };
+        if (threaded) {
+            settlePass_(first_err, m_triangle_pass, &TrianglePass::shutdown);
+            reset_targets();
             m_triangle_pass.reset();
-            lane_releases_done = true;
-        }
-
-        if (not lane_releases_done) {
-            // Inline has no queued lane packets. The positive quiescence guard
-            // above likewise precedes release of unconsumed main-side stages.
-            m_grid_stage = GridPass::GridStagedFrame{};
-            m_triangle_stage = TrianglePass::TriangleStagedFrame{};
-
-            invalidateReleasedScene_();
-            if (m_post_process) {
-                m_post_process->invalidateRetainedPicture();
-            }
-        }
-
-        if (device_loss_confirmed and not lane_releases_done and not renderLaneOwnsRenderer_()) {
-            PPR_LOG(Editor, warning, "shutdown idle wait failed, confirming device loss", {});
-            getRenderer().notifyDeviceLost();
-            if (m_grid_pass) {
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_grid_pass->notifyDeviceLost());
-            }
-            if (m_post_process) {
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_post_process->notifyDeviceLost());
-            }
-            if (m_reconstruction) {
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_reconstruction->notifyDeviceLost());
-            }
-            if (m_triangle_pass) {
-                PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->notifyDeviceLost());
-            }
         }
 
         noteTeardownStage_("scene");
@@ -774,7 +754,7 @@ namespace pP {
             // on main last. Quiescence permits the GPU release — it never
             // migrates frontend destruction to the worker.
             PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, shutdownImGuiFrontendDetachedOnMain(*m_ui_service));
-            if (renderLaneOwnsRenderer_()) {
+            if (threaded) {
                 releaseOnRenderLane_(first_err, [this] { return releaseImGuiGpuResourcesOnOwnerLane(*m_ui_service); });
             } else {
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, releaseImGuiGpuResourcesOnOwnerLane(*m_ui_service));
@@ -784,25 +764,10 @@ namespace pP {
         }
         noteTeardownStage_("ui");
 
-        if (m_grid_pass and not lane_releases_done) {
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_grid_pass->shutdown());
-            m_grid_pass.reset();
-        }
-
-        if (m_post_process and not lane_releases_done) {
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_post_process->shutdown());
-            m_post_process.reset();
-        }
-
-        if (m_reconstruction and not lane_releases_done) {
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_reconstruction->shutdown());
-            m_reconstruction.reset();
-        }
-
-        releaseStageTargets_();
-
-        if (m_triangle_pass and not lane_releases_done) {
-            PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, m_triangle_pass->shutdown());
+        if (not threaded) {
+            shutdown_passes(first_err);
+            reset_targets();
+            settlePass_(first_err, m_triangle_pass, &TrianglePass::shutdown);
             m_triangle_pass.reset();
         }
 
@@ -847,7 +812,7 @@ namespace pP {
                     return getRenderer().destroyWindowSurface(handle);
                 };
 
-                if (renderLaneOwnsRenderer_()) {
+                if (threaded) {
                     releaseOnRenderLane_(first_err, release_surface);
                 } else {
                     PPR_RETAIN_ERROR_ON_FAIL(Editor, first_err, release_surface());
