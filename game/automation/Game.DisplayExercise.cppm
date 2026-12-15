@@ -392,7 +392,6 @@ export namespace pP::game {
         [[nodiscard]] bool requestsWindowChange_(
             const DisplaySettings &candidate, const DisplaySettings &committed,
             const DisplayCapabilities &capabilities) const;
-        [[nodiscard]] bool awaitMatchesPrior_(const DisplayExerciseObservation &observed) const;
         [[nodiscard]] DisplayExerciseCase *findCase_(std::string_view id) noexcept;
         [[nodiscard]] bool cliOverrides_(std::string_view property) const;
         void computeFinalStatus_();
@@ -472,7 +471,12 @@ export namespace pP::game {
         u64 m_await_history_reset_count{};
         PixelDisplaySettings m_await_pixel{};
         int2 m_await_logical{zero_v};
-        bool m_await_confirmed{};
+        enum class ETrial : u8 {
+            awaiting_apply,
+            awaiting_rollback,
+            early_rollback
+        };
+        ETrial m_trial{ETrial::awaiting_apply};
         bool m_await_window_change{};
         bool m_last_apply_window_change{};
         u64 m_timeout_ack_revision{};

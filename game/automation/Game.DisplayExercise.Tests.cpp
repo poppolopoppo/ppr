@@ -257,19 +257,24 @@ namespace pP::game::tests::detail::display_exercise {
         PPR_TEST_ASSERT(exercise.confirmationStarted());
         PPR_TEST_ASSERT(caseStatus(exercise, "timeout") == EDisplayExerciseStatus::pending);
 
-        // The production timer has not expired yet: an early revert is a
-        // failure, never a fabricated timeout pass.
+        // An early revert must fail even if its presentation arrives late.
         observation.m_settings_revision = 3u;
         observation.m_surface_generation = 3u;
-        observation.m_presented_generation = 3u;
-        observation.m_presented_frame = 12u;
         observation.m_committed = DisplaySettings{};
         observation.m_confirm_armed = false;
         action = exercise.advance(observation, t0 + std::chrono::seconds{6});
+        PPR_TEST_ASSERT(action.has_value() and not action->has_value());
+        PPR_TEST_ASSERT(caseStatus(exercise, "timeout") == EDisplayExerciseStatus::pending);
+
+        observation.m_presented_generation = 3u;
+        observation.m_presented_frame = 12u;
+        action = exercise.advance(
+            observation, t0 + std::chrono::seconds{2} + advanceSpan(kDisplayConfirmSeconds + 1.0f));
         PPR_TEST_ASSERT(action.has_value() and action->has_value());
         PPR_TEST_ASSERT(caseStatus(exercise, "timeout") == EDisplayExerciseStatus::failed);
 
-        // A fresh run: the real production duration plus a margin passes.
+        // The confirmation clock starts on the matching armed acknowledgement.
+        // Presentation can lag it, but must still precede rollback.
         DisplayExercise passing{};
         const auto second = exerciseDirectory("timeout-pass");
         PPR_TEST_ASSERT(not passing.beginForTest(second, startTime(), steps));
@@ -278,8 +283,6 @@ namespace pP::game::tests::detail::display_exercise {
         PPR_TEST_ASSERT(action.has_value() and action->has_value());
         observation.m_settings_revision = 2u;
         observation.m_surface_generation = 2u;
-        observation.m_presented_generation = 2u;
-        observation.m_presented_frame = 11u;
         observation.m_committed.m_width = 640u;
         observation.m_committed.m_height = 481u;
         observation.m_confirm_armed = true;
@@ -287,6 +290,14 @@ namespace pP::game::tests::detail::display_exercise {
         observation.m_framebuffer_extent = int2{640, 481};
         action = passing.advance(observation, t0 + std::chrono::seconds{2});
         PPR_TEST_ASSERT(action.has_value() and not action->has_value());
+        PPR_TEST_ASSERT(not passing.confirmationStarted());
+
+        observation.m_presented_generation = 2u;
+        observation.m_presented_frame = 11u;
+        action = passing.advance(observation, t0 + std::chrono::seconds{4});
+        PPR_TEST_ASSERT(action.has_value() and not action->has_value());
+        PPR_TEST_ASSERT(passing.confirmationStarted());
+
         observation.m_settings_revision = 3u;
         observation.m_surface_generation = 3u;
         observation.m_presented_generation = 3u;

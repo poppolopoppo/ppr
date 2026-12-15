@@ -1312,7 +1312,8 @@ namespace pP::game {
         m_await_history_reset_count = observed.m_history_reset_count;
         m_await_pixel = observed.m_live_pixel;
         m_await_logical = observed.m_logical_extent;
-        m_await_confirmed = false;
+        m_trial = ETrial::awaiting_apply;
+        m_timeout_ack_revision = m_await_revision;
         m_await_window_change = false;
         if (step.m_kind == EDisplayExerciseActionKind::apply_display or
             step.m_kind == EDisplayExerciseActionKind::invalid_draft) {
@@ -1450,6 +1451,12 @@ namespace pP::game {
             return true;
         }
 
+        const auto acknowledgedAfter = [&](const u64 revision) {
+            return observed.m_settings_revision > revision and
+                   not observed.m_transaction_pending and
+                   observed.m_ack_settled;
+        };
+
         switch (step.m_kind) {
             case EDisplayExerciseActionKind::terrain_toolbar_roundtrip:
             case EDisplayExerciseActionKind::terrain_brush_surface:
@@ -1480,33 +1487,34 @@ namespace pP::game {
                 return true;
 
             case EDisplayExerciseActionKind::apply_display: {
-                if (step.m_timeout_after_ack and m_await_confirmed) {
-                    if (observed.m_settings_revision > m_timeout_ack_revision and
-                        not observed.m_transaction_pending and
-                        observed.m_ack_settled) {
-                        if (not awaitMatchesPrior_(observed)) {
-                            completeStep_(
-                                step, EDisplayExerciseStatus::failed,
-                                "confirmation timeout did not restore the prior values", observed, now);
-                        } else if (not freshSurfacePresented()) {
-                            return false;
-                        } else if (now - m_ack_time < secondsSpan(kDisplayConfirmSeconds)) {
-                            completeStep_(
-                                step, EDisplayExerciseStatus::failed,
-                                "confirmation reverted before the production timeout", observed, now);
-                        } else {
-                            completeStep_(
-                                step, EDisplayExerciseStatus::passed, "production confirmation timed out and reverted",
-                                observed, now);
-                        }
+                if (m_trial != ETrial::awaiting_apply) {
+                    if (not acknowledgedAfter(m_timeout_ack_revision)) {
+                        return false;
+                    }
+                    if (not displaySettingsEqual(observed.m_committed, m_await_prior)) {
+                        completeStep_(
+                            step, EDisplayExerciseStatus::failed,
+                            "confirmation timeout did not restore the prior values", observed, now);
                         return true;
                     }
-                    return false;
+
+                    // A late rollback frame must not hide an early acknowledgement.
+                    if (now - m_ack_time < secondsSpan(kDisplayConfirmSeconds)) {
+                        m_trial = ETrial::early_rollback;
+                    }
+                    if (not freshSurfacePresented()) {
+                        return false;
+                    }
+
+                    const bool early = m_trial == ETrial::early_rollback;
+                    completeStep_(
+                        step, early ? EDisplayExerciseStatus::failed : EDisplayExerciseStatus::passed,
+                        early ? "confirmation reverted before the production timeout"
+                              : "production confirmation timed out and reverted",
+                        observed, now);
+                    return true;
                 }
-                const bool acked = observed.m_settings_revision > m_await_revision and
-                                   not observed.m_transaction_pending and
-                                   observed.m_ack_settled;
-                if (not acked) {
+                if (not acknowledgedAfter(m_await_revision)) {
                     if (not observed.m_transaction_pending and observed.m_action_error) {
                         if (step.m_expect_rejection) {
                             completeStep_(
@@ -1533,6 +1541,16 @@ namespace pP::game {
                     return false;
                 }
                 m_pending_stale_ack = false;
+
+                // Production starts the countdown at acknowledgement. A delayed
+                // first presentation gates progress, not the start of the trial.
+                if (step.m_timeout_after_ack and
+                    observed.m_confirm_armed and
+                    m_timeout_ack_revision != observed.m_settings_revision) {
+                    m_timeout_ack_revision = observed.m_settings_revision;
+                    m_ack_time = now;
+                }
+
                 if (not freshSurfacePresented()) {
                     if (now - m_last_wait_log > secondsSpan(1.0f)) {
                         m_last_wait_log = now;
@@ -1578,10 +1596,7 @@ namespace pP::game {
                             "acknowledgement did not arm the production confirmation trial", observed, now);
                         return true;
                     }
-                    m_confirmation_started = true;
-                    m_await_confirmed = true;
-                    m_timeout_ack_revision = observed.m_settings_revision;
-                    m_ack_time = now;
+                    m_trial = ETrial::awaiting_rollback;
                     m_await_deadline = now + secondsSpan(kDisplayExerciseConfirmRollbackSeconds);
                     // Wait for the production timeout revert.
                     return false;
@@ -1613,10 +1628,7 @@ namespace pP::game {
                 return true;
 
             case EDisplayExerciseActionKind::revert_display: {
-                const bool acked = observed.m_settings_revision > m_await_revision and
-                                   not observed.m_transaction_pending and
-                                   observed.m_ack_settled;
-                if (not acked) {
+                if (not acknowledgedAfter(m_await_revision)) {
                     if (not observed.m_transaction_pending and observed.m_action_error) {
                         completeStep_(
                             step, EDisplayExerciseStatus::failed,
@@ -1638,10 +1650,7 @@ namespace pP::game {
                 return true;
             }
             case EDisplayExerciseActionKind::reset_display: {
-                const bool acked = observed.m_settings_revision > m_await_revision and
-                                   not observed.m_transaction_pending and
-                                   observed.m_ack_settled;
-                if (not acked) {
+                if (not acknowledgedAfter(m_await_revision)) {
                     if (not observed.m_transaction_pending and observed.m_action_error) {
                         completeStep_(
                             step, EDisplayExerciseStatus::failed,
@@ -2108,10 +2117,6 @@ namespace pP::game {
             return false;
         }
         return true;
-    }
-
-    bool DisplayExercise::awaitMatchesPrior_(const DisplayExerciseObservation &observed) const {
-        return displaySettingsEqual(observed.m_committed, m_await_prior);
     }
 
     DisplayExerciseCase *DisplayExercise::findCase_(const std::string_view id) noexcept {
