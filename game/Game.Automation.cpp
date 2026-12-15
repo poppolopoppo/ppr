@@ -3,6 +3,7 @@ module;
 #include <cerrno>
 
 module game.application;
+import :world_acceptance;
 import engine.app;
 import engine.asset;
 import engine.core;
@@ -42,8 +43,41 @@ namespace demo {
 
     static_assert(sizeof(LiveMatterHeader) == 40u);
 
+    [[nodiscard]] Expected<bool> pinReproTarget(game::GameAutomation &automation, const colony::ColonyDriver &driver) {
+        if (not automation.m_repro_ticks or
+            automation.m_repro_target or
+            driver.tickCount() < *automation.m_repro_ticks) {
+            return false;
+        }
+
+        const auto *const world = driver.preparedWorld();
+        if (not world or not colony::isLightingLabProfile(world->descriptor().m_profile)) {
+            return false;
+        }
+
+        const auto boundary = driver.releasedBoundary();
+        const auto view = driver.particleView();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Demo, boundary and
+                          view and
+                          driver.tickCount() == *automation.m_repro_ticks and
+                          view->m_joint_tick == driver.tickCount()
+                      ? std::error_code{}
+                      : std::make_error_code(std::errc::state_not_recoverable));
+
+        automation.m_repro_target = game::ReproTarget{
+            *boundary, {view->m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick}};
+        return true;
+    }
+
     [[nodiscard]] std::error_code writeReproCapture(
-        const std::filesystem::path &path, const SurfaceFramePixels &pixels, const colony::ColonyDriver *const driver) {
+        const std::filesystem::path &path, const RenderFrameResult &frame, const game::ReproTarget &target,
+        const colony::ColonyDriver *const driver) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            Demo, frame.m_world_boundary == target.m_boundary and frame.m_presented_particles == target.m_particles
+                      ? std::error_code{}
+                      : std::make_error_code(std::errc::state_not_recoverable));
+
         auto sidecar = path;
         sidecar.replace_extension(".pprbasin");
         PPR_RETURN_ERROR_ON_FAIL(
@@ -51,13 +85,25 @@ namespace demo {
 
         // Both destinations are evidence. Exclusive creation also rejects aliases
         // through a pre-existing hard link or symlink before truncating either.
-        PPR_RETURN_ERROR_ON_FAIL(Demo, writeSurfacePng(pixels, path, ESurfacePngWriteMode::exclusive));
+        PPR_RETURN_ERROR_ON_FAIL(Demo, writeSurfacePng(*frame.m_surface_pixels, path, ESurfacePngWriteMode::exclusive));
 
-        const auto *const snapshot = driver ? driver->matterState() : nullptr;
+        const auto &particles = target.m_particles;
         PPR_RETURN_ERROR_ON_FAIL(
-            Demo, snapshot and snapshot->m_particles.size() == snapshot->m_records.size()
+            Demo, driver and
+                          driver->releasedBoundary() == target.m_boundary and
+                          driver->worldGeneration() == particles.m_world.m_world_generation and
+                          driver->particleSnapshotTick() == particles.m_joint_tick
                       ? std::error_code{}
-                      : std::make_error_code(std::errc::state_not_recoverable));
+                      : std::make_error_code(std::errc::operation_canceled));
+
+        const auto *const snapshot = driver->matterState();
+        const colony::MatterIdentity identity{
+            particles.m_world.m_world_generation, particles.m_publication, particles.m_terrain_revision};
+        PPR_RETURN_ERROR_ON_FAIL(
+            Demo,
+            snapshot and snapshot->m_identity == identity and snapshot->m_particles.size() == snapshot->m_records.size()
+                ? std::error_code{}
+                : std::make_error_code(std::errc::state_not_recoverable));
 
         const auto &state = *snapshot;
         const LiveMatterHeader header{
@@ -67,6 +113,7 @@ namespace demo {
             .m_record_row_size = static_cast<u32>(sizeof(sim::MatterParticle)),
             .m_world_edge = state.m_world_edge,
             .m_cell_metres = state.m_cell_metres};
+
         const auto streamError = [] {
             return errno ? std::error_code{errno, std::generic_category()} : std::make_error_code(std::errc::io_error);
         };

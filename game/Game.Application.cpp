@@ -5,6 +5,7 @@ module;
 
 module game.application;
 
+import :world_acceptance;
 import engine.app;
 import engine.core;
 import engine.asset;
@@ -52,8 +53,10 @@ namespace demo {
     // ------------------------------------------------------------------
 
     [[nodiscard]] int runWorldgenValidation(const game::GameSettings &settings);
+    [[nodiscard]] Expected<bool> pinReproTarget(game::GameAutomation &automation, const colony::ColonyDriver &driver);
     [[nodiscard]] std::error_code writeReproCapture(
-        const std::filesystem::path &path, const SurfaceFramePixels &pixels, const colony::ColonyDriver *driver);
+        const std::filesystem::path &path, const RenderFrameResult &frame, const game::ReproTarget &target,
+        const colony::ColonyDriver *driver);
 
     // ------------------------------------------------------------------
     // interactive editor
@@ -4050,7 +4053,7 @@ namespace demo {
                 not driver.particleView() or
                 m_presentation.m_grid_reset_pending or
                 m_diagnostics.m_inspection_capture_requested or
-                m_automation.m_repro_capture_pending or
+                m_automation.m_repro_target or
                 (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks) or
                 not game::canSelectSessionWorldView(m_world.m_transition) or
                 displayController().admissionSuspended()) {
@@ -4124,7 +4127,8 @@ namespace demo {
         }
 
         void scheduleSession_(const TimePoint now) noexcept {
-            const bool pending = (m_session.driver() and (m_session.driver()->matterServicePending() or
+            const bool pending = (m_automation.m_repro_target and m_diagnostics.m_inspection_capture_requested) or
+                                 (m_session.driver() and (m_session.driver()->matterServicePending() or
                                                              m_session.driver()->editPending())) or
                                  (m_world.m_job and m_world.m_job->busy()) or
                                  m_world.command() or
@@ -4308,17 +4312,18 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code advancePlayableWorld_(const TimePoint now) {
-            const auto *const repro_world = m_session.driver()->preparedWorld();
-            if (m_automation.m_repro_ticks and
-                repro_world != nullptr and
-                colony::isLightingLabProfile(repro_world->descriptor().m_profile) and
-                not m_automation.m_repro_capture_pending and
-                m_session.driver()->tickCount() >= *m_automation.m_repro_ticks) {
-                m_automation.m_repro_capture_pending = true;
+            const auto pinned = pinReproTarget(m_automation, *m_session.driver());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, pinned);
+            if (*pinned) {
                 m_session.driver()->setPaused(true);
                 m_diagnostics.m_inspection_capture_requested = true;
-                getTimerManager().scheduleAfter(TimeDuration{8.0}, [&](const TimePoint) -> std::error_code {
-                    requestExit();
+                getTimerManager().scheduleAfter(TimeDuration{8.0}, [this](const TimePoint) -> std::error_code {
+                    if (not m_diagnostics.m_capture_frame_complete.load(std::memory_order_acquire)) {
+                        requestExit(
+                            m_diagnostics.m_capture_frame_path ? std::make_error_code(std::errc::timed_out)
+                                                               : std::error_code{});
+                    }
+
                     return default_value_v;
                 });
                 m_simulation.suspend();
@@ -4341,6 +4346,9 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
                 if (*captured) {
                     m_diagnostics.m_inspection_capture_requested = false;
+                    if (m_automation.m_repro_target and m_diagnostics.m_capture_frame_path) {
+                        requestExit();
+                    }
                 }
 
                 m_simulation.suspend();
@@ -4383,7 +4391,7 @@ namespace demo {
                    driver.matterStalled() or
                    m_presentation.m_grid_reset_pending or
                    m_diagnostics.m_inspection_capture_requested or
-                   m_automation.m_repro_capture_pending or
+                   m_automation.m_repro_target or
                    (m_automation.m_repro_ticks and driver.tickCount() >= *m_automation.m_repro_ticks);
         }
 
@@ -4758,6 +4766,13 @@ namespace demo {
                 return {};
             }
 
+            if (m_automation.m_repro_ticks and colony::isLightingLabProfile(m_world.m_worldgen_profile)) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Demo, m_automation.m_repro_target and not m_diagnostics.m_inspection_capture_requested
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::operation_canceled));
+            }
+
             PPR_RETURN_ERROR_ON_FAIL(Demo, requestFrameCapture());
             m_diagnostics.m_capture_frame_sequence = currentFrameCaptureSequence();
             return {};
@@ -4784,8 +4799,8 @@ namespace demo {
 
             if (not capture_error) {
                 const auto &path = *m_diagnostics.m_capture_frame_path;
-                capture_error = m_automation.m_repro_capture_pending
-                                    ? writeReproCapture(path, *result.m_surface_pixels, m_session.driver())
+                capture_error = m_automation.m_repro_target
+                                    ? writeReproCapture(path, result, *m_automation.m_repro_target, m_session.driver())
                                     : writeSurfacePng(*result.m_surface_pixels, path);
             }
 

@@ -12,6 +12,17 @@ import game.display_exercise;
 import game.profile_capture;
 import std;
 
+namespace pP::game {
+    // ------------------------------------------------------------------
+    // Pinned Lighting Lab release
+    // ------------------------------------------------------------------
+
+    struct ReproTarget {
+        WorldBoundary m_boundary{};
+        GridParticlePresentationIdentity m_particles{};
+    };
+}
+
 export namespace pP::game {
 
     // ------------------------------------------------------------------
@@ -103,9 +114,9 @@ export namespace pP::game {
         std::filesystem::path m_exercise_capture_target{};
         std::optional<u64> m_exercise_capture_sequence{};
         std::optional<u64> m_repro_ticks{};
+        std::optional<ReproTarget> m_repro_target{};
         bool m_worldgen_acceptance{};
         bool m_exercise_identity_queried{};
-        bool m_repro_capture_pending{};
 
         bool settleExerciseCapture(const RenderFrameResult &result);
     };

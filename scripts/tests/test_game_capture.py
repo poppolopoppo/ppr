@@ -16,13 +16,13 @@ class GameCapture(unittest.TestCase):
         self.png = Path(output.name) / "frame.png"
         self.sidecar = self.png.with_suffix(".pprbasin")
 
-    def capture(self, *, repro=True, failure=False):
+    def capture(self, *, repro=True, failure=False, early_exit=False):
         app = Path(os.environ["PPR_CAPTURE_APP"]).resolve(strict=True)
         args = [app, "--worldgen-profile", "lighting_lab_repro", "--no-focus-throttle",
                 "--display.width", "1280", "--display.height", "720", "--pixel-scale", "1",
-                "--capture-frame", self.png, "--auto-exit", "90" if repro else "10"]
+                "--capture-frame", self.png, "--auto-exit", "90" if repro and not early_exit else "10"]
         if repro:
-            args.extend(["--repro-ticks", "5"])
+            args.extend(["--repro-ticks", "1000000000" if early_exit else "5"])
         result = subprocess.run(args, cwd=app.parent, capture_output=True, timeout=180)
         log = (result.stdout + result.stderr)[-3000:]
         if failure:
@@ -30,7 +30,11 @@ class GameCapture(unittest.TestCase):
             self.assertIn(b"[fatal] app.run:", result.stderr, log)
         else:
             self.assertEqual(result.returncode, 0, log)
-        return log
+
+    def test_exit_before_target(self):
+        self.capture(failure=True, early_exit=True)
+        self.assertFalse(self.png.exists())
+        self.assertFalse(self.sidecar.exists())
 
     def test_png_only(self):
         self.sidecar.write_bytes(b"keep")
