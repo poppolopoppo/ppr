@@ -9,6 +9,8 @@ entry points change. For durable architecture and coding policy, see
 
 ## Project Responsibility
 
+The [engineering simplification campaign](docs/plans/ppr-engineering.md) records approved changes, execution order and outstanding acceptance checks.
+
 A real-time C++23 engine built on C++20 modules, with ten production libraries. Core supplies allocators, containers, concurrency, I/O, configuration and HAL; asset supplies named pack indices, descriptor importing and shared asynchronous preparation; shader/RHI supply Slang-based GPU infrastructure. The game reference client exercises seeded colony simulation, physics, tools and generated rendering.
 
 `Application` owns lifecycle/platform/services/renderer and the render worker. `ApplicationEditor` owns window/input/player/camera/viewport, grid/triangle passes and UI. Interactive rendering defaults to the worker; headless hosts render inline. Game code captures owned simulation/pass payloads and acknowledges edits from matching consumed results. Kenney assets remain staged but the interactive demo draws generated grid/debug content rather than a committed fixture scene.
