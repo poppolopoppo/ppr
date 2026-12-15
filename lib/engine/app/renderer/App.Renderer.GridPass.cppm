@@ -1692,6 +1692,10 @@ export namespace pP {
         [[nodiscard]] std::error_code appendDiagnostic_(const GridStagedUpload &upload);
         [[nodiscard]] Expected<bool> prepareDiagnostic_(rhi::IDevice &device, u32 chunk_budget);
 
+        // ------------------------------------------------------------------
+        // cached pipeline bindings
+        // ------------------------------------------------------------------
+
         struct GridCachedPipeline {
             rhi::ComPtr<rhi::IRenderPipeline> m_pipeline{};
             // Per-slot ROOT shader objects (one per ring slot), each with
@@ -1708,10 +1712,11 @@ export namespace pP {
             std::array<FenceCompletionValue, kTileRingSize> m_slot_last_use{};
             std::array<u64, kTileRingSize> m_slot_world_generation{};
             std::array<u64, kTileRingSize> m_slot_world_job_id{};
-            std::array<bool, kTileRingSize> m_slot_encoded{};
             std::array<rhi::IBuffer *, kTileRingSize> m_slot_particle_buffers{};
             std::array<rhi::ITextureView *, kTileRingSize> m_slot_backdrop_views{};
-            std::array<bool, kTileRingSize> m_slot_stale_bindings{};
+            std::array<bool, kTileRingSize> m_slot_encoded{};
+
+            void releaseBindings(u32 slot) noexcept;
         };
 
         [[nodiscard]] std::error_code ensurePipelineRoots_(rhi::IDevice &device, GridCachedPipeline &pipeline);
@@ -1728,15 +1733,10 @@ export namespace pP {
                 &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u],
                 &m_particle_scene_pipelines[2u]};
         }
-        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 14u> cachedPipelines_() const noexcept {
-            return {
-                &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
-                &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
-                &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
-                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline,
-                &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u],
-                &m_particle_scene_pipelines[2u]};
-        }
+
+        // ------------------------------------------------------------------
+        // particle storage
+        // ------------------------------------------------------------------
 
         struct ParticleChunk {
             std::shared_ptr<const Array<GridParticleInstance>> m_source{};

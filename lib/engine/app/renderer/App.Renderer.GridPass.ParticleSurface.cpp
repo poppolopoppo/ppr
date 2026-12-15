@@ -283,14 +283,8 @@ namespace pP {
             }
 
             auto &pipeline = **cache;
-            pipeline.m_slot_frame_cursors[index] = {};
-            pipeline.m_slot_roots[index].setNull();
-            pipeline.m_slot_backdrop_owners[index].clear();
-            pipeline.m_slot_particle_buffers[index] = nullptr;
-            pipeline.m_slot_backdrop_views[index] = nullptr;
-            pipeline.m_slot_atlases[index] = nullptr;
+            pipeline.releaseBindings(index);
             pipeline.m_slot_encoded[index] = false;
-            pipeline.m_slot_stale_bindings[index] = false;
             pipeline.m_slot_last_use[index] = kFenceValueNone;
         }
 

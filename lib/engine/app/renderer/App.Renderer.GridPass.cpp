@@ -2066,6 +2066,18 @@ namespace pP {
         }
     }
 
+    void GridPass::GridCachedPipeline::releaseBindings(const u32 slot) noexcept {
+        // The retiring resource owns the completion check. The pipeline's
+        // last-use fence still applies if its signature changes.
+        m_slot_frame_cursors[slot] = {};
+        m_slot_roots[slot].setNull();
+        m_slot_backdrop_owners[slot].clear();
+
+        m_slot_atlases[slot] = nullptr;
+        m_slot_particle_buffers[slot] = nullptr;
+        m_slot_backdrop_views[slot] = nullptr;
+    }
+
     void GridPass::reclaimCompleted_(const FenceCompletionValue completed) noexcept {
         std::ignore = m_deferred_releases.reclaim(completed);
         if (m_retiring_world and
@@ -2077,26 +2089,24 @@ namespace pP {
             // Active roots with unfinished readers remain untouched.
             bool roots_detached = true;
             for (auto *const pipeline: cachedPipelines_()) {
-                if (*pipeline) {
-                    for (u32 slot = 0u; slot < kTileRingSize; ++slot) {
-                        auto &entry = **pipeline;
-                        if (entry.m_slot_roots[slot] and
-                            entry.m_slot_world_generation[slot] == m_retiring_world->m_world_generation and
-                            entry.m_slot_world_job_id[slot] == m_retiring_world->m_job_id) {
-                            if (not entry.m_slot_encoded[slot] and
-                                slotFenceComplete(completed, entry.m_slot_last_use[slot])) {
-                                entry.m_slot_frame_cursors[slot] = {};
-                                entry.m_slot_roots[slot].setNull();
-                                entry.m_slot_backdrop_owners[slot].clear();
-                                entry.m_slot_atlases[slot] = nullptr;
-                                entry.m_slot_particle_buffers[slot] = nullptr;
-                                entry.m_slot_backdrop_views[slot] = nullptr;
-                                entry.m_slot_stale_bindings[slot] = false;
-                            } else {
-                                roots_detached = false;
-                            }
-                        }
+                if (not *pipeline) {
+                    continue;
+                }
+
+                auto &entry = **pipeline;
+                for (u32 slot = 0u; slot < kTileRingSize; ++slot) {
+                    if (not entry.m_slot_roots[slot] or
+                        entry.m_slot_world_generation[slot] != m_retiring_world->m_world_generation or
+                        entry.m_slot_world_job_id[slot] != m_retiring_world->m_job_id) {
+                        continue;
                     }
+
+                    if (entry.m_slot_encoded[slot] or not slotFenceComplete(completed, entry.m_slot_last_use[slot])) {
+                        roots_detached = false;
+                        continue;
+                    }
+
+                    entry.releaseBindings(slot);
                 }
             }
 
@@ -5145,26 +5155,23 @@ namespace pP {
         if (not slot.m_texture or slot.m_width != width or slot.m_height != height) {
             // This slot's last reader completed; roots may still retain its view.
             for (auto *const cache: cachedPipelines_()) {
-                if (*cache) {
-                    for (u32 index = 0u; index < kTileRingSize; ++index) {
-                        auto &pipeline = **cache;
-                        if (pipeline.m_slot_backdrop_views[index] == slot.m_view.get() and
-                            slotFenceComplete(m_background_inputs_completed, pipeline.m_slot_last_use[index])) {
-                            pipeline.m_slot_roots[index].setNull();
-                            pipeline.m_slot_backdrop_owners[index].clear();
-                            pipeline.m_slot_frame_cursors[index] = {};
-                            pipeline.m_slot_particle_buffers[index] = nullptr;
-                            pipeline.m_slot_backdrop_views[index] = nullptr;
-                            pipeline.m_slot_atlases[index] = nullptr;
-                            pipeline.m_slot_stale_bindings[index] = false;
-                        }
+                if (not *cache) {
+                    continue;
+                }
+
+                auto &pipeline = **cache;
+                for (u32 index = 0u; index < kTileRingSize; ++index) {
+                    if (pipeline.m_slot_backdrop_views[index] == slot.m_view.get() and
+                        slotFenceComplete(m_background_inputs_completed, pipeline.m_slot_last_use[index])) {
+                        pipeline.releaseBindings(index);
                     }
                 }
             }
+            // A rejected copy can bind the view before recording pipeline use.
             if (m_background_copy_pipeline) {
-                m_background_copy_pipeline->m_slot_roots[selected].setNull();
-                m_background_copy_pipeline->m_slot_frame_cursors[selected] = {};
+                m_background_copy_pipeline->releaseBindings(selected);
             }
+
             rhi::TextureDesc desc{};
             desc.type = rhi::TextureType::Texture2D;
             desc.size = {.width = width, .height = height, .depth = 1u};
