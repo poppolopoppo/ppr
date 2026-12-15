@@ -208,12 +208,21 @@ namespace pP::game {
             generating
         };
 
+        enum class WorkshopStep : u8 {
+            wait,
+            submit,
+            start_game,
+            finish
+        };
+
+    private:
         struct PreviewPublication {
             std::unique_ptr<GridStagedFrame> m_frame{};
             std::shared_ptr<const colony::WorldgenPreviewResult> m_preview{};
             std::filesystem::path m_root{};
         };
 
+    public:
         game::SessionWorldTransition m_transition{};
         game::SessionWorldFacts m_workshop_game_facts{};
         std::optional<GridParticleGpuView> m_workshop_game_particles{};
@@ -227,8 +236,6 @@ namespace pP::game {
         u64 m_requested_seed{42u};
         Array<std::filesystem::path> m_worldgen_roots{};
         std::string m_worldgen_profile{"frontier"};
-        u64 m_candidate_generation{};
-        u64 m_candidate_fingerprint{};
         game::WorldUpload m_upload{};
         std::optional<game::CapturedWorldAcks> m_capture_acks{};
         std::optional<EGridDiagnosticMode> m_preview_pending{};
@@ -242,12 +249,10 @@ namespace pP::game {
         game::WorkshopDocuments m_documents{m_workshop_ui};
         std::filesystem::path m_workshop_root{};
         std::unique_ptr<GridStagedFrame> m_workshop_restore{};
-        PreviewPublication m_staged{}, m_queued{};
         std::shared_ptr<const colony::WorldgenPreviewResult> m_workshop_displayed_preview{};
         std::filesystem::path m_workshop_displayed_root{};
         std::optional<float2> m_workshop_game_follow{};
         float2 m_workshop_game_centre{zero_v};
-        u64 m_workshop_epoch{1ull << 63u};
         std::string m_workshop_error{};
         config::Diagnostics m_workshop_edit_diagnostics{32u};
         u64 m_workshop_edit_diagnostics_revision{};
@@ -273,6 +278,12 @@ namespace pP::game {
         [[nodiscard]] bool replacementCommitted() const noexcept;
         [[nodiscard]] bool activationPending() const noexcept;
         [[nodiscard]] bool awaitingWorkshopPicture() const noexcept;
+        [[nodiscard]] GridWorldIdentity identity(u64 job) const noexcept {
+            return {job, m_candidate_generation, m_candidate_fingerprint};
+        }
+        [[nodiscard]] GridWorldIdentity identity() const noexcept {
+            return identity(m_view.m_id);
+        }
         [[nodiscard]] SessionWorldFacts facts(bool ready, bool paused) const noexcept;
         void restoreFacts(const SessionWorldFacts &facts) noexcept;
         void beginPreview(u64 generation);
@@ -283,7 +294,33 @@ namespace pP::game {
             bool closing, colony::ColonyDriver *current, colony::MatterRuntime &runtime, WorldUpload::Submit send);
         [[nodiscard]] std::error_code settleCandidate();
 
+        // ------------------------------------------------------------------
+        // Workshop preview publication and game picture restoration
+        // ------------------------------------------------------------------
+
+        using FramePreview = std23::function_ref<std::error_code(const colony::WorldgenPreviewResult &)>;
+
+        [[nodiscard]] bool publishingWorkshop() const noexcept {
+            return m_staged.m_frame != nullptr;
+        }
+        [[nodiscard]] bool workshopPicturePending() const noexcept {
+            return publishingWorkshop() or m_queued.m_frame;
+        }
+        void clearWorkshopPictures() noexcept;
+        void cancelWorkshopPreview();
+        void abandonWorkshopGame() noexcept;
+        [[nodiscard]] Expected<WorkshopStep> advanceWorkshopUpload(
+            bool closing, const colony::ColonyDriver *current, FramePreview frame);
+
     private:
+        PreviewPublication m_staged{}, m_queued{};
+        u64 m_workshop_epoch{1ull << 63u};
+        u64 m_candidate_generation{};
+        u64 m_candidate_fingerprint{};
+
         void beginCandidate(u64 generation);
+        [[nodiscard]] std::error_code settleWorkshopUpload(const GridWorldResult &result);
+        [[nodiscard]] Expected<WorkshopStep> beginWorkshopUpload(
+            bool closing, const colony::ColonyDriver *current, FramePreview frame);
     };
 }

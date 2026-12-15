@@ -405,9 +405,7 @@ namespace pP::game {
     }
 
     SessionWorldFacts WorldSession::facts(const bool ready, const bool paused) const noexcept {
-        return {
-            {m_view.m_id, m_candidate_generation, m_candidate_fingerprint}, m_published, m_candidate_activated,
-            m_frame_presented, ready, paused};
+        return {identity(), m_published, m_candidate_activated, m_frame_presented, ready, paused};
     }
 
     void WorldSession::restoreFacts(const SessionWorldFacts &facts) noexcept {
@@ -570,9 +568,7 @@ namespace pP::game {
             m_candidate_fingerprint = source->m_content_fingerprint;
         }
 
-        m_upload.queue(
-            {m_view.m_id, m_candidate_generation, m_candidate_fingerprint}, source,
-            m_preview_job or phase == ESessionWorldPhase::prepared);
+        m_upload.queue(identity(), source, m_preview_job or phase == ESessionWorldPhase::prepared);
     }
 
     std::error_code WorldSession::submitCommand(
@@ -624,5 +620,134 @@ namespace pP::game {
         }
 
         return {};
+    }
+
+    // ------------------------------------------------------------------
+    // Workshop preview publication and game picture restoration
+    // ------------------------------------------------------------------
+
+    void WorldSession::clearWorkshopPictures() noexcept {
+        m_staged = {};
+        m_queued = {};
+        m_workshop_displayed_preview.reset();
+        m_workshop_restore.reset();
+    }
+
+    void WorldSession::cancelWorkshopPreview() {
+        m_workshop->cancel();
+        m_queued = {};
+    }
+
+    void WorldSession::abandonWorkshopGame() noexcept {
+        m_pending_authored_game_source.reset();
+        m_workshop_edit_terrain = false;
+        m_workshop_game_phase = WorkshopGamePhase::none;
+    }
+
+    std::error_code WorldSession::settleWorkshopUpload(const GridWorldResult &result) {
+        if (result.m_error) {
+            if (m_workshop_restoring) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldSessionLog, result.m_error);
+            }
+
+            m_workshop_error = "Preview publication failed: " + result.m_error.message();
+        } else if (result.m_kind == EGridWorldCommand::activate) {
+            m_workshop_displayed = true;
+            m_workshop_displayed_preview = std::move(m_staged.m_preview);
+            m_workshop_displayed_root = std::move(m_staged.m_root);
+            m_workshop_displayed_mode = m_staged.m_frame->m_diagnostic_mode;
+            m_staged = {};
+        } else if (result.m_kind == EGridWorldCommand::cancel) {
+            m_staged = {};
+        }
+
+        return {};
+    }
+
+    Expected<WorldSession::WorkshopStep> WorldSession::advanceWorkshopUpload(
+        const bool closing, const colony::ColonyDriver *const current, const FramePreview frame) {
+        const bool accepting = not m_workshop_closing and m_workshop_game_phase == WorkshopGamePhase::none;
+        if (auto prepared = m_workshop->takePresentation(); prepared and accepting) {
+            m_queued = {std::move(prepared), m_workshop->previewHandle(), m_workshop->session()->root()};
+        }
+
+        if (m_upload.hasResult()) {
+            std::optional<GridWorldResult> result;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, m_upload.takeResult(result));
+            if (not result) {
+                return WorkshopStep::wait;
+            }
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, settleWorkshopUpload(*result));
+            if (m_workshop_restoring and result->m_kind == EGridWorldCommand::activate) {
+                return WorkshopStep::finish;
+            }
+        }
+
+        if (publishingWorkshop() and not m_workshop_restoring and not activationPending()) {
+            const bool stale = m_staged.m_preview and not m_documents.matches(
+                                                          *m_workshop, *m_staged.m_preview, m_staged.m_root,
+                                                          m_staged.m_frame->m_diagnostic_mode);
+            if (not accepting or stale) {
+                m_upload.cancel();
+            }
+        }
+
+        if (m_upload.cancelling()) {
+            m_upload.cancelPending();
+            m_upload.queue(identity(), nullptr, false);
+        }
+
+        if (m_upload.pending()) {
+            return WorkshopStep::submit;
+        }
+
+        if (not publishingWorkshop()) {
+            const auto next = beginWorkshopUpload(closing, current, frame);
+            if (not next or *next != WorkshopStep::submit) {
+                return next;
+            }
+        }
+
+        m_upload.queue(identity(), m_staged.m_frame.get(), true);
+        return WorkshopStep::submit;
+    }
+
+    Expected<WorldSession::WorkshopStep> WorldSession::beginWorkshopUpload(
+        const bool closing, const colony::ColonyDriver *const current, const FramePreview frame) {
+        if (m_workshop_capturing) {
+            return WorkshopStep::wait;
+        }
+
+        const bool idle = not m_workshop->busy();
+        if (m_workshop_game_phase == WorkshopGamePhase::draining_preview and idle and not m_job->busy()) {
+            return WorkshopStep::start_game;
+        }
+
+        if (m_workshop_closing and idle) {
+            if (not m_workshop_restore or not m_workshop_displayed or closing) {
+                return WorkshopStep::finish;
+            }
+
+            m_queued = {std::move(m_workshop_restore)};
+            m_workshop_restoring = true;
+        }
+
+        if (not m_queued.m_frame) {
+            return WorkshopStep::wait;
+        }
+
+        m_staged = std::exchange(m_queued, {});
+        m_view.m_id = ++m_workshop_epoch;
+        m_staged.m_frame->m_diagnostic_revision = m_view.m_id;
+        m_candidate_generation = m_workshop_restoring and current ? current->worldGeneration() : m_workshop_epoch;
+        m_candidate_fingerprint = m_staged.m_frame->m_content_fingerprint;
+        m_upload.reset();
+
+        if (m_staged.m_preview) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldSessionLog, frame(*m_staged.m_preview));
+        }
+
+        return WorkshopStep::submit;
     }
 }

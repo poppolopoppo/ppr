@@ -73,7 +73,10 @@ and requires proof of device quiescence before releasing presentation owners.
 candidate admission and transition policy. Its `WorldUpload` retains one command
 across busy retries, marks it waiting before dispatch and accepts one matching
 result by kind, sequence, job, generation and fingerprint. The sequence spans
-game and workshop uploads. `CapturedWorldAcks` collects generation-scoped
+game and workshop uploads. `advanceWorkshopUpload` owns preview supersession,
+staging and game picture restoration. The host frames each new preview and
+dispatches the requested submission, game start or return to play.
+`CapturedWorldAcks` collects generation-scoped
 acknowledgments while the worker holds the driver. `WorldJob::update` takes admission and
 cleanup permissions independently. A retained begin header blocks cleanup.
 `GameDiagnostics` in `diagnostics/Game.Diagnostics.*` owns screenshots, profile capture
