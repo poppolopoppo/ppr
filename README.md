@@ -12,6 +12,7 @@ with side-selected probe exclusion to avoid interpolating light across walls.
   [documentation guide](docs/README.md)
 - [Build-system skill](.opencode/skills/build-system/SKILL.md) and
   [validation skill](.opencode/skills/validation/SKILL.md)
+- [OpenCode V2 setup on a new machine](.opencode/CONFIGURATION.md#linux-bootstrap)
 
 ## Screenshots
 
@@ -142,7 +143,7 @@ prefix; **bare** means the prefix itself is registered.
 | [`engine.tests.app`](lib/engine/tests/app/CMakeLists.txt) — matter | `matter_fork_gpu`, `matter_calibrated_laws_gpu`, `matter_dense_mixed_gpu`, `matter_snow_convergence_gpu`, `matter_elastic_recovery_diagnostic`, `matter_calibrated_loaded_diagnostic`, `matter_terrain_gpu`, `matter_contact_gpu`, `matter_material_gpu`, `matter_grid_gpu`, `matter_properties_gpu`, `matter_constitutive_gpu`, `matter_schedule_gpu`, `matter_cost_gpu`, `matter_correctness_gpu`, `matter_precision_gpu`, `matter_resident_gpu`, `matter_adapter`, `matter_runtime_gpu`, `matter_runtime_scene_gpu`, `matter_dedicated_gpu` |
 | [`engine.tests.asset`](lib/engine/tests/asset/CMakeLists.txt) | `cpu`, `gpu_caches`, `gpu_picture`, `gpu_grid_particles`, `gpu_grid_surface`, `gpu_misc`, `spatial_grid_gpu`, `spatial_grid_gpu_validation`, `spatial_grading_gpu`, `spatial_grading_gpu_validation`, `resident_particles_gpu`, `gpu_validation`, `picture_hdr_gpu_validation`, `picture_spatial_gpu_validation` |
 | [`game.tests`](game/CMakeLists.txt) | **bare**, `lighting_lab`, `checkpoint_cpu`, `particle_tools_gpu`, `service_door_gpu`, `element_calibration_gpu`, `matter_edit_gpu`, `matter_coverage_gpu`, `matter_restore_gpu`, `matter_schedule_restore_gpu`, `matter_stall_gpu`, `publication_hold_cpu`, `matter_publication_gpu`, `matter_sand_gpu`, `matter_pressure_gpu`, `matter_pressure_onset_gpu`, `worldgen_preview` |
-| [`app.game`](game/CMakeLists.txt) — pack validation | `worldgen_frontier`, `worldgen_hollows` |
+| [`app.game`](game/CMakeLists.txt) — pack validation | `worldgen_frontier`, `worldgen_hollows`, `worldgen_lighting_lab`, `worldgen_lighting_showcase` |
 
 Core and simulation tests do not require GLFW. The routine `clang-dev` and
 `msvc-dev` test presets omit debug-layer validation, long-horizon gates, and

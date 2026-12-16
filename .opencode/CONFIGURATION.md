@@ -29,7 +29,9 @@ and check the account's extra usage settings. Stop when the intended route is
 unavailable. The harness neither verifies entitlement nor changes billing.
 Go's paid models share rolling, weekly and monthly limits.
 
-Keep one task owner. For a long history, start a fresh session with the checkout
+Keep one writer per overlapping scope. Reuse an authorized reviewer across
+related changes; give them the original acceptance criteria, phase base, delta
+and open risks. For an independent follow-up, start a fresh session with the checkout
 and revision, goal, constraints, changed paths, decisive observations, failed
 hypotheses, remaining question and pending gates. Pass log paths, not transcripts.
 Use `/plan` for verification planning, `/validate` for execution and `/review`
@@ -54,16 +56,46 @@ for a scoped review. These commands do not select a premium model.
 
 ## Linux bootstrap
 
-From the checkout root with Git, OpenCode V2, Python 3.10+ and `venv`
-available, use [setup_harness.py](../scripts/setup_harness.py):
+Use a checkout containing the tracked `.opencode/` directory, `opencode.json`,
+`clice.toml` and `scripts/`. Install Git, [OpenCode V2](https://opencode.ai/docs/)
+(tested with 2.5.1), Python 3.10+ with `venv` and pip. The first install needs
+GitHub Releases and PyPI access. No global plugins, API keys, model calls or
+copied caches are required for these checks. Configure personal subscriptions
+separately as [above](#choosing-a-session).
+
+Run from the checkout root. Put `~/.local/bin` on the **service** PATH as well
+as the shell PATH before launching OpenCode. Start with the build-independent
+phase; an explicit `SKIP index` here means semantic navigation is not yet verified.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
+python3 scripts/setup_harness.py --tools-only
+python3 scripts/setup_harness.py --tools-only --check
+```
+
+For the full Linux x86-64 setup, install the [native toolchain and vcpkg
+prerequisites](skills/build-system/SKILL.md#linux--native-shell-and-clanglibc)
+including `VCPKG_ROOT`, the matching Clang scanner and libc++ module manifest.
+Build the selected preset before indexing so generated module inputs exist:
+
+```sh
+cmake --preset clang-rel
+cmake --build --preset clang-rel --target app.game
 python3 scripts/setup_harness.py
 python3 scripts/setup_harness.py --check
 ```
 
-The installer supports glibc Linux x86_64 and aarch64. It installs the
+Expect `OK metrics`, `OK clice`, `OK index` and `OK plugins` from the
+[bootstrap](../scripts/setup_harness.py). It checks **this checkout's** plugin
+paths, allowing for cold discovery. If discovery fails, inspect `opencode service
+status` and `opencode api plugin.list --param "location[directory]=$PWD"`.
+In a new session confirm `cpp` can find `GameApplication` and `metrics` can
+report its hierarchy. Registration alone cannot verify the service's PATH.
+Maintainers can run `node --test scripts/tests/harness.test.mjs` (Node 22+)
+and `python3 -m unittest scripts.tests.test_setup_harness` without inference.
+
+The installer has pinned glibc Linux x86_64 and aarch64 archives; the latter
+does not establish an ARM engine build. It installs the
 hash-locked metrics wheels in a user venv and, if absent from PATH, verifies
 the release archive SHA-256 and installs clice under `~/.local/opt` with a
 `~/.local/bin/clice` link. Existing clice binaries are version checked. Make
@@ -99,7 +131,12 @@ each of large types and functions. Check both declaration and implementation;
 one-line nesting, macros and incomplete coverage can distort counts. The
 outline cannot determine visibility, coupling or whether an owner is cohesive.
 
-Use `fresh:true` after edits or a stale warning. For long results pass the
+Use `fresh:true` once after edits or a stale warning. Then parallelize reads
+of the stable index. [Writer coordination](lib/clice.mjs) queues refreshes and
+semantic metrics per checkout within a shared plugin runtime. An explicit
+external writer conflict gets one bounded retry. If still locked, identify the
+active indexer and wait for its result; never delete a live lock. Avoid running
+CLI indexing alongside plugin refreshes. For long results pass the
 returned `offset` with the same query. Use bounded reads for exact patch
 context and search for literal assignments, macros, Slang and logs. If the
 tool is missing, check the project plugin status and use the CLI below.

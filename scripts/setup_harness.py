@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 
@@ -27,7 +28,8 @@ ARCHIVES = {
 def run(*args, timeout=120):
     p = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
     if p.returncode:
-        detail = (p.stderr or p.stdout).strip()[-600:]
+        # clice emits structured failures on stdout alongside unrelated warnings.
+        detail = (p.stdout.strip()[:600] + "\n" + p.stderr.strip()[:600]).strip()
         raise ValueError(f"{args[0]} exited {p.returncode}: {detail}")
     return p.stdout
 
@@ -113,14 +115,26 @@ def metrics(check):
 
 
 def plugins():
-    names = {"ppr-clice", "ppr-metrics"}
-    for name in names:
-        if not (ROOT / ".opencode/plugins" / f"{name}.js").is_file():
-            raise ValueError(f"Missing plugin file: {name}")
-    registry = json.loads(run("opencode", "api", "plugin.list", "--param", f"location[directory]={ROOT}"))
-    active = {item["id"] for item in registry["data"] if item["state"]["status"] == "active"}
-    if names - active:
-        raise ValueError(f"Inactive OpenCode plugins: {sorted(names - active)}")
+    expected = {name: ROOT / ".opencode/plugins" / f"{name}.js"
+                for name in ("ppr-clice", "ppr-metrics")}
+    for path in [*expected.values(), ROOT / ".opencode/lib/clice.mjs"]:
+        if not path.is_file():
+            raise ValueError(f"Missing plugin file: {path}")
+    version = run("opencode", "--version").strip()
+    if not version.removeprefix("opencode v").startswith("2."):
+        raise ValueError(f"Expected OpenCode V2, found {version}")
+    # On a cold location the first plugin.list may precede plugin discovery.
+    for pause in (0, 0.25, 0.5, 1, 2):
+        if pause:
+            time.sleep(pause)
+        registry = json.loads(run("opencode", "api", "plugin.list", "--param", f"location[directory]={ROOT}"))
+        active = {item["id"] for item in registry["data"]
+                  if item["id"] in expected and item["state"]["status"] == "active"
+                  and Path(item["source"].get("path", "")).resolve() == expected[item["id"]]}
+        if active == expected.keys():
+            print(f"{version}: active plugins from {ROOT}")
+            return
+    raise ValueError(f"Missing or inactive checkout plugins: {sorted(expected.keys() - active)}")
 
 
 def check_build(preset):
@@ -157,6 +171,8 @@ def index(check, preset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify only; no installs or explicit indexing")
+    parser.add_argument("--tools-only", action="store_true",
+                        help="bootstrap or check tools and plugins before the first C++ build; skip index")
     parser.add_argument("--preset", choices=["clang-rel", "clang-dev"], default="clang-rel")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.version_info < (3, 10):
@@ -167,6 +183,9 @@ def main():
         failed.append("git")
     for name, task in (("metrics", lambda: metrics(args.check)), ("clice", lambda: clice(args.check)),
                        ("index", lambda: index(args.check, args.preset)), ("plugins", plugins)):
+        if name == "index" and args.tools_only:
+            print("SKIP index: --tools-only; run full setup after building")
+            continue
         if name == "index" and "clice" in failed:
             print("SKIP index: clice unavailable")
             continue
