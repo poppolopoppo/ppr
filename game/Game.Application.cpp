@@ -414,9 +414,8 @@ namespace demo {
                 m_tools.m_ui_state.m_build_menu_open = false;
                 m_tools.m_ui_state.m_notice = {};
                 m_tools.m_ui_state.m_preview_mode = m_world.m_committed_preview.m_mode;
-                m_tools.m_ui_state.m_instruction = "Inspect: click a cell to pin it in the Inspector.";
+                m_tools.m_ui_state.m_instruction.clear();
                 m_tools.m_hover = {};
-                m_tools.m_dig_issued = 0u;
                 m_tools.m_observed_terrain_refusals = 0u;
                 m_tools.m_ui_state.m_terrain_refusal.clear();
                 if (*edit_terrain) {
@@ -1102,20 +1101,7 @@ namespace demo {
                 case colony::EColonyIntent::cancel: cancelIntent_(); break;
 
                 case colony::EColonyIntent::focus_selection:
-                    // Two-step from a colonist row's Focus button: the
-                    // button parks the row key in the UI state first (the
-                    // intent carries no argument), so adopt it through the
-                    // same selection path a world click uses, then focus.
-                    // The Inspector's Focus button parks no key, so it
-                    // keeps focusing whatever is already selected.
-                    if (const std::optional<u64> requested = m_tools.m_ui_state.m_focus_agent) {
-                        m_tools.m_ui_state.m_focus_agent.reset();
-                        if (const std::optional<colony::AgentSummary> row = m_tools.findAgent(
-                                panelAgents_(), *requested)) {
-                            m_tools.selectAgent(*row);
-                        }
-                    }
-                    m_tools.focusSelectedAgent(panelAgents_());
+                    m_tools.focusAgent(panelAgents_(), intent.m_agent_key);
                     break;
 
                 case colony::EColonyIntent::find_next:
@@ -1348,10 +1334,7 @@ namespace demo {
         /// The Colony management view belongs to Inspect, so any other tool
         /// (or no tool) closes it. Switching tools cancels any held transient
         /// gesture. The terrain panel remembers its last selected action.
-        void selectTool_(const colony::EColonyTool requested) noexcept {
-            // Erosion is the secondary brush of Add / Erode, never a selection.
-            const auto tool = requested == colony::EColonyTool::terrain_erode ? colony::EColonyTool::terrain_add
-                                                                              : requested;
+        void selectTool_(const colony::EColonyTool tool) noexcept {
             if (tool == m_tools.m_ui_state.m_tool) {
                 return;
             }
@@ -1369,29 +1352,7 @@ namespace demo {
                 cancelToolGesture_();
             }
 
-            switch (tool) {
-                case colony::EColonyTool::push:
-                    m_tools.setStatus("Push: hold LMB to push particles away from the brush centre.");
-                    break;
-                case colony::EColonyTool::pull:
-                    m_tools.setStatus("Pull: hold LMB to pull particles toward the brush centre.");
-                    break;
-                case colony::EColonyTool::spawn:
-                    m_tools.setStatus("Spawn: click to add particles in clear terrain.");
-                    break;
-                case colony::EColonyTool::destroy:
-                    m_tools.setStatus("Destroy: click to remove particles inside the brush.");
-                    break;
-                case colony::EColonyTool::terrain_add: m_tools.setStatus("Terrain: left paints, right erodes."); break;
-                case colony::EColonyTool::terrain_delete: m_tools.setStatus("Terrain: Delete"); break;
-                case colony::EColonyTool::terrain_heat: m_tools.setStatus("Terrain: Heat"); break;
-                case colony::EColonyTool::build_wall:
-                case colony::EColonyTool::build_lamp:
-                case colony::EColonyTool::demolish: m_tools.setStatus("Click or drag to queue. Esc cancels."); break;
-                case colony::EColonyTool::none: m_tools.setStatus("Select a tool from the rail."); break;
-                case colony::EColonyTool::inspect:
-                default: m_tools.setStatus("Inspect: click a cell to pin it in the Inspector."); break;
-            }
+            m_tools.m_ui_state.m_instruction.clear();
         }
 
         /// A held gesture must not commit on release after Escape.
@@ -1528,13 +1489,11 @@ namespace demo {
             const safe_ptr<IUIService> ui = getServices().tryGet<IUIService>();
             m_tools.m_hover.m_over_ui = not m_tools.heldButton() and ui and ui->hasMouseCaptureUnlessPopupClose();
             if (m_tools.m_hover.m_over_ui) {
-                m_tools.m_hover.m_reason = "pointer over the panel";
                 return;
             }
 
             const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_cursor_client);
             if (not cell.has_value()) {
-                m_tools.m_hover.m_reason = "outside the world";
                 return;
             }
             m_tools.m_hover.m_world = true;
@@ -1548,30 +1507,23 @@ namespace demo {
             const float2 marker_pointer = cellCentreWorld_(*cell);
             m_tools.m_hovered_agent = m_tools.pickAgent(panelAgents_(), m_presentation, marker_pointer);
 
-            // getCell reads a non-resident chunk back as vacuum, so the dig
-            // reason needs a separate residency probe.
-            const bool resident = m_session.driver()->grid().isResident(sim::chunkOf(*cell));
-            u16 element = colony::kElementVacuum;
-            if (const Expected<sim::Cell> read = m_session.driver()->grid().getCell(*cell); read) {
-                element = read->m_element;
+            if (m_tools.m_ui_state.m_tool != colony::EColonyTool::terrain_delete) {
+                return;
             }
-            m_tools.m_hover.m_diggable = resident and element != colony::kElementVacuum;
-            if (const auto *const prepared = m_session.driver()->preparedWorld(); prepared and element != 0u) {
-                const auto *const material = prepared->catalog().findMaterial(element);
-                m_tools.m_hover.m_diggable = resident and
-                                             material and
+
+            const auto read = m_session.driver()->grid().getCell(*cell);
+            if (not read or read->m_element == colony::kElementVacuum) {
+                return;
+            }
+
+            if (const auto *const prepared = m_session.driver()->preparedWorld()) {
+                const auto *const material = prepared->catalog().findMaterial(read->m_element);
+                m_tools.m_hover.m_diggable = material and
                                              material->m_representation == colony::EMaterialRepresentation::terrain and
                                              material->m_phase == colony::EMaterialPhase::solid and
                                              material->m_diggable.value_or(false);
-            }
-            if (m_tools.m_ui_state.m_tool != colony::EColonyTool::terrain_delete and
-                m_tools.m_ui_state.m_tool != colony::EColonyTool::terrain_erode) {
-                return;
-            }
-            if (not resident) {
-                m_tools.m_hover.m_reason = "chunk not resident";
-            } else if (not m_tools.m_hover.m_diggable) {
-                m_tools.m_hover.m_reason = element == 0u ? "vacuum: nothing to dig" : "protected terrain: cannot dig";
+            } else {
+                m_tools.m_hover.m_diggable = true;
             }
         }
 
@@ -1738,8 +1690,6 @@ namespace demo {
 
             const auto &presentation = m_diagnostics.m_telemetry.presentation();
             const auto &frame_statistics = m_diagnostics.m_telemetry.widget().frameStatistics();
-            const u64 dig_applied = world.m_dug;
-            const u64 dig_pending_est = m_tools.m_dig_issued >= dig_applied ? m_tools.m_dig_issued - dig_applied : 0u;
 
             // Screen anchor for the pinned Inspector: the same camera snapshot
             // the world rendered with, so the read-out sits on the pinned cell
@@ -1852,8 +1802,6 @@ namespace demo {
                         .m_last_edit_chunks = safe_narrowing(edits.size()),
                         .m_dirty_chunks = world.m_dirty_chunks,
                         .m_live_errands = world.m_errands,
-                        .m_dig_issued = m_tools.m_dig_issued,
-                        .m_dig_pending_est = dig_pending_est,
                         .m_gpu_validation = IRhiService::get()->isGpuAssistedValidationEnabled(),
                     },
                 .m_preview = m_tools.buildPreview(*m_session.driver()),
@@ -3075,8 +3023,6 @@ namespace demo {
                                   applyUnsavedAction_(value);
                               } else if constexpr (std::is_same_v<T, game::SessionBuildOrder>) {
                                   applyBuildOrder_(value, now);
-                              } else if constexpr (std::is_same_v<T, game::SessionDigOrder>) {
-                                  PPR_RETURN_ERROR_ON_FAIL(Demo, applyDigOrder_(value, now));
                               } else if constexpr (std::is_same_v<T, game::SessionParticleOrder>) {
                                   PPR_RETURN_ERROR_ON_FAIL(Demo, applyParticleOrder_(value, now));
                               } else if constexpr (std::is_same_v<T, colony::TerrainInput>) {
@@ -3138,9 +3084,7 @@ namespace demo {
                 return;
             }
 
-            const std::string_view label = std::holds_alternative<game::SessionDigOrder>(order)
-                                               ? "dig order expired"
-                                               : "particle stroke expired";
+            constexpr std::string_view label = "particle stroke expired";
             PPR_LOG(Demo, warning, "tool order retry expired", {{"tool", label}});
             m_tools.m_notices.notice(label, std::make_error_code(std::errc::timed_out));
         }
@@ -3391,25 +3335,6 @@ namespace demo {
                 result.m_presented) {
                 m_automation.m_acceptance.noteApplied(*m_session.driver());
             }
-        }
-
-        [[nodiscard]] std::error_code applyDigOrder_(const game::SessionDigOrder &order, const TimePoint now) {
-            if (not m_session.driverReady()) {
-                return {};
-            }
-
-            const auto displayed_world = m_world.displayedGeneration(*m_session.driver());
-            const auto accepted = game::applySessionDigOrder(*m_session.driver(), order, displayed_world);
-            if (not accepted and accepted.error() == std::errc::device_or_resource_busy) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_session.m_service.deferTool(order, now));
-                return {};
-            }
-
-            PPR_RETURN_ERROR_ON_FAIL(Demo, accepted);
-            if (*accepted) {
-                ++m_tools.m_dig_issued;
-            }
-            return {};
         }
 
         // ------------------------------------------------------------------

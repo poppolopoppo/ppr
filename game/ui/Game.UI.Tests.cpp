@@ -168,7 +168,6 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(std::ranges::none_of(observed.m_items, [](const auto &item) {
             return item.m_name == "terrain_erode" or item.m_name == "terrain_tool_erode";
         }));
-        PPR_TEST_ASSERT(not colony::isTerrainTool(colony::EColonyTool::terrain_erode));
 
         const auto target = *std::ranges::find(observed.m_items, names[0u], &colony::UiExerciseItem::m_name);
         const auto centre = (target.m_min + target.m_max) * 0.5f;

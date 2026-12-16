@@ -50,7 +50,6 @@ export namespace pP::colony {
         build_lamp,
         none,
         terrain_add,
-        terrain_erode,
         terrain_heat,
     };
 
@@ -91,7 +90,7 @@ export namespace pP::colony {
         toggle_edit_highlight, // H: flip the edit-chunk highlight
         toggle_grid_overlay, // V: flip the chunk grid overlay (flag only; the debug submission draws it)
         cancel, // Esc chain: held gesture, follow, tool, pin, help
-        focus_selection, // jump to the selection and follow it (no argument)
+        focus_selection, // m_agent_key identifies the clicked row
         find_next, // F: select the next colonist in stable-key order
         toggle_performance, // F3: toggle only the independent Performance window
         open_colony_management, // select Inspect and show its Colony management view
@@ -126,6 +125,7 @@ export namespace pP::colony {
         u32 m_arg{};
         EColonyIntent m_kind{};
         bool m_confirmed{};
+        u64 m_agent_key{};
     };
 
     /// One row of the caller-owned binding table. The same table builds the
@@ -185,8 +185,7 @@ export namespace pP::colony {
 
     /// Mutable UI session state owned by the caller. The panel reads all of
     /// it and writes only session bookkeeping (`m_build_menu_open` as a
-    /// one-shot trigger, `m_popup_visible_last_frame` for focus hand-back, and
-    /// `m_focus_agent` as the one-shot Focus key hand-off); everything else
+    /// one-shot trigger, `m_popup_visible_last_frame` for focus hand-back); everything else
     /// changes through the intent dispatch, except the live picture and tool
     /// settings drafts that the host snapshots for subsequent work.
     ///
@@ -196,13 +195,7 @@ export namespace pP::colony {
     /// are intents the caller submits through the display transaction path.
     struct ColonyUiState final {
         // owned values and drafts:
-        std::string m_instruction{"Inspect: click a cell to pin it in the Inspector."};
-        /// One-shot Focus hand-off: a row's Focus button parks the key it
-        /// was pressed for here BEFORE it emits `focus_selection`, because
-        /// that intent carries no argument. The caller adopts the key
-        /// through its normal agent-selection path and then focuses; it is
-        /// cleared on consumption, so a stale key can never fire twice.
-        std::optional<u64> m_focus_agent{};
+        std::string m_instruction{};
         ColonyNotice m_notice{};
         ColonyDisplaySession m_display{};
         /// Live independent post controls, session-only: pushed to the editor
@@ -267,10 +260,6 @@ export namespace pP::colony {
         bool m_world{}; // the pick produced an in-world cell
         bool m_diggable{}; // resident chunk with a non-vacuum element
         sim::GlobalCellPos m_target{};
-        /// Why no dig would land here ("" when diggable). Player-facing,
-        /// short, ASCII: "pointer over the panel", "outside the world",
-        /// "chunk not resident", "vacuum: nothing to dig".
-        const char *m_reason{""};
     };
 
     /// A client-pixel point the caller has already projected from the world.
@@ -333,12 +322,7 @@ export namespace pP::colony {
         u32 m_cached_tiles{};
         u32 m_last_edit_chunks{};
         u32 m_dirty_chunks{};
-        /// Work queue: live errands, game-side dig issued count, and the
-        /// issued-minus-applied estimate (an upper bound because the driver
-        /// FIFO sheds under overflow; both sides reset on regen).
         u32 m_live_errands{};
-        u64 m_dig_issued{};
-        u64 m_dig_pending_est{};
         /// GPU-assisted validation: effective `--gpu-validation` opt-in
         /// state at RHI init (default off; accepted and ignored in Release).
         bool m_gpu_validation{false};

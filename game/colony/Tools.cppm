@@ -33,6 +33,8 @@ export namespace pP::colony {
         u32 m_count{};
         u16 m_material{};
         EParticleToolKind m_kind{EParticleToolKind::spawn};
+
+        [[nodiscard]] constexpr bool operator==(const ParticleToolCommand &) const noexcept = default;
     };
 
     /// Signed radial acceleration: positive pushes away, negative pulls inward.

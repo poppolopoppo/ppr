@@ -10,7 +10,6 @@ import engine.sim;
 import game.colony.driver;
 import game.colony.matter;
 import game.colony.buildings;
-import game.colony.digtool;
 import game.colony.tools;
 import game.colony.panel;
 import game.colony.worldgen_panel;
@@ -29,14 +28,11 @@ export namespace pP::game {
 
     using SessionBuildOrder = colony::BuildOrder;
 
-    struct SessionDigOrder {
-        u64 m_world{};
-        colony::DigRect m_rect{};
-    };
-
     struct SessionParticleOrder {
         u64 m_world{};
         colony::ParticleToolCommand m_command{};
+
+        [[nodiscard]] constexpr bool operator==(const SessionParticleOrder &) const noexcept = default;
     };
 
     struct SessionWorldAction {
@@ -46,8 +42,8 @@ export namespace pP::game {
 
     using SessionDelivery = std::variant<
         RenderFrameResult, GridWorldResult, SessionColonyIntent, colony::WorkshopIntent, SessionWorldAction,
-        ui::EUnsavedAction, SessionBuildOrder, SessionDigOrder, SessionParticleOrder, colony::TerrainInput>;
-    using SessionToolOrder = std::variant<SessionBuildOrder, SessionDigOrder, SessionParticleOrder>;
+        ui::EUnsavedAction, SessionBuildOrder, SessionParticleOrder, colony::TerrainInput>;
+    using SessionToolOrder = std::variant<SessionBuildOrder, SessionParticleOrder>;
 
     /// Stale displayed-world orders are expected absence. A busy live driver
     /// returns device_or_resource_busy so the host can retain the exact order.
@@ -55,8 +51,6 @@ export namespace pP::game {
     /// is acknowledged once, never retained.
     [[nodiscard]] Expected<std::optional<sim::Entity>> applySessionBuildOrder(
         colony::ColonyDriver &driver, const SessionBuildOrder &order, u64 displayed_world);
-    [[nodiscard]] Expected<bool> applySessionDigOrder(
-        colony::ColonyDriver &driver, const SessionDigOrder &order, u64 displayed_world);
 
     [[nodiscard]] Expected<bool> applySessionParticleOrder(
         colony::ColonyDriver &driver, const SessionParticleOrder &order, u64 displayed_world);
@@ -189,7 +183,6 @@ export namespace pP::game {
         [[nodiscard]] Expected<Dispatch> dispatch(Apply &&apply) {
             const auto writes_world = [](const game::SessionDelivery &delivery) {
                 return std::holds_alternative<game::SessionBuildOrder>(delivery) or
-                       std::holds_alternative<game::SessionDigOrder>(delivery) or
                        std::holds_alternative<game::SessionParticleOrder>(delivery);
             };
 

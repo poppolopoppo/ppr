@@ -122,8 +122,6 @@ export namespace pP::game {
         std::optional<u64> m_selected_agent{};
         std::optional<u64> m_hovered_agent{};
         std::vector<colony::AgentNeedsRow> m_agent_needs_rows{};
-        std::string m_status_scratch{};
-        u64 m_dig_issued{0u};
         bool m_window_focused{true};
         bool m_show_highlight{true};
         bool m_show_grid{false};
@@ -169,7 +167,7 @@ export namespace pP::game {
         void selectAgent(const colony::AgentSummary &row) noexcept;
         void clearAgentSelection() noexcept;
         void stopFollow() noexcept;
-        void focusSelectedAgent(const std::span<const colony::AgentSummary> rows) noexcept;
+        void focusAgent(std::span<const colony::AgentSummary> rows, u64 key) noexcept;
         void selectNextAgent(const std::span<const colony::AgentSummary> rows) noexcept;
         void refreshSelection(
             const std::span<const colony::AgentSummary> rows, const GamePresentation &presentation) noexcept;

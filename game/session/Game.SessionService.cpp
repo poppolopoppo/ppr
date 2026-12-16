@@ -240,21 +240,6 @@ namespace pP::game {
         return std::optional{*placed};
     }
 
-    Expected<bool> applySessionDigOrder(
-        colony::ColonyDriver &driver, const SessionDigOrder &order, const u64 displayed_world) {
-        if (order.m_world != driver.worldGeneration() or order.m_world != displayed_world) {
-            return false;
-        }
-
-        if (not driver.captureReady()) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, std::errc::device_or_resource_busy);
-        }
-
-        const auto &rect = order.m_rect;
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, driver.requestDig(rect.m_min, rect.m_width, rect.m_height));
-        return true;
-    }
-
     Expected<bool> applySessionParticleOrder(
         colony::ColonyDriver &driver, const SessionParticleOrder &order, const u64 displayed_world) {
         if (order.m_world != driver.worldGeneration() or order.m_world != displayed_world) {
@@ -322,36 +307,6 @@ namespace pP::game {
             }
         }
 
-        /// Retry identity is exact: a re-issued order updates only the same
-        /// blocked gesture, so distinct orders keep their own budget.
-        [[nodiscard]] bool sameToolOrder(const SessionToolOrder &left, const SessionToolOrder &right) noexcept {
-            if (left.index() != right.index()) {
-                return false;
-            }
-
-            return std::visit(
-                [](const auto &lhs, const auto &rhs) -> bool {
-                    using L = std::remove_cvref_t<decltype(lhs)>;
-                    using R = std::remove_cvref_t<decltype(rhs)>;
-                    if constexpr (not std::is_same_v<L, R>) {
-                        return false;
-                    } else if constexpr (std::is_same_v<L, SessionBuildOrder>) {
-                        return lhs == rhs;
-                    } else if constexpr (std::is_same_v<L, SessionDigOrder>) {
-                        return lhs.m_world == rhs.m_world and lhs.m_rect == rhs.m_rect;
-                    } else {
-                        // The particle command carries no equality operator.
-                        return lhs.m_world == rhs.m_world and
-                               lhs.m_command.m_x_m == rhs.m_command.m_x_m and
-                               lhs.m_command.m_y_m == rhs.m_command.m_y_m and
-                               lhs.m_command.m_radius_m == rhs.m_command.m_radius_m and
-                               lhs.m_command.m_count == rhs.m_command.m_count and
-                               lhs.m_command.m_material == rhs.m_command.m_material and
-                               lhs.m_command.m_kind == rhs.m_command.m_kind;
-                    }
-                },
-                left, right);
-        }
     }
 
     std::error_code SessionService::post(SessionDelivery delivery) {
@@ -374,8 +329,7 @@ namespace pP::game {
             return std::make_error_code(std::errc::operation_canceled);
         }
 
-        const auto existing = std::ranges::find_if(
-            m_retries, [&](const ToolRetry &retry) { return sameToolOrder(retry.m_order, order); });
+        const auto existing = std::ranges::find(m_retries, order, &ToolRetry::m_order);
         if (existing != m_retries.end()) {
             // First deferral keeps its stamp: retrying a blocked gesture may not
             // postpone the budget that exists to end the retrying.

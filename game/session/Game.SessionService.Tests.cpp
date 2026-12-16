@@ -1369,12 +1369,12 @@ namespace pP::game::tests::detail {
     PPR_UNIT_TEST (terminal_control_stop_retains_acknowledgments_until_receiver_close) {
         std::fprintf(
             stderr,
-            "[session-layout] owner=%zu/%zu batch=%zu/%zu delivery=%zu/%zu colony=%zu/%zu build=%zu/%zu dig=%zu/%zu world=%zu/%zu retry=%zu/%zu\n",
+            "[session-layout] owner=%zu/%zu batch=%zu/%zu delivery=%zu/%zu colony=%zu/%zu build=%zu/%zu terrain=%zu/%zu world=%zu/%zu retry=%zu/%zu\n",
             sizeof(SessionService), alignof(SessionService), sizeof(SessionServiceBatch), alignof(SessionServiceBatch),
             sizeof(SessionDelivery), alignof(SessionDelivery), sizeof(SessionColonyIntent),
             alignof(SessionColonyIntent), sizeof(SessionBuildOrder), alignof(SessionBuildOrder),
-            sizeof(SessionDigOrder), alignof(SessionDigOrder), sizeof(SessionWorldAction), alignof(SessionWorldAction),
-            sizeof(SessionToolOrder), alignof(SessionToolOrder));
+            sizeof(colony::TerrainInput), alignof(colony::TerrainInput), sizeof(SessionWorldAction),
+            alignof(SessionWorldAction), sizeof(SessionToolOrder), alignof(SessionToolOrder));
 
         SessionService service;
         PPR_TEST_ASSERT(not service.post(SessionColonyIntent{7u, {.m_kind = colony::EColonyIntent::step}}));
@@ -1425,20 +1425,24 @@ namespace pP::game::tests::detail {
 
         const SessionBuildOrder build{
             19u, {.m_min = {32u, 32u}, .m_width = 1u, .m_height = 1u, .m_element = 1u}, colony::EBuildAction::wall};
-        const SessionDigOrder dig{19u, {{32u, 32u}, 1u, 1u}};
+        const auto world = driver.terrainBrushObservation().m_world;
+        const colony::TerrainInput dig{
+            {.m_world = world + 1u, .m_stroke = 1u, .m_first_wave = 1u, .m_point = {32.5, 32.5}, .m_radius = 0.5},
+            colony::ETerrainInput::begin};
         const auto stale_build = applySessionBuildOrder(driver, build, 20u);
-        const auto stale_dig = applySessionDigOrder(driver, dig, 20u);
+        const auto stale_dig = applySessionTerrainInput(driver, dig, dig.m_command.m_world);
         PPR_TEST_ASSERT(stale_build and not stale_build->has_value());
         PPR_TEST_ASSERT(stale_dig and not *stale_dig);
 
         auto undisplayed_build = build;
         auto undisplayed_dig = dig;
         undisplayed_build.m_world = 20u;
-        undisplayed_dig.m_world = 20u;
+        undisplayed_dig.m_command.m_world = world;
         const auto hidden_build = applySessionBuildOrder(driver, undisplayed_build, 19u);
-        const auto hidden_dig = applySessionDigOrder(driver, undisplayed_dig, 19u);
+        const auto hidden_dig = applySessionTerrainInput(driver, undisplayed_dig, world + 1u);
         PPR_TEST_ASSERT(hidden_build and not hidden_build->has_value());
         PPR_TEST_ASSERT(hidden_dig and not *hidden_dig);
+        PPR_TEST_ASSERT(driver.terrainBrushObservation().m_held_stroke == 0u);
         PPR_TEST_ASSERT(driver.errandCount() == errands and driver.digTotal() == dug);
         PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.captureReady());
         const auto after = driver.grid().getCell({32u, 32u});

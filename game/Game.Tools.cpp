@@ -356,9 +356,7 @@ namespace pP::game {
                             .m_kind = game::ui::EFeedbackKind::line});
                 }
             }
-        } else if ((state.m_tool == colony::EColonyTool::terrain_delete or
-                       state.m_tool == colony::EColonyTool::terrain_erode) and
-                   hover.m_world) {
+        } else if (state.m_tool == colony::EColonyTool::terrain_delete and hover.m_world) {
             const game::ui::EFeedbackRole color = hover.m_diggable ? kFeedbackCyan : kFeedbackOrange;
             game::ToolOverlay::cellBorder(marks, map, hover.m_target, color);
         } else if (state.m_pinned.has_value()) {
@@ -679,15 +677,14 @@ namespace pP::game {
 
     void GameTools::setAgentStatus(const char *const verb, const colony::AgentSummary &row) noexcept {
         try {
-            m_status_scratch = std::string(verb) +
-                               " colonist #" +
-                               std::to_string(row.m_key) +
-                               " at (" +
-                               std::to_string(static_cast<int>(row.m_x)) +
-                               ", " +
-                               std::to_string(static_cast<int>(row.m_y)) +
-                               ")";
-            setStatus(m_status_scratch.c_str());
+            m_ui_state.m_instruction = std::string(verb) +
+                                       " colonist #" +
+                                       std::to_string(row.m_key) +
+                                       " at (" +
+                                       std::to_string(static_cast<int>(row.m_x)) +
+                                       ", " +
+                                       std::to_string(static_cast<int>(row.m_y)) +
+                                       ")";
         } catch (...) {
             m_notices.retainError(game::GameNotices::currentException());
             m_ui_state.m_instruction.clear();
@@ -711,20 +708,14 @@ namespace pP::game {
         }
     }
 
-    void GameTools::focusSelectedAgent(const std::span<const colony::AgentSummary> rows) noexcept {
-        if (not m_selected_agent.has_value()) {
-            postNotice("Select a colonist first", std::errc::invalid_argument);
+    void GameTools::focusAgent(const std::span<const colony::AgentSummary> rows, const u64 key) noexcept {
+        const auto row = findAgent(rows, key);
+        if (not row) {
+            postNotice("Selected colonist is gone.", std::errc::invalid_argument);
             return;
         }
 
-        const std::optional<colony::AgentSummary> row = findAgent(rows, *m_selected_agent);
-        if (not row.has_value()) {
-            m_selected_agent.reset();
-            stopFollow();
-            setStatus("Selected colonist is gone.");
-            return;
-        }
-
+        selectAgent(*row);
         if (not m_pan_controller) {
             return;
         }

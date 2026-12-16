@@ -548,7 +548,8 @@ namespace pP::colony {
             }
 
             ImGui::SeparatorText(toolName(state.m_tool));
-            ImGui::TextWrapped("%s", state.m_instruction.c_str());
+            ImGui::TextWrapped(
+                "%s", state.m_instruction.empty() ? gestureText(state.m_tool) : state.m_instruction.c_str());
             if (isParticleTool(state.m_tool)) {
                 float radius = static_cast<float>(state.m_tools.m_radius_m);
                 if (ImGui::SliderFloat(
@@ -1074,7 +1075,8 @@ namespace pP::colony {
         void drawInspector_(const ColonyPresentation &colony, const ColonyUiView &view, ColonyUiState &state) {
             if (not colony.m_has_inspected and not view.m_selected_agent) {
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 18.0f);
-                ImGui::TextUnformatted(state.m_instruction.c_str());
+                ImGui::TextUnformatted(
+                    state.m_instruction.empty() ? gestureText(EColonyTool::inspect) : state.m_instruction.c_str());
                 ImGui::PopTextWrapPos();
                 return;
             }
@@ -1293,7 +1295,7 @@ namespace pP::colony {
         /// binding table.
         void drawColonySection_(
             const ColonyPresentation &colony, const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts,
-            ColonyUiState &state, std::optional<ColonyIntent> &intent) {
+            std::optional<ColonyIntent> &intent) {
             ImGui::TextColored(colony.m_paused ? kAmber : kGreen, "%s", colony.m_paused ? "PAUSED" : "RUNNING");
             ImGui::SameLine();
             ImGui::Text("·  %ux", colony.m_speed);
@@ -1403,13 +1405,7 @@ namespace pP::colony {
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - focus_w);
                 }
                 if (ImGui::Button(focus_label)) {
-                    // Two-step: `focus_selection` carries no argument, so
-                    // the row parks its key in the UI state first and the
-                    // caller adopts it through the same selection path a
-                    // world click uses before focusing (see the intent's
-                    // case in the caller's dispatch).
-                    state.m_focus_agent = row.m_key;
-                    intent = ColonyIntent{.m_kind = EColonyIntent::focus_selection};
+                    intent = ColonyIntent{.m_kind = EColonyIntent::focus_selection, .m_agent_key = row.m_key};
                 }
                 ImGui::SetItemTooltip("Jump to this colonist and follow it");
             }
@@ -1637,16 +1633,10 @@ namespace pP::colony {
                 ImGui::EndTable();
             }
 
-            sectionHeader(
-                "Work queue", "Backlog now, counters this world. Pending is issued minus applied - an upper bound.");
+            sectionHeader("Work queue", "Current backlog");
             if (beginLabelTable("##perf_work", label_width)) {
                 std::snprintf(value, sizeof(value), "%u live", perf.m_live_errands);
                 textRow("Errands", value);
-                std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(perf.m_dig_issued));
-                textRow("Dig issued", value);
-                std::snprintf(
-                    value, sizeof(value), "%llu pending", static_cast<unsigned long long>(perf.m_dig_pending_est));
-                textRow("Dig wait", value);
                 ImGui::EndTable();
             }
         }
@@ -1833,7 +1823,7 @@ namespace pP::colony {
             } else if (visible) {
                 drawToolFeedback_(colony, view, state, intent);
                 if (management) {
-                    drawColonySection_(colony, view, shortcuts, state, intent);
+                    drawColonySection_(colony, view, shortcuts, intent);
                     drawWorldGeneration_(colony, state, intent);
                 }
             }
