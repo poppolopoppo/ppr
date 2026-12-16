@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
+import { withIndexWriter } from "../lib/clice.mjs"
 
 const run = promisify(execFile)
 const actions = ["file", "function", "class", "hierarchy", "coupling", "diff", "hotspots"]
@@ -29,9 +30,12 @@ export default {
           throw new Error("Expected a metrics action and matching target.")
         try {
           const args = ["-I", "-X", "utf8", "scripts/cpp_metrics.py", action, target]
-          const { stdout, stderr } = await run(python, args, {
+          const invoke = () => run(python, args, {
             cwd: root, signal: context.signal, timeout: 180000, maxBuffer: 1024 * 1024,
           })
+          const semantic = ["class", "hierarchy", "coupling"].includes(action)
+          const { stdout, stderr } = await (semantic
+            ? withIndexWriter(root, context.signal, invoke) : invoke())
           if (stderr.trim()) throw new Error(stderr.slice(0, 500))
           return { content: stdout.trim() }
         } catch (error) {

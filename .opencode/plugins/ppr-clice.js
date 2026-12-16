@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
 import { relative } from "node:path"
 import { promisify } from "node:util"
+import { queryFailure, withIndexWriter } from "../lib/clice.mjs"
 
 const run = promisify(execFile)
 const queries = {
@@ -25,12 +26,7 @@ async function query(root, { action, target, fresh }, signal) {
     return JSON.parse(stdout)
   } catch (error) {
     if (signal.aborted) throw error
-    // clice returns useful JSON (including overload candidates) on lookup failure.
-    if (error.code === 1 && error.stdout?.trim().startsWith("{")) {
-      const data = JSON.parse(error.stdout)
-      if (data.error) return data
-    }
-    throw new Error(`clice ${error.code}: ${String(error.stderr || error.stdout || error.message).slice(0, 600)}`)
+    return queryFailure(error)
   }
 }
 
@@ -133,7 +129,8 @@ export default {
         },
       },
       async execute(input, context) {
-        const data = await query(root, input, context.signal)
+        const runQuery = () => query(root, input, context.signal)
+        const data = await (input.fresh ? withIndexWriter(root, context.signal, runQuery) : runQuery())
         return { content: render(root, input.action, data, input.offset ?? 0) }
       },
     }))

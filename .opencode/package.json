@@ -1,4 +1,5 @@
 {
+  "type": "module",
   "dependencies": {
     "mcp-searxng": "1.15.0"
   }
