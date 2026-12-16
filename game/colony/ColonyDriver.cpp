@@ -999,79 +999,60 @@ namespace pP::colony {
         return {};
     }
 
-    Expected<sim::Entity> ColonyDriver::buildWall(const Footprint &print) {
+    // ------------------------------------------------------------------
+    // Construction material and errand admission
+    // ------------------------------------------------------------------
+
+    Expected<u16> ColonyDriver::buildMaterial(const EBuildAction action) const noexcept {
+        switch (action) {
+            case EBuildAction::wall: return boundaryMaterial();
+            case EBuildAction::demolish: return kElementVacuum;
+            case EBuildAction::lamp: {
+                if (serviceLampElement()) {
+                    return std::unexpected{std::make_error_code(std::errc::permission_denied)};
+                }
+
+                const auto *const catalog = contentCatalog();
+                const auto *const lamp = catalog ? catalog->findMaterial("showcase_amber_lamp") : nullptr;
+                if (not lamp) {
+                    return std::unexpected{std::make_error_code(std::errc::no_such_file_or_directory)};
+                }
+
+                return lamp->m_numeric_id;
+            }
+        }
+
+        return std::unexpected{std::make_error_code(std::errc::invalid_argument)};
+    }
+
+    Expected<sim::Entity> ColonyDriver::placeBuild(const EBuildAction action, Footprint print) {
         if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
-        Footprint resolved = print;
-        if (const auto *const prepared = preparedWorld()) {
-            const auto *const profile = prepared->catalog().findWorld(prepared->descriptor().m_profile);
-            PPR_ASSERT(profile != nullptr);
-            resolved.m_element = resolved.m_solid ? profile->m_default_wall_material_id : u16{};
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                ColonyPreparation, validateConstruction(m_colony.grid(), m_registry, resolved, prepared->catalog()));
+        const auto material = buildMaterial(action);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, material);
+
+        const auto *const catalog = contentCatalog();
+        if (action == EBuildAction::demolish) {
+            // Demolition ignores the caller's construction flags and permits occupied cells.
+            print.m_element = *material;
+            print.m_solid = false;
+            print.m_ladder = false;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateFootprint(print, catalog, grid().edge()));
         } else {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateFootprint(resolved, nullptr, grid().edge()));
+            if (catalog) {
+                print.m_solid = action == EBuildAction::lamp or print.m_solid;
+                print.m_element = print.m_solid ? *material : kElementVacuum;
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ColonyPreparation, validateConstruction(m_colony.grid(), m_registry, print, *catalog));
+            } else {
+                // Numeric worlds use the original wall element and have no authored lamp.
+                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateFootprint(print, nullptr, grid().edge()));
+            }
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateMatterClearance(print));
         }
-
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateMatterClearance(resolved));
-
-        const auto entity = recordErrand(m_registry, resolved);
-        if (not entity) {
-            return std::unexpected{entity.error()};
-        }
-
-        m_errands = liveErrandCount(m_registry);
-        return entity;
-    }
-
-    Expected<sim::Entity> ColonyDriver::buildLamp(const Footprint &print) {
-        if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
-        }
-
-        // A lamp is content-resolved, not a fixed numeric element: both shipped
-        // packs bind this key, and a missing binding is a permanent rejection
-        // (no retry can create the material).
-        const auto *const prepared = preparedWorld();
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyPreparation,
-            not serviceLampElement() ? std::error_code{} : std::make_error_code(std::errc::permission_denied));
-        const auto *const lamp = prepared ? prepared->catalog().findMaterial("showcase_amber_lamp") : nullptr;
-        if (lamp == nullptr) {
-            return std::unexpected{std::make_error_code(std::errc::no_such_file_or_directory)};
-        }
-
-        Footprint resolved = print;
-        resolved.m_element = lamp->m_numeric_id;
-        resolved.m_solid = true;
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyPreparation, validatePlacement(m_colony.grid(), m_registry, resolved, prepared->catalog()));
-
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, validateMatterClearance(resolved));
-
-        const auto entity = recordErrand(m_registry, resolved);
-        if (not entity) {
-            return std::unexpected{entity.error()};
-        }
-
-        m_errands = liveErrandCount(m_registry);
-        return entity;
-    }
-
-    Expected<sim::Entity> ColonyDriver::demolish(const sim::GlobalCellPos min, const u32 width, const u32 height) {
-        if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
-        }
-
-        // Demolition writes vacuum explicitly (never rely on the default).
-        const Footprint print{
-            .m_min = min, .m_width = width, .m_height = height, .m_element = kElementVacuum, .m_solid = false};
-        const auto *const prepared = preparedWorld();
-
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyPreparation, validateFootprint(print, prepared ? &prepared->catalog() : nullptr, grid().edge()));
 
         const auto entity = recordErrand(m_registry, print);
         if (not entity) {

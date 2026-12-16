@@ -1867,6 +1867,7 @@ namespace pP::game::tests::detail {
 
         const auto *const lamp = authored.m_catalog->findMaterial("showcase_amber_lamp");
         PPR_TEST_ASSERT(lamp != nullptr and lamp->m_phase == colony::EMaterialPhase::solid);
+        PPR_TEST_ASSERT(driver.buildMaterial(colony::EBuildAction::lamp) == lamp->m_numeric_id);
 
         auto *const pose = driver.registry().get<sim::BodyState>(soleAgent(driver));
         PPR_TEST_ASSERT(pose != nullptr);
@@ -1941,7 +1942,11 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(tile.has_value());
         const auto errands = driver.errandCount();
 
-        const auto placed = driver.buildLamp({.m_min = tile->m_min, .m_width = 1u, .m_height = 1u});
+        const auto binding = driver.buildMaterial(colony::EBuildAction::lamp);
+        PPR_TEST_ASSERT(not binding and binding.error() == std::errc::no_such_file_or_directory);
+
+        const auto placed = driver.placeBuild(
+            colony::EBuildAction::lamp, {.m_min = tile->m_min, .m_width = 1u, .m_height = 1u});
         PPR_TEST_ASSERT(not placed);
         PPR_TEST_ASSERT(placed.error() != std::errc::device_or_resource_busy);
         PPR_TEST_ASSERT(placed.error() == std::errc::no_such_file_or_directory);

@@ -972,9 +972,15 @@ namespace pP::game::tests::detail::checkpoint {
         auto driver = std::make_unique<ColonyDriver>();
         PPR_TEST_ASSERT(
             not driver->initPrepared({.m_seed = descriptor.m_seed, .m_agent_count = 1u}, std::move(*prepared)));
-        const auto errand = driver->demolish({132u, 50u}, 16u, 16u);
+
+        const auto errand = driver->placeBuild(
+            EBuildAction::demolish,
+            {.m_min = {132u, 50u}, .m_width = 16u, .m_height = 16u, .m_element = 1u, .m_ladder = true});
         PPR_TEST_ASSERT(errand.has_value());
-        driver->registry().get<BuildErrand>(*errand)->m_progress = 3u;
+        auto *const demolition = driver->registry().get<BuildErrand>(*errand);
+        PPR_TEST_ASSERT(demolition and not demolition->m_print.m_solid and not demolition->m_print.m_ladder);
+        PPR_TEST_ASSERT(demolition->m_print.m_element == 0u);
+        demolition->m_progress = 3u;
 
         PPR_TEST_ASSERT(driver->grid().getCell({127u, 40u})->m_element != 0u);
         PPR_TEST_ASSERT(driver->grid().getCell({128u, 40u})->m_element != 0u);
@@ -1561,6 +1567,13 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_DEFER {
             PPR_TEST_ASSERT(not driver.shutdown());
         };
+
+        const auto binding = driver.buildMaterial(EBuildAction::lamp);
+        PPR_TEST_ASSERT(not binding and binding.error() == std::errc::permission_denied);
+
+        const auto placed = driver.placeBuild(EBuildAction::lamp, {.m_min = {37u, 16u}, .m_width = 1u, .m_height = 1u});
+        PPR_TEST_ASSERT(not placed and placed.error() == std::errc::permission_denied);
+        PPR_TEST_ASSERT(driver.errandCount() == 0u);
 
         for (u32 y = 7u; y < 14u; ++y) {
             PPR_TEST_ASSERT(not driver.grid().setCell({36u, y}, {housing, 293.15f}));

@@ -208,15 +208,6 @@ namespace pP::colony {
 
     std::error_code validateConstruction(
         const sim::ChunkGrid &grid, sim::Registry &registry, const Footprint &print, const ContentCatalog &catalog) {
-        // Any cell-aligned rectangle is a wall request. Placement is still
-        // decided by the unchanged occupancy rules: footprint and material
-        // validity, an empty destination, actor overlap, and the live-errand
-        // reservation are the same checks a raw-cell lamp placement applies.
-        return validatePlacement(grid, registry, print, catalog);
-    }
-
-    std::error_code validatePlacement(
-        const sim::ChunkGrid &grid, sim::Registry &registry, const Footprint &print, const ContentCatalog &catalog) {
         PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, validateFootprint(print, &catalog, grid.edge()));
 
         const u32 far_x = print.m_min.m_x + print.m_width;

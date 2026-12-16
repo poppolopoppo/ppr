@@ -3513,42 +3513,66 @@ namespace pP::game::tests::detail::checkpoint {
         owner.restore(fixture.m_catalog, checkpoint, 3u);
         auto &driver = *owner.m_driver;
         driver.setPaused(true);
+        PPR_TEST_ASSERT(driver.matterState() != nullptr);
         const auto original = *driver.matterState();
 
-        const auto rejected = driver.buildWall(wall);
+        const auto rejected = driver.placeBuild(EBuildAction::wall, wall);
         PPR_TEST_ASSERT(not rejected);
         PPR_TEST_ASSERT(rejected.error() == std::errc::file_exists);
         PPR_TEST_ASSERT(driver.errandCount() == 0u);
         PPR_TEST_ASSERT(not driver.takeEditRejection());
         PPR_TEST_ASSERT(driver.grid().getCell({130u, 40u})->m_element == 0u);
+        PPR_TEST_ASSERT(driver.matterState() and driver.matterState()->m_identity == original.m_identity);
+        PPR_TEST_ASSERT(driver.matterState()->m_next_id == original.m_next_id);
 
         // Physics is independent of the rejected order, so the carried motion
         // still takes the particle below the proposed footprint.
         owner.step();
         PPR_TEST_ASSERT(driver.physicsPending() and not driver.editPending());
         PPR_TEST_ASSERT(not driver.takeEditRejection());
-        PPR_TEST_ASSERT(driver.matterState()->m_identity == original.m_identity);
-        PPR_TEST_ASSERT(driver.matterState()->m_next_id == original.m_next_id);
+        PPR_TEST_ASSERT(not driver.presentationBoundary() and not driver.matterState());
 
         owner.completeTick();
         PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 1u);
+        PPR_TEST_ASSERT(driver.matterState()->m_records.size() == 1u);
+        PPR_TEST_ASSERT(driver.matterState()->m_records[0u].m_y_m < wall.m_min.m_y * original.m_cell_metres);
+
+        // Leave a full cell of clearance before the terrain edit.
+        owner.step();
+        owner.completeTick();
+        PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 2u);
+        PPR_TEST_ASSERT(driver.matterState()->m_records.size() == 1u);
         PPR_TEST_ASSERT(driver.matterState()->m_records[0u].m_y_m < 38.0 * original.m_cell_metres);
 
-        // The refreshed CPU inventory no longer overlaps the footprint, so the
-        // same order is accepted on a later tick instead of deferring forever.
-        const auto errand = driver.buildWall(wall);
+        // Resident occupancy is checked again when the errand writes its first cell.
+        const auto errand = driver.placeBuild(EBuildAction::wall, wall);
         PPR_TEST_ASSERT(errand.has_value());
 
-        owner.step();
-        for (u32 attempt = 0u; attempt < 32u and driver.tickCount() != checkpoint.m_tick + 2u; ++attempt) {
-            if (driver.physicsPending())
-                owner.drain();
-
-            owner.update(TimeSpan{});
+        // The restored source starts at tick 19. Running growth next gets
+        // resident occupancy credit at 24, even after a CPU snapshot.
+        constexpr u64 grant_tick = 24u;
+        const auto grants = driver.occupancyStats().m_grants;
+        for (u64 tick = checkpoint.m_tick + 2u; tick < grant_tick; ++tick) {
+            owner.step();
+            owner.completeTick();
+            PPR_TEST_ASSERT(driver.tickCount() == tick + 1u and driver.growthTailHeld());
+            PPR_TEST_ASSERT(driver.occupancyStats().m_grants == grants);
+            PPR_TEST_ASSERT(driver.registry().get<BuildErrand>(*errand)->m_progress == 0u);
+            PPR_TEST_ASSERT(driver.grid().getCell({130u, 40u})->m_element == 0u);
         }
 
-        PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 2u and not driver.physicsPending());
-        owner.captureCurrent();
+        owner.step();
+        owner.update(TimeSpan{});
+        PPR_TEST_ASSERT(driver.tickCount() == grant_tick and not driver.editPending());
+        PPR_TEST_ASSERT(driver.registry().get<BuildErrand>(*errand)->m_progress == 27u);
+
+        // Resume the held physics slice only after the edit has published.
+        owner.update(TimeSpan{});
+        owner.completeTick();
+
+        PPR_TEST_ASSERT(driver.tickCount() == grant_tick + 1u and not driver.growthTailHeld());
+        PPR_TEST_ASSERT(driver.occupancyStats().m_grants == grants + 1u);
+        PPR_TEST_ASSERT(driver.occupancyStats().m_last_grant_tick == grant_tick);
 
         PPR_TEST_ASSERT(not driver.editPending() and driver.captureReady());
         PPR_TEST_ASSERT(driver.grid().getCell({130u, 40u})->m_element == driver.boundaryMaterial());

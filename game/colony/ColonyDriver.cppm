@@ -837,17 +837,11 @@ export namespace pP::colony {
         /// Live (incomplete) errands at the last committed tick or edit.
         [[nodiscard]] u32 errandCount() const noexcept;
 
-        /// Validates and records a wall/floor/ladder placement as a
-        /// progressive errand; cells apply through the `build` step.
-        [[nodiscard]] Expected<sim::Entity> buildWall(const Footprint &print);
+        /// World binding for the selected action. Does not check destination occupancy.
+        [[nodiscard]] Expected<u16> buildMaterial(EBuildAction action) const noexcept;
 
-        /// Validates and records a raw-cell lamp placement: every cell takes
-        /// the world's authored `showcase_amber_lamp` material. Missing lamp
-        /// content is a non-retryable rejection.
-        [[nodiscard]] Expected<sim::Entity> buildLamp(const Footprint &print);
-
-        /// Records a rectangular demolition (writes vacuum) as an errand.
-        [[nodiscard]] Expected<sim::Entity> demolish(sim::GlobalCellPos min, u32 width, u32 height);
+        /// Validates and records one progressive construction or demolition errand.
+        [[nodiscard]] Expected<sim::Entity> placeBuild(EBuildAction action, Footprint print);
 
         /// Records a durable path request served by the `pathfind` step.
         [[nodiscard]] Expected<sim::Entity> requestPath(sim::GlobalCellPos from, sim::GlobalCellPos to, u32 caps);
