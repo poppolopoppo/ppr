@@ -56,6 +56,13 @@ export namespace pP::colony {
 
     [[nodiscard]] std::optional<EBuildAction> buildAction(EColonyTool tool) noexcept;
 
+    [[nodiscard]] constexpr bool isParticleTool(const EColonyTool tool) noexcept {
+        return tool == EColonyTool::push or
+               tool == EColonyTool::pull or
+               tool == EColonyTool::spawn or
+               tool == EColonyTool::destroy;
+    }
+
     [[nodiscard]] constexpr bool isTerrainTool(const EColonyTool tool) noexcept {
         return tool == EColonyTool::terrain_add or
                tool == EColonyTool::terrain_delete or

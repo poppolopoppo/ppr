@@ -331,10 +331,7 @@ namespace pP::game {
                 game::ToolOverlay::cellBorder(marks, map, *state.m_pinned, kFeedbackCyan);
             }
             overlayFootprintPreview_(marks, map, preview, scale);
-        } else if (hover.m_world and (state.m_tool == colony::EColonyTool::push or
-                                         state.m_tool == colony::EColonyTool::pull or
-                                         state.m_tool == colony::EColonyTool::spawn or
-                                         state.m_tool == colony::EColonyTool::destroy)) {
+        } else if (hover.m_world and colony::isParticleTool(state.m_tool)) {
             const float cell_metres = 1.0f / static_cast<float>(map.m_cells_per_metre);
             const float2 centre{
                 (static_cast<float>(hover.m_target.m_x) + 0.5f) * cell_metres,
@@ -422,8 +419,57 @@ namespace pP::game {
     // Tool gestures, inspection and selection
     // ------------------------------------------------------------------
 
+    bool GameTools::beginGesture(
+        const EMouseButton button, const u64 world, const u16 material, const std::optional<sim::GlobalCellPos> cell,
+        const bool terrain_available) noexcept {
+        if (m_button or m_input_error or not m_window_focused) {
+            return false;
+        }
+
+        using Tool = colony::EColonyTool;
+        const auto tool = m_ui_state.m_tool;
+        if (button != EMouseButton::left and
+            (button != EMouseButton::right or (tool != Tool::terrain_add and tool != Tool::terrain_heat))) {
+            return false;
+        }
+
+        if (const auto action = colony::buildAction(tool)) {
+            m_build.begin(world, *action, material, cell);
+        } else if (colony::isTerrainTool(tool)) {
+            if (not terrain_available) {
+                return false;
+            }
+        } else if (not colony::isParticleTool(tool)) {
+            return false;
+        }
+
+        m_button = button;
+        m_gesture_world = world;
+        consumeGesture_(true);
+        return true;
+    }
+
+    void GameTools::consumeGesture_(const bool consume) noexcept {
+        const auto press = *m_button == EMouseButton::left ? kToolPressAction : kToolSecondaryAction;
+        for (const auto index: {press, kToolCursorAction}) {
+            if (m_actions[index]) {
+                m_actions[index]->setConsumeInput(consume);
+            }
+        }
+    }
+
+    void GameTools::clearGesture() noexcept {
+        if (not m_button) {
+            return;
+        }
+
+        consumeGesture_(false);
+        m_button.reset();
+        m_build.cancel();
+    }
+
     colony::ColonyPreviewView GameTools::buildPreview() const noexcept {
-        const auto &build = m_tool.m_build;
+        const auto &build = m_build;
         const auto &rect = build.footprint();
         return {
             .m_reason = not build.active() or build.inside() ? ""
@@ -448,13 +494,12 @@ namespace pP::game {
 
     std::optional<colony::BuildOrder> GameTools::releaseBuild(
         const u64 world, const std::optional<sim::GlobalCellPos> cell) noexcept {
-        auto &build = m_tool.m_build;
-        build.track(cell);
-        if (build.active() and not build.inside()) {
+        m_build.track(cell);
+        if (m_build.active() and not m_build.inside()) {
             postNotice(buildPreview().m_reason, std::errc::invalid_argument);
         }
 
-        auto order = build.release(world);
+        auto order = m_build.release(world);
         if (order) {
             order->m_interaction = ++m_next_build_interaction;
             m_notices.notice(buildLabel_(order->m_action), {});

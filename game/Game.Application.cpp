@@ -493,7 +493,7 @@ namespace demo {
         }
 
         void endTerrainGesture_(const game::ESessionTerrainInput kind) noexcept {
-            auto command = std::exchange(m_tools.m_tool.m_terrain, std::nullopt);
+            auto command = std::exchange(m_tools.m_terrain, std::nullopt);
             if (not command or command->m_stroke == 0u) {
                 return;
             }
@@ -522,20 +522,7 @@ namespace demo {
                 m_tools.m_notices.retainError(m_session.driver()->setRadialForce({}));
             }
 
-            // Release consume FIRST, then relinquish ownership; the accepted
-            // queue survives (the update() drain owns it after accept).
-            if (m_tools.m_actions[game::GameTools::kToolPressAction]) {
-                m_tools.m_actions[game::GameTools::kToolPressAction]->setConsumeInput(false);
-            }
-            if (m_tools.m_actions[game::GameTools::kToolSecondaryAction]) {
-                m_tools.m_actions[game::GameTools::kToolSecondaryAction]->setConsumeInput(false);
-            }
-
-            if (m_tools.m_actions[game::GameTools::kToolCursorAction]) {
-                m_tools.m_actions[game::GameTools::kToolCursorAction]->setConsumeInput(false);
-            }
-            m_tools.m_tool.m_button.reset();
-            m_tools.m_tool.m_build.cancel();
+            m_tools.clearGesture();
         }
 
         [[nodiscard]] std::string_view terrainUnavailable_() const noexcept {
@@ -568,7 +555,7 @@ namespace demo {
                 .m_spawn_debris = brush.m_spawn_debris};
             switch (tool) {
                 case colony::EColonyTool::terrain_add: {
-                    if (m_tools.m_tool.m_button == EMouseButton::right) {
+                    if (m_tools.heldButton() == EMouseButton::right) {
                         command.m_tool = colony::ETerrainBrush::erode;
                         break;
                     }
@@ -589,23 +576,23 @@ namespace demo {
                 case colony::EColonyTool::terrain_delete: command.m_tool = colony::ETerrainBrush::erase; break;
                 case colony::EColonyTool::terrain_heat:
                     command.m_tool = colony::ETerrainBrush::heat;
-                    if (m_tools.m_tool.m_button == EMouseButton::right) {
+                    if (m_tools.heldButton() == EMouseButton::right) {
                         command.m_kelvin = -command.m_kelvin;
                     }
                     break;
                 default: return;
             }
 
-            m_tools.m_tool.m_terrain = command;
-            m_tools.m_tool.m_terrain_continuous = brush.m_continuous;
-            trackTerrainStroke_(m_tools.m_tool.m_cursor_client);
-            if (m_tools.m_tool.m_terrain->m_stroke == 0u) {
-                m_tools.m_tool.m_terrain.reset();
+            m_tools.m_terrain = command;
+            m_tools.m_terrain_continuous = brush.m_continuous;
+            trackTerrainStroke_(m_tools.m_cursor_client);
+            if (m_tools.m_terrain->m_stroke == 0u) {
+                m_tools.m_terrain.reset();
             }
         }
 
         void trackTerrainStroke_(const float2 cursor) {
-            auto &command = *m_tools.m_tool.m_terrain;
+            auto &command = *m_tools.m_terrain;
             const auto point = pickTerrainPoint_(cursor);
             if (m_automation.m_display_exercise and command.m_stroke == 0u) {
                 // Observe the actual production begin pick without changing
@@ -640,59 +627,29 @@ namespace demo {
             if (not m_session.driver() or m_world.modal()) {
                 return;
             }
+
+            const safe_ptr<IUIService> ui = getServices().tryGet<IUIService>();
+            if (ui and ui->hasMouseCaptureUnlessPopupClose()) {
+                return;
+            }
+
             try {
-                const bool terrain_tool = colony::isTerrainTool(m_tools.m_ui_state.m_tool) and
-                                          terrainUnavailable_().empty();
-                if (button == EMouseButton::right and
-                    (not terrain_tool or m_tools.m_ui_state.m_tool == colony::EColonyTool::terrain_delete)) {
+                const auto tool = m_tools.m_ui_state.m_tool;
+                const bool terrain = colony::isTerrainTool(tool);
+                const bool build = colony::buildAction(tool).has_value();
+                if (not m_tools.beginGesture(
+                        button, m_session.driver()->worldGeneration(),
+                        build ? m_session.driver()->boundaryMaterial() : u16{},
+                        build ? pickCell_(m_tools.m_cursor_client) : std::nullopt,
+                        terrain and terrainUnavailable_().empty())) {
                     return;
                 }
 
-                const auto build = colony::buildAction(m_tools.m_ui_state.m_tool);
-                const bool simulation_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::push or
-                                             m_tools.m_ui_state.m_tool == colony::EColonyTool::pull or
-                                             m_tools.m_ui_state.m_tool == colony::EColonyTool::spawn or
-                                             m_tools.m_ui_state.m_tool == colony::EColonyTool::destroy;
-                const bool armed = (terrain_tool or build or simulation_tool) and
-                                   not m_tools.m_tool.m_button and
-                                   not m_tools.m_input_error;
-                if (not armed) {
-                    return;
-                }
-
-                // A press starting over UI never acquires world ownership.
-                const safe_ptr<IUIService> ui = getServices().tryGet<IUIService>();
-                const bool ui_captured = ui and ui->hasMouseCaptureUnlessPopupClose();
-                if (ui_captured) {
-                    return;
-                }
-
-                m_tools.m_tool.m_button = button;
-                m_tools.m_tool.m_world_generation = m_session.driver()->worldGeneration();
-                m_tools
-                    .m_actions
-                        [button == EMouseButton::left ? game::GameTools::kToolPressAction
-                                                      : game::GameTools::kToolSecondaryAction]
-                    ->setConsumeInput(true);
-                m_tools.m_actions[game::GameTools::kToolCursorAction]->setConsumeInput(true);
-
-                if (simulation_tool) {
-                    if (m_tools.m_ui_state.m_tool == colony::EColonyTool::spawn or
-                        m_tools.m_ui_state.m_tool == colony::EColonyTool::destroy) {
-                        queueParticleGesture_();
-                    }
-
-                    return;
-                }
-
-                if (terrain_tool) {
+                if (terrain) {
                     captureTerrainGesture_();
-                    return;
+                } else if (tool == colony::EColonyTool::spawn or tool == colony::EColonyTool::destroy) {
+                    queueParticleGesture_();
                 }
-
-                m_tools.m_tool.m_build.begin(
-                    m_tools.m_tool.m_world_generation, *build, m_session.driver()->boundaryMaterial(),
-                    pickCell_(m_tools.m_tool.m_cursor_client));
             } catch (...) {
                 m_tools.m_notices.retainError(game::GameNotices::currentException());
                 cancelToolGesture_();
@@ -701,22 +658,22 @@ namespace demo {
 
         void trackToolCursor_(const float2 cursor_absolute) noexcept {
             try {
-                m_tools.m_tool.m_cursor_client = cursor_absolute;
+                m_tools.m_cursor_client = cursor_absolute;
 
                 // World-origin drags stay world-owned across panels (no UI
                 // re-check here); UI-origin drags never acquire a button, so this gate
                 // also stops them becoming world-owned mid-gesture.
-                if (not m_tools.m_tool.m_button or m_tools.m_input_error) {
+                if (not m_tools.heldButton() or m_tools.m_input_error) {
                     return;
                 }
 
-                if (m_tools.m_tool.m_terrain and m_tools.m_tool.m_terrain_continuous) {
+                if (m_tools.m_terrain and m_tools.m_terrain_continuous) {
                     trackTerrainStroke_(cursor_absolute);
                     return;
                 }
 
-                if (m_tools.m_tool.m_build.active()) {
-                    m_tools.m_tool.m_build.track(pickCell_(cursor_absolute));
+                if (m_tools.build().active()) {
+                    m_tools.trackBuild(pickCell_(cursor_absolute));
                 }
             } catch (...) {
                 m_tools.m_notices.retainError(game::GameNotices::currentException());
@@ -752,14 +709,14 @@ namespace demo {
 
         void completeToolGesture_(const EMouseButton button) noexcept {
             // An owned release finalizes exactly once; stray releases no-op.
-            if (m_tools.m_tool.m_button != button) {
+            if (m_tools.heldButton() != button) {
                 return;
             }
             endTerrainGesture_(game::ESessionTerrainInput::release);
-            if (m_tools.m_tool.m_build.active() and m_session.driver()) {
+            if (m_tools.build().active() and m_session.driver()) {
                 try {
                     if (const auto order = m_tools.releaseBuild(
-                            m_session.driver()->worldGeneration(), pickCell_(m_tools.m_tool.m_cursor_client))) {
+                            m_session.driver()->worldGeneration(), pickCell_(m_tools.m_cursor_client))) {
                         postSessionDelivery_(*order);
                     }
                 } catch (...) {
@@ -1110,7 +1067,7 @@ namespace demo {
                 }
 
                 // Consume before a later release in this same input batch can submit.
-                if (m_tools.m_tool.m_button) {
+                if (m_tools.heldButton()) {
                     cancelToolGesture_();
                     return;
                 }
@@ -1317,10 +1274,10 @@ namespace demo {
                 .m_terrain_chrome = m_tools.m_terrain_chrome,
                 .m_materials = m_tools.m_ui_terrain_materials,
                 .m_presented_world = m_automation.m_evidence.m_presented_world,
-                .m_cursor = m_tools.m_tool.m_cursor_client,
-                .m_stroke = m_tools.m_tool.m_terrain ? std::optional{m_tools.m_tool.m_terrain->m_stroke} : std::nullopt,
+                .m_cursor = m_tools.m_cursor_client,
+                .m_stroke = m_tools.m_terrain ? std::optional{m_tools.m_terrain->m_stroke} : std::nullopt,
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
-                .m_held = m_tools.m_tool.m_button.has_value(),
+                .m_held = m_tools.heldButton().has_value(),
                 .m_driver_ready = m_session.driverReady(),
                 .m_world_frame_presented = m_world.visible(),
                 .m_workshop_open = m_world.m_workshop_open,
@@ -1470,7 +1427,7 @@ namespace demo {
                 m_tools.m_ui_state.m_terrain_tool = tool;
             }
 
-            if (m_tools.m_tool.m_button) {
+            if (m_tools.heldButton()) {
                 cancelToolGesture_();
             }
 
@@ -1501,7 +1458,7 @@ namespace demo {
 
         /// A held gesture must not commit on release after Escape.
         void cancelIntent_() noexcept {
-            if (m_tools.m_tool.m_button) {
+            if (m_tools.heldButton()) {
                 cancelToolGesture_();
                 return;
             }
@@ -1577,7 +1534,7 @@ namespace demo {
                 return;
             }
 
-            const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_tool.m_cursor_client);
+            const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_cursor_client);
             if (not cell.has_value()) {
                 m_tools.postNotice("Nothing under the pointer to pin", std::errc::invalid_argument);
                 return;
@@ -1631,13 +1588,13 @@ namespace demo {
             m_tools.m_hovered_agent.reset();
 
             const safe_ptr<IUIService> ui = getServices().tryGet<IUIService>();
-            m_tools.m_hover.m_over_ui = not m_tools.m_tool.m_button and ui and ui->hasMouseCaptureUnlessPopupClose();
+            m_tools.m_hover.m_over_ui = not m_tools.heldButton() and ui and ui->hasMouseCaptureUnlessPopupClose();
             if (m_tools.m_hover.m_over_ui) {
                 m_tools.m_hover.m_reason = "pointer over the panel";
                 return;
             }
 
-            const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_tool.m_cursor_client);
+            const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_cursor_client);
             if (not cell.has_value()) {
                 m_tools.m_hover.m_reason = "outside the world";
                 return;
@@ -2012,8 +1969,7 @@ namespace demo {
             if (map.m_valid) {
                 const auto marks = m_tools.m_ui_feedback.project(
                     map, m_presentation, m_tools.m_ui_presentation.m_agents, m_tools.m_ui_state, m_tools.m_hover,
-                    m_tools.m_tool.m_build, m_tools.m_selected_agent, m_tools.m_hovered_agent,
-                    logicalMetresPerPixel_());
+                    m_tools.build(), m_tools.m_selected_agent, m_tools.m_hovered_agent, logicalMetresPerPixel_());
                 if (not marks) {
                     deferClientFrame();
                 } else {
@@ -3525,7 +3481,7 @@ namespace demo {
         // ------------------------------------------------------------------
 
         void queueParticleGesture_() {
-            const auto cell = pickCell_(m_tools.m_tool.m_cursor_client);
+            const auto cell = pickCell_(m_tools.m_cursor_client);
             if (not cell) {
                 return;
             }
@@ -3553,7 +3509,7 @@ namespace demo {
                 (cell->m_x + 0.5) * cell_metres, (cell->m_y + 0.5) * cell_metres, settings.m_radius_m,
                 settings.m_spawn_count, material_id,
                 spawn ? colony::EParticleToolKind::spawn : colony::EParticleToolKind::destroy};
-            postSessionDelivery_(game::SessionParticleOrder{m_tools.m_tool.m_world_generation, command});
+            postSessionDelivery_(game::SessionParticleOrder{m_session.driver()->worldGeneration(), command});
         }
 
         [[nodiscard]] std::error_code refreshRadialForce_() {
@@ -3562,11 +3518,8 @@ namespace demo {
             colony::RadialForce force{};
             const bool radial_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::push or
                                      m_tools.m_ui_state.m_tool == colony::EColonyTool::pull;
-            if (radial_tool and
-                m_tools.m_tool.m_button and
-                m_tools.m_tool.m_world_generation == m_session.driver()->worldGeneration() and
-                m_world.playable()) {
-                if (const auto cell = pickCell_(m_tools.m_tool.m_cursor_client)) {
+            if (radial_tool and m_tools.heldIn(m_session.driver()->worldGeneration()) and m_world.playable()) {
+                if (const auto cell = pickCell_(m_tools.m_cursor_client)) {
                     const auto &settings = m_tools.m_ui_state.m_tools;
                     const double cell_metres = 1.0 / m_session.driver()->cellsPerMetre();
                     force = {

@@ -87,16 +87,6 @@ export namespace pP::game {
         static constexpr std::size_t kToolCursorAction = kColonyKeyActions + 1u;
         static constexpr std::size_t kToolSecondaryAction = kColonyKeyActions + 2u;
 
-        struct ToolGesture {
-            std::optional<colony::TerrainStrokeCommand> m_terrain{};
-            colony::BuildGesture m_build{};
-            u64 m_world_generation{};
-            float2 m_cursor_client{zero_v};
-            // Only a world press acquires a button. Its matching release consumes it.
-            std::optional<EMouseButton> m_button{};
-            bool m_terrain_continuous{};
-        };
-
         struct PanelWorldSnapshot {
             u64 m_generation{}, m_tick{};
             double m_sim_ms{};
@@ -117,7 +107,8 @@ export namespace pP::game {
         std::array<colony::ColonyShortcut, kColonyKeyActions> m_shortcut_rows{};
         game::ui::ChromeBounds m_ui_chrome{};
         decltype(colony::ColonyUiFrame::m_tool_chrome) m_terrain_chrome{};
-        ToolGesture m_tool{};
+        float2 m_cursor_client{zero_v};
+        std::optional<colony::TerrainStrokeCommand> m_terrain{};
         u64 m_next_terrain_stroke{}, m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
         colony::ColonyPresentation m_ui_presentation{};
         Array<colony::AgentSummary> m_panel_agents{};
@@ -136,12 +127,35 @@ export namespace pP::game {
         bool m_window_focused{true};
         bool m_show_highlight{true};
         bool m_show_grid{false};
+        bool m_terrain_continuous{};
+
+        [[nodiscard]] bool beginGesture(
+            EMouseButton button, u64 world, u16 material, std::optional<sim::GlobalCellPos> cell,
+            bool terrain_available) noexcept;
+        void clearGesture() noexcept;
+
+        [[nodiscard]] std::optional<EMouseButton> heldButton() const noexcept {
+            return m_button;
+        }
+
+        [[nodiscard]] bool heldIn(u64 world) const noexcept {
+            return m_button and world == m_gesture_world;
+        }
+
+        [[nodiscard]] const colony::BuildGesture &build() const noexcept {
+            return m_build;
+        }
+
+        void trackBuild(std::optional<sim::GlobalCellPos> cell) noexcept {
+            m_build.track(cell);
+        }
 
         [[nodiscard]] colony::ColonyPreviewView buildPreview() const noexcept;
         [[nodiscard]] std::optional<colony::BuildOrder> releaseBuild(
             u64 world, std::optional<sim::GlobalCellPos> cell) noexcept;
         void reportBuild(
             const colony::BuildOrder &order, u64 displayed_world, std::error_code error, bool paused = false) noexcept;
+
         void setStatus(const char *const text) noexcept;
         void postNotice(const char *const text, const std::errc error) noexcept;
         [[nodiscard]] std::optional<colony::AgentSummary> findAgent(
@@ -166,7 +180,12 @@ export namespace pP::game {
         [[nodiscard]] std::error_code applyControlInput(colony::ColonyDriver &driver, bool modal) noexcept;
 
     private:
+        void consumeGesture_(bool consume) noexcept;
+
+        colony::BuildGesture m_build{};
+        u64 m_gesture_world{};
         u64 m_next_build_interaction{};
+        std::optional<EMouseButton> m_button{};
         std::array<bool, 4u> m_control_held{};
         bool m_control_enabled{};
     };

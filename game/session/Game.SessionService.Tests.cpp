@@ -1653,13 +1653,53 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not service.close());
     };
 
+    PPR_UNIT_TEST (world_gesture_claims_one_button_and_releases_camera_input_on_cancel) {
+        GameTools tools;
+        auto &left = tools.m_actions[GameTools::kToolPressAction];
+        auto &right = tools.m_actions[GameTools::kToolSecondaryAction];
+        auto &cursor = tools.m_actions[GameTools::kToolCursorAction];
+
+        left = std::make_unique<InputAction>("primary", EInputValueType::digital, EInputActionFlags::none);
+        right = std::make_unique<InputAction>("secondary", EInputValueType::digital, EInputActionFlags::none);
+        cursor = std::make_unique<InputAction>("cursor", EInputValueType::axis_2d, EInputActionFlags::none);
+
+        constexpr sim::GlobalCellPos cell{3u, 4u};
+        tools.m_ui_state.m_tool = colony::EColonyTool::build_lamp;
+        tools.m_window_focused = false;
+        PPR_TEST_ASSERT(not tools.beginGesture(EMouseButton::left, 7u, 1u, cell, false));
+        PPR_TEST_ASSERT(not left->hasConsumeInput() and not cursor->hasConsumeInput());
+
+        tools.m_window_focused = true;
+        PPR_TEST_ASSERT(not tools.beginGesture(EMouseButton::right, 7u, 1u, cell, true));
+        PPR_TEST_ASSERT(tools.beginGesture(EMouseButton::left, 7u, 1u, cell, false));
+        PPR_TEST_ASSERT(left->hasConsumeInput() and cursor->hasConsumeInput() and not right->hasConsumeInput());
+        PPR_TEST_ASSERT(not tools.beginGesture(EMouseButton::left, 8u, 1u, cell, false));
+        PPR_TEST_ASSERT(tools.heldIn(7u) and not tools.heldIn(8u));
+
+        tools.clearGesture();
+        PPR_TEST_ASSERT(not tools.releaseBuild(7u, cell) and not tools.heldButton());
+        PPR_TEST_ASSERT(not left->hasConsumeInput() and not cursor->hasConsumeInput());
+
+        tools.m_ui_state.m_tool = colony::EColonyTool::terrain_add;
+        PPR_TEST_ASSERT(not tools.beginGesture(EMouseButton::right, 7u, 0u, {}, false));
+        PPR_TEST_ASSERT(tools.beginGesture(EMouseButton::right, 7u, 0u, {}, true));
+        PPR_TEST_ASSERT(right->hasConsumeInput() and cursor->hasConsumeInput() and not left->hasConsumeInput());
+
+        tools.clearGesture();
+        PPR_TEST_ASSERT(not right->hasConsumeInput() and not cursor->hasConsumeInput());
+    };
+
     PPR_UNIT_TEST (identical_build_gestures_keep_independent_deadlines_and_results) {
         GameTools tools;
         SessionService service;
+
+        tools.m_ui_state.m_tool = colony::EColonyTool::build_wall;
         const auto place = [&] {
             constexpr sim::GlobalCellPos cell{3u, 4u};
-            tools.m_tool.m_build.begin(7u, colony::EBuildAction::wall, 1u, cell);
-            return tools.releaseBuild(7u, cell);
+            PPR_TEST_ASSERT(tools.beginGesture(EMouseButton::left, 7u, 1u, cell, false));
+            const auto order = tools.releaseBuild(7u, cell);
+            tools.clearGesture();
+            return order;
         };
 
         const auto first = place();
@@ -2117,6 +2157,7 @@ namespace pP::game::tests {
             detail::particle_orders_ignore_stale_and_hidden_worlds_and_report_unavailable_runtime,
             detail::particle_orders_keep_owned_parameters_through_delivery_and_retry,
             detail::build_retries_coalesce_only_matching_actions_and_materials,
+            detail::world_gesture_claims_one_button_and_releases_camera_input_on_cancel,
             detail::identical_build_gestures_keep_independent_deadlines_and_results,
             detail::permanently_rejected_build_order_is_not_retained,
             detail::valid_build_order_still_places_once,

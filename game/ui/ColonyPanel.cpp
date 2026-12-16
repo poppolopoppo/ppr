@@ -554,10 +554,7 @@ namespace pP::colony {
 
             ImGui::SeparatorText(toolName(state.m_tool));
             ImGui::TextWrapped("%s", state.m_instruction.c_str());
-            if (state.m_tool == EColonyTool::push or
-                state.m_tool == EColonyTool::pull or
-                state.m_tool == EColonyTool::spawn or
-                state.m_tool == EColonyTool::destroy) {
+            if (isParticleTool(state.m_tool)) {
                 float radius = static_cast<float>(state.m_tools.m_radius_m);
                 if (ImGui::SliderFloat(
                         "Radius (m)", &radius, 1.0f / 3.0f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
