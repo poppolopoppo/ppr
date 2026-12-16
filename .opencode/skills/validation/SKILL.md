@@ -117,7 +117,11 @@ rather than after individual edits.
   resource lifetime, asset handling, or shared dependencies change. Unrelated
   config-only iterations need not rerun it.
 - Keep failure seeds in the validation record; do not use automatic retries
-  to mask flakes. Follow `build-system` for loop-cache restoration and
+  to mask flakes. An unexplained assertion failure followed by an isolated
+  pass leaves integrated qualification **partial**. Preserve both outcomes,
+  the failing selection and run order, the first divergent operation and
+  missing diagnostics. Do not report a union of passes as a clean sweep.
+  Follow `build-system` for loop-cache restoration and
   exclusive matrix scheduling.
 - Documentation-only changes need no build or executable tests unless they
   alter executable instructions; run proportionate reference/link checks and
@@ -144,6 +148,14 @@ commands, scope/preset, exit status, wall time, log path, and source/configurati
 identity sufficient to judge evidence reuse. Bind executable and matching debug
 symbols (PDB on Windows) to the compiled-source snapshot, including changed-file
 hashes when needed; later working-tree edits are separate from that build identity.
+For acceptance replays hash the actual staged binary before launching it;
+`PPR_GAME_SOURCE_IDENTITY` records configure-time HEAD only. Record content
+identity, settings and device where they affect the result. See the
+[execution preflight](../../../docs/debugging/execution-tools.md#establish-the-route-before-an-expensive-reproduction).
+For longer campaigns keep a compact manifest, decisive logs and repro commands
+in ignored `out/evidence/<campaign>/` outside disposable build and temp trees.
+Put the verdict and remaining gates in the tracked handoff. Local artifacts do
+not travel with a push; transfer required evidence separately.
 Record individual completed test-leaf durations separately from overlapping
 group-node totals. Record first-build failures, review fix rounds, repeated checks
 and their reason, and subsequent reopened defects.

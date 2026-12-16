@@ -24,6 +24,10 @@ Specialist skills own procedure. Neither documents nor skills grant permissions.
   [clice setup and recovery](.opencode/CONFIGURATION.md#clice).
 - Establish observable behavior, ownership, failure paths, reuse and the smallest
   meaningful check before implementation. Routine work needs no separate plan.
+- For campaigns, agree on outcomes, exclusions and a stopping point. Keep the
+  current scope and verdict at the top of the decision record. Finish required
+  correctness and ownership work; defer unrelated improvements rather than
+  expanding the campaign. Carry unresolved gates into the closing handoff.
 - Before proposing a fix, reproduce the failure or characterize it from evidence.
   Trace the first divergence from expected behavior and test one hypothesis at a
   time with a check that distinguishes competing explanations. If the root cause

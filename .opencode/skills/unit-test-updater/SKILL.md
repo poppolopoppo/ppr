@@ -28,6 +28,9 @@ directly. A test-only assignment does not authorize production edits.
   reference test uses an actually consumed reference, and preserve relevant
   production execution options such as injected worker pools. A local fixture
   cannot prove whole-production parity or stress when those are the claim.
+  For expensive tests separate setup cost from exercised behavior before
+  raising a deadline. Compare the same leaves and loop counts; preserve unique
+  failure, teardown and long-horizon coverage. Gate changes need explicit approval.
   Reuse the task's existing acceptance brief; do not require another plan or
   specialist pass for routine work.
 - Check descriptor presence as well as authored values: a defaulted collection's

@@ -63,7 +63,9 @@ targeted fix deltas and reopen broader scope only when those deltas affect it.
    source review **passed**, **blocked**, or **proportionately reviewed**, and
    identify any execution evidence still pending. The task owner reconciles
    final evidence; do not launch another full review merely because test logs
-   arrived. Confirmed Errors and Warnings block; Suggestions are advisory.
+   arrived. A source pass cannot clear contradictory runtime evidence. At
+   closure distinguish required fixes from deferred improvements against the
+   latest approved scope. Confirmed Errors and Warnings block; Suggestions are advisory.
 
 ## Structural review across the seven dimensions
 

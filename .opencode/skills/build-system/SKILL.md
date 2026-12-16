@@ -206,9 +206,10 @@ configure/build evidence to the validation owner.
   configure with `-DPPR_TEST_LOOPS=3` for CI stress (three same-process
   shuffled loops). When reusing that build directory for development,
   explicitly restore `-DPPR_TEST_LOOPS=1`.
-- Test presets mirror the dev configure presets: the preset of the same name
-  runs the routine suite with `-j4` and excludes label `gpu_validation`, while
-  `<preset>-gpu` runs only that label serially. Use exact leaf/group executable
+- The `clang-dev` and `msvc-dev` test presets run the routine suite with `-j4`
+  excluding `gpu_validation|matter_long|diagnostic`; `<preset>-gpu` selects
+  GPU validation. The full matrix below includes long and diagnostic entries
+  in its first pass. Do not substitute the routine preset. Use exact leaf/group executable
   filters for the selected local scope. When the full matrix is required under
   `validation`, use the approved scheduling command
   `ctest --test-dir out/build/<preset> -j4 --output-on-failure -LE gpu_validation`,
@@ -240,6 +241,12 @@ configure/build evidence to the validation owner.
   validation matrix unless explicitly requested.
 
 ## Compiler investigation and execution ownership
+
+Standalone layout, visibility and headless probes consume generated module
+maps and PCM/BMI/IFC files outside the build scheduler. Wait for the producing
+build to finish; never overlap a probe with configure, clean or regeneration
+in that tree. Keep normal build-system parallelism. A successful stable-input
+rerun does not establish why a compiler crashed.
 
 For an authorized module compiler-ICE investigation, retain the exact command,
 working directory, response/module-map inputs, toolchain, and first diagnostic.

@@ -22,7 +22,11 @@ Do not interrupt another session, replace its target, or run competing captures.
    not answer a GPU execution-time question.
 2. Preserve executable/PDB hashes, compiled-source identity, arguments, working
    directory, environment/configuration, and the actual target PID plus creation
-   time. A later source edit does not change which source produced that binary.
+   time. Hash the staged executable before cleanup (`sha256sum` on Linux or
+   `Get-FileHash -Algorithm SHA256` on Windows). Record the build revision and
+   relevant dirty inputs alongside it. The display report's `source_identity`
+   comes from [CMake configuration](../../game/CMakeLists.txt), which can predate
+   an incremental build. A later source edit does not change the binary's identity.
 3. Discover the current schemas and inspect target/session state. Treat an empty
    session list as absence at that moment, not proof the debugger is broken.
 4. Before relying on an unproven debugger route, verify breakpoint placement,
