@@ -1869,6 +1869,10 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(lamp != nullptr and lamp->m_phase == colony::EMaterialPhase::solid);
         PPR_TEST_ASSERT(driver.buildMaterial(colony::EBuildAction::lamp) == lamp->m_numeric_id);
 
+        GameTools tools;
+        tools.m_ui_state.m_tool = colony::EColonyTool::build_lamp;
+        PPR_TEST_ASSERT(tools.buildPreview(driver).m_material == lamp->m_display_name);
+
         auto *const pose = driver.registry().get<sim::BodyState>(soleAgent(driver));
         PPR_TEST_ASSERT(pose != nullptr);
         const auto tile = findVacuumFootprint(driver.grid(), pose->m_x, pose->m_y, 3u);
@@ -1944,6 +1948,11 @@ namespace pP::game::tests::detail {
 
         const auto binding = driver.buildMaterial(colony::EBuildAction::lamp);
         PPR_TEST_ASSERT(not binding and binding.error() == std::errc::no_such_file_or_directory);
+
+        GameTools tools;
+        tools.m_ui_state.m_tool = colony::EColonyTool::build_lamp;
+        const auto preview = tools.buildPreview(driver);
+        PPR_TEST_ASSERT(preview.m_material.empty() and preview.m_reason[0] != '\0');
 
         const auto placed = driver.placeBuild(
             colony::EBuildAction::lamp, {.m_min = tile->m_min, .m_width = 1u, .m_height = 1u});

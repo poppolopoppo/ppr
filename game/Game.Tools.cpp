@@ -468,18 +468,42 @@ namespace pP::game {
         m_build.cancel();
     }
 
-    colony::ColonyPreviewView GameTools::buildPreview() const noexcept {
-        const auto &build = m_build;
-        const auto &rect = build.footprint();
-        return {
-            .m_reason = not build.active() or build.inside() ? ""
-                        : not build.anchored()               ? "Start inside the world."
-                                                             : "Move back into the world before releasing.",
-            .m_width = build.inside() ? rect.m_width : 0u,
-            .m_height = build.inside() ? rect.m_height : 0u,
-            .m_active = build.active(),
-            .m_clamped_x = build.clampedX(),
-            .m_clamped_y = build.clampedY()};
+    [[nodiscard]] static const char *outsideBuildHint_(const colony::BuildGesture &build) noexcept {
+        return build.anchored() ? "Move back into the world before releasing." : "Start inside the world.";
+    }
+
+    colony::ColonyPreviewView GameTools::buildPreview(const colony::ColonyDriver &driver) const noexcept {
+        const auto action = colony::buildAction(m_ui_state.m_tool);
+        if (not action) {
+            return {};
+        }
+
+        const auto &rect = m_build.footprint();
+        colony::ColonyPreviewView preview{
+            .m_width = m_build.inside() ? rect.m_width : 0u,
+            .m_height = m_build.inside() ? rect.m_height : 0u,
+            .m_active = m_build.active(),
+            .m_clamped_x = m_build.clampedX(),
+            .m_clamped_y = m_build.clampedY()};
+        if (m_build.active() and not m_build.inside()) {
+            preview.m_reason = outsideBuildHint_(m_build);
+        } else if (*action != colony::EBuildAction::demolish) {
+            // Only immutable world content is readable while a writer holds the grid.
+            const auto binding = driver.buildMaterial(*action);
+            if (not binding) {
+                preview.m_reason = binding.error() == std::errc::permission_denied
+                                       ? "Lamp reserved for the service bay."
+                                       : "No lamp material in this world.";
+            } else if (const auto *catalog = driver.contentCatalog()) {
+                if (const auto *material = catalog->findMaterial(*binding)) {
+                    preview.m_material = material->m_display_name;
+                }
+            } else {
+                preview.m_material = "Rock";
+            }
+        }
+
+        return preview;
     }
 
     [[nodiscard]] static const char *buildLabel_(const colony::EBuildAction action) noexcept {
@@ -496,7 +520,7 @@ namespace pP::game {
         const u64 world, const std::optional<sim::GlobalCellPos> cell) noexcept {
         m_build.track(cell);
         if (m_build.active() and not m_build.inside()) {
-            postNotice(buildPreview().m_reason, std::errc::invalid_argument);
+            postNotice(outsideBuildHint_(m_build), std::errc::invalid_argument);
         }
 
         auto order = m_build.release(world);

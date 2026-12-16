@@ -636,10 +636,11 @@ namespace demo {
             try {
                 const auto tool = m_tools.m_ui_state.m_tool;
                 const bool terrain = colony::isTerrainTool(tool);
-                const bool build = colony::buildAction(tool).has_value();
+                const auto build = colony::buildAction(tool);
+                // Missing bindings still go through normal correlated rejection.
                 if (not m_tools.beginGesture(
                         button, m_session.driver()->worldGeneration(),
-                        build ? m_session.driver()->boundaryMaterial() : u16{},
+                        build ? m_session.driver()->buildMaterial(*build).value_or(0u) : u16{},
                         build ? pickCell_(m_tools.m_cursor_client) : std::nullopt,
                         terrain and terrainUnavailable_().empty())) {
                     return;
@@ -1920,7 +1921,7 @@ namespace demo {
                         .m_dig_pending_est = dig_pending_est,
                         .m_gpu_validation = IRhiService::get()->isGpuAssistedValidationEnabled(),
                     },
-                .m_preview = m_tools.buildPreview(),
+                .m_preview = m_tools.buildPreview(*m_session.driver()),
                 .m_selected_agent = m_tools.m_selected_agent,
                 .m_hovered_agent = m_tools.m_hovered_agent,
                 .m_following = following,

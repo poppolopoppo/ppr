@@ -402,12 +402,22 @@ namespace pP::colony {
         // status line
         // ------------------------------------------------------------------
 
-        /// Contextual feedback for the selected tool and colony controls.
-        /// Inspect owns no section here: its live read-out is the cursor
-        /// Inspector, which also carries the idle instruction, so a strip here
-        /// would only duplicate it. Notices stay because they are interactive
-        /// (the Dismiss button); they are retained while the tool panel is
-        /// hidden and rendered only when it is visible.
+        [[nodiscard]] bool toolButton_(const char *label, const ImVec2 size, const bool selected) {
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ui::theme::kAccent.vec4());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::theme::kAccentHover.vec4());
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::theme::kAccentActive.vec4());
+                ImGui::PushStyleColor(ImGuiCol_Text, ui::theme::kAccentText.vec4());
+            }
+
+            const bool pressed = ImGui::Button(label, size);
+            if (selected) {
+                ImGui::PopStyleColor(4);
+            }
+
+            return pressed;
+        }
+
         void drawTerrainControls_(const ColonyUiView &view, ColonyUiState &state, std::optional<ColonyIntent> &intent) {
             constexpr std::array actions{
                 std::pair{EColonyTool::terrain_add, ui::icons::kPaintbrushLabel},
@@ -416,18 +426,7 @@ namespace pP::colony {
             const auto select_action = [&](const auto &action) {
                 const auto &[tool, label] = action;
                 const bool selected = state.m_tool == tool;
-                if (selected) {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ui::theme::kAccent.vec4());
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::theme::kAccentHover.vec4());
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::theme::kAccentActive.vec4());
-                }
-
-                const bool pressed = ImGui::Button(label.data(), ImVec2{ImGui::GetContentRegionAvail().x, 0.0f});
-                if (selected) {
-                    ImGui::PopStyleColor(3);
-                }
-
-                if (pressed) {
+                if (toolButton_(label.data(), {ImGui::GetContentRegionAvail().x, 0.0f}, selected)) {
                     intent = ColonyIntent{.m_arg = static_cast<u32>(tool), .m_kind = EColonyIntent::select_tool};
                 }
 
@@ -1660,41 +1659,54 @@ namespace pP::colony {
         // Construction and action feedback
         // ------------------------------------------------------------------
 
-        void drawBuildContext_(
-            const ColonyPresentation &colony, const ColonyPreviewView &preview, const EColonyTool tool,
-            std::optional<ColonyIntent> &intent, const bool compact) {
-            const auto select = [&](const char *label, const EColonyTool choice) {
+        constexpr std::array kBuildChoices{
+            std::pair{EColonyTool::build_wall, "Wall"}, std::pair{EColonyTool::build_lamp, "Lamp"},
+            std::pair{EColonyTool::demolish, "Demolish"}};
+
+        void drawBuildChoices_(
+            const ColonyPreviewView &preview, const EColonyTool tool, std::optional<ColonyIntent> &intent,
+            const bool compact) {
+            for (const auto &[choice, label]: kBuildChoices) {
+                if (choice != kBuildChoices.front().first) {
+                    ImGui::SameLine();
+                }
+
                 if (ImGui::RadioButton(label, choice == tool)) {
                     intent = ColonyIntent{.m_arg = static_cast<u32>(choice), .m_kind = EColonyIntent::select_tool};
                 }
 
-                ImGui::SetItemTooltip("%s", gestureText(choice));
-            };
-
-            if (not compact or not preview.m_active) {
-                select("Wall", EColonyTool::build_wall);
-                ImGui::SameLine();
-                select("Lamp", EColonyTool::build_lamp);
-                ImGui::SameLine();
-                select("Demolish", EColonyTool::demolish);
-                if (compact) {
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("X##close_build")) {
-                        intent = ColonyIntent{
-                            .m_arg = static_cast<u32>(EColonyTool::none), .m_kind = EColonyIntent::select_tool};
-                    }
-
-                    return;
+                if (compact and choice == tool and not preview.m_material.empty()) {
+                    ImGui::SetItemTooltip(
+                        "%.*s · Empty cells only\n%s", static_cast<int>(preview.m_material.size()),
+                        preview.m_material.data(), gestureText(choice));
+                } else {
+                    ImGui::SetItemTooltip("%s", gestureText(choice));
                 }
             }
 
-            if (preview.m_active) {
-                if (preview.m_reason[0] != '\0') {
-                    ImGui::TextColored(kAmber, "%s", preview.m_reason);
-                    return;
+            if (compact) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("X##close_build")) {
+                    intent = ColonyIntent{
+                        .m_arg = static_cast<u32>(EColonyTool::none), .m_kind = EColonyIntent::select_tool};
                 }
+            } else if (not preview.m_material.empty()) {
+                ImGui::TextWrapped(
+                    "%.*s · Empty cells only", static_cast<int>(preview.m_material.size()), preview.m_material.data());
+            }
+        }
 
-                ImGui::Text("Release to queue %u × %u", preview.m_width, preview.m_height);
+        void drawBuildContext_(
+            const ColonyPresentation &colony, const ColonyPreviewView &preview, const EColonyTool tool,
+            std::optional<ColonyIntent> &intent, const bool compact) {
+            if (not compact or not preview.m_active) {
+                drawBuildChoices_(preview, tool, intent, compact);
+            }
+
+            if (preview.m_reason[0] != '\0') {
+                ImGui::TextColored(kAmber, "%s", preview.m_reason);
+            } else if (preview.m_active) {
+                ImGui::Text("Release to request %u × %u", preview.m_width, preview.m_height);
                 if (preview.m_clamped_x or preview.m_clamped_y) {
                     ImGui::TextColored(
                         kAmber, "Clipped to %u cells on %s", kMaxFootprintEdge,
@@ -1702,7 +1714,7 @@ namespace pP::colony {
                         : preview.m_clamped_x                       ? "X"
                                                                     : "Y");
                 }
-            } else {
+            } else if (not compact) {
                 ImGui::TextUnformatted(
                     tool == EColonyTool::demolish ? "Drag to remove cells. Esc cancels."
                                                   : "Click or drag to queue. Esc cancels.");
@@ -1752,9 +1764,24 @@ namespace pP::colony {
         // Selected tool and colony management
         // ------------------------------------------------------------------
 
+        void positionContext_(const ImVec2 origin, const float2 rail_end, const bool building) {
+            if (building) {
+                ImGui::SetNextWindowPos(origin);
+                return;
+            }
+
+            // A saved or compact-layout position can fall under the expanded rail.
+            const auto *panel = ImGui::FindWindowByName("###colony_summary");
+            if (panel and panel->Pos.x < rail_end.x and panel->Pos.y < rail_end.y) {
+                ImGui::SetNextWindowPos({origin.x, panel->Pos.y});
+            } else {
+                ImGui::SetNextWindowPos(origin, ImGuiCond_FirstUseEver);
+            }
+        }
+
         void drawColonySummary_(
             const ColonyPresentation &colony, const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts,
-            ColonyUiState &state, std::optional<ColonyIntent> &intent, const float top, const float rail,
+            ColonyUiState &state, std::optional<ColonyIntent> &intent, const float top, const float2 rail,
             ColonyToolChrome &chrome) {
             if (not colonyContextPanelVisible(state)) {
                 return;
@@ -1764,12 +1791,13 @@ namespace pP::colony {
             const bool building = buildAction(state.m_tool).has_value();
             const auto &io = ImGui::GetIO();
             const float fs = ImGui::GetFontSize();
-            const float width = std::min(fs * 22.0f, std::max(fs * 8.0f, io.DisplaySize.x - rail - fs));
+            const float width = std::min(fs * 22.0f, std::max(fs * 8.0f, io.DisplaySize.x - rail.x - fs));
             const float maximum_height = std::max(1.0f, io.DisplaySize.y - top - fs);
             const bool compact = building and maximum_height < fs * 20.0f;
-            const auto condition = building ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
-            ImGui::SetNextWindowPos({rail + fs * 0.5f, compact ? top : top + fs * 0.5f}, condition);
-            ImGui::SetNextWindowSize({width, building ? 0.0f : maximum_height * 0.75f}, condition);
+            positionContext_({rail.x + fs * 0.5f, compact ? top : top + fs * 0.5f}, rail, building);
+            ImGui::SetNextWindowSize(
+                {width, building ? 0.0f : maximum_height * 0.75f},
+                building ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSizeConstraints(
                 ImVec2{fs * 12.0f, building ? 0.0f : fs * 8.0f}, ImVec2{io.DisplaySize.x, maximum_height});
 
@@ -2009,17 +2037,60 @@ namespace pP::colony {
             ImGui::End();
         }
 
-        float drawToolRail_(
+        // ------------------------------------------------------------------
+        // Tool rail
+        // ------------------------------------------------------------------
+
+        void drawRailLabel_(const ImWchar icon, const char *name, const ColonyShortcut *shortcut, const bool selected) {
+            const auto minimum = ImGui::GetItemRectMin();
+            const auto maximum = ImGui::GetItemRectMax();
+            const float size = maximum.y - minimum.y;
+            const float fs = ImGui::GetFontSize();
+            const auto color = selected ? ImGui::GetColorU32(ui::theme::kAccentText.vec4())
+                                        : ImGui::GetColorU32(ImGuiCol_Text);
+            auto *const draw = ImGui::GetWindowDrawList();
+
+            // Centre visible ink in the leading square, including after a DPI change.
+            auto *const font = ImGui::GetFont();
+            auto *const baked = font->GetFontBaked(fs);
+            if (const auto *glyph = baked->FindGlyph(icon); glyph and glyph->Visible) {
+                const float scale = fs / baked->Size;
+                const ImVec2 position{
+                    std::round(minimum.x + (size - (glyph->X0 + glyph->X1) * scale) * 0.5f),
+                    std::round(minimum.y + (size - (glyph->Y0 + glyph->Y1) * scale) * 0.5f)};
+                const ImVec4 clip{minimum.x, minimum.y, minimum.x + size, maximum.y};
+                font->RenderChar(draw, fs, position, color, icon, &clip);
+            }
+
+            if (maximum.x - minimum.x > size) {
+                const float y = minimum.y + (size - fs) * 0.5f;
+                draw->AddText({minimum.x + size, y}, color, name);
+                if (shortcut) {
+                    const float x = maximum.x - fs * 0.5f - ImGui::CalcTextSize(shortcut->m_key).x;
+                    draw->AddText({x, y}, color, shortcut->m_key);
+                }
+            }
+
+            if (shortcut) {
+                ImGui::SetItemTooltip("%s\nKey: %s", shortcut->m_tip, shortcut->m_key);
+            } else {
+                ImGui::SetItemTooltip("%s", name);
+            }
+        }
+
+        void drawToolRail_(
             const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts, ColonyUiState &state,
             std::optional<ColonyIntent> &intent, const float top, ColonyToolChrome &chrome) {
             const auto &io = ImGui::GetIO();
             const float fs = ImGui::GetFontSize();
             constexpr std::array tools{
-                EColonyTool::inspect, EColonyTool::terrain_add, EColonyTool::build_wall, EColonyTool::demolish,
-                EColonyTool::push, EColonyTool::pull, EColonyTool::spawn, EColonyTool::destroy};
-            constexpr std::array glyphs{
-                ui::icons::kInspect, ui::icons::kMountain, ui::icons::kCubes, ui::icons::kDemolish, ui::icons::kPush,
-                ui::icons::kPull, ui::icons::kSpawn, ui::icons::kDestroy};
+                std::pair{EColonyTool::inspect, ui::icons::kInspect},
+                std::pair{EColonyTool::terrain_add, ui::icons::kMountain},
+                std::pair{EColonyTool::build_wall, ui::icons::kCubes},
+                std::pair{EColonyTool::demolish, ui::icons::kDemolish}, std::pair{EColonyTool::push, ui::icons::kPush},
+                std::pair{EColonyTool::pull, ui::icons::kPull}, std::pair{EColonyTool::spawn, ui::icons::kSpawn},
+                std::pair{EColonyTool::destroy, ui::icons::kDestroy}};
+
             const auto &style = ImGui::GetStyle();
             const float tool_count = static_cast<float>(tools.size());
             const float padding = fs * 0.25f;
@@ -2028,7 +2099,8 @@ namespace pP::colony {
             const float available_height = std::max(1.0f, io.DisplaySize.y - top);
             const float button_size = std::max(
                 1.0f, std::floor(std::min(fs * 2.25f, (available_height - frame - gaps) / tool_count)));
-            const float button_width = button_size;
+            const bool wide = io.DisplaySize.x >= fs * 64.0f;
+            const float button_width = wide ? button_size + fs * 5.5f : button_size;
             const float width = std::min(button_width + frame, io.DisplaySize.x);
             const float height = button_size * tool_count + gaps + frame;
 
@@ -2038,74 +2110,32 @@ namespace pP::colony {
             ImGui::Begin("##tool_rail", nullptr, kChromeFlags);
             chrome = currentToolChrome_();
 
-            for (std::size_t index = 0u; index < tools.size(); ++index) {
-                const auto tool = tools[index];
+            for (const auto &[tool, icon]: tools) {
                 const bool terrain = tool == EColonyTool::terrain_add;
+                const bool build = tool == EColonyTool::build_wall;
                 // The menu-selected lamp is still a Build tool: the Build
                 // button owns its menu entry, so it stays highlighted while
                 // the lamp is active and pressing it reopens the menu.
                 const bool selected = (terrain ? isTerrainTool(state.m_tool) : state.m_tool == tool) or
-                                      (tool == EColonyTool::build_wall and state.m_tool == EColonyTool::build_lamp);
-                const auto icon = tool == EColonyTool::inspect      ? ui::icons::kInspectLabel
-                                  : terrain                         ? ui::icons::kTerrainLabel
-                                  : tool == EColonyTool::build_wall ? ui::icons::kCubesLabel
-                                  : tool == EColonyTool::demolish   ? ui::icons::kDemolishLabel
-                                  : tool == EColonyTool::push       ? ui::icons::kPushLabel
-                                  : tool == EColonyTool::pull       ? ui::icons::kPullLabel
-                                  : tool == EColonyTool::spawn      ? ui::icons::kSpawnLabel
-                                                                    : ui::icons::kDestroyLabel;
+                                      (build and state.m_tool == EColonyTool::build_lamp);
+
                 char label[48]{};
                 std::snprintf(label, sizeof(label), "###tool%u", static_cast<u32>(tool));
-                if (selected) {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ui::theme::kAccent.vec4());
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::theme::kAccentHover.vec4());
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::theme::kAccentActive.vec4());
-                }
-
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 1.0f);
-                const bool pressed = ImGui::Button(
-                    terrain ? "###terrain_rail" : label, ImVec2{button_width, button_size});
+                const bool pressed = toolButton_(
+                    terrain ? "###terrain_rail" : label, {button_width, button_size}, selected);
                 ImGui::PopStyleVar();
-                if (selected) {
-                    ImGui::PopStyleColor(3);
-                }
 
-                // Centre visible glyph bounds rather than font advance and
-                // line height. Reacquire the bake after any font/DPI rebuild.
-                ImFont *const font = ImGui::GetFont();
-                ImFontBaked *const baked = font->GetFontBaked(fs);
-                const auto *const glyph = baked->FindGlyph(static_cast<ImWchar>(glyphs[index]));
-                if (glyph and glyph->Visible) {
-                    const ImVec2 minimum = ImGui::GetItemRectMin();
-                    const ImVec2 maximum = ImGui::GetItemRectMax();
-                    const float scale = fs / baked->Size;
-                    const ImVec2 position{
-                        std::round((minimum.x + maximum.x - (glyph->X0 + glyph->X1) * scale) * 0.5f),
-                        std::round((minimum.y + maximum.y - (glyph->Y0 + glyph->Y1) * scale) * 0.5f)};
-                    const ImVec4 clip{minimum.x, minimum.y, maximum.x, maximum.y};
-
-                    ImGui::GetWindowDrawList()->AddText(
-                        font, fs, position, ImGui::GetColorU32(ImGuiCol_Text), icon.data(), icon.data() + 3u, 0.0f,
-                        &clip);
-                }
-
-                const auto kind = tool == EColonyTool::build_wall ? EColonyIntent::open_build_menu
-                                                                  : EColonyIntent::select_tool;
-                const u32 argument = kind == EColonyIntent::select_tool
-                                         ? static_cast<u32>(terrain ? state.m_terrain_tool : tool)
-                                         : 0u;
-                const u32 shortcut_argument = terrain ? static_cast<u32>(EColonyTool::terrain_delete) : argument;
                 if (terrain) {
                     observeUiExerciseItem(view.m_exercise, "terrain_rail", {}, selected);
                 }
 
-                shortcutTip(shortcuts, kind, shortcut_argument);
-                if (ImGui::IsItemHovered() and findShortcut(shortcuts, kind, shortcut_argument) == nullptr) {
-                    ImGui::SetTooltip(
-                        "%s", terrain                           ? "Terrain"
-                              : tool == EColonyTool::build_wall ? "Build"
-                                                                : toolName(tool));
-                }
+                const auto kind = build ? EColonyIntent::open_build_menu : EColonyIntent::select_tool;
+                const auto choice = terrain ? state.m_terrain_tool : tool;
+                const auto argument = build ? 0u : static_cast<u32>(choice);
+                const auto *shortcut = findShortcut(shortcuts, kind, argument);
+                const auto *name = terrain ? "Terrain" : build ? "Build" : toolName(tool);
+                drawRailLabel_(static_cast<ImWchar>(icon), name, shortcut, selected);
 
                 if (pressed) {
                     // Pressing the active tool again hides its context panel.
@@ -2123,19 +2153,10 @@ namespace pP::colony {
             }
 
             if (ImGui::BeginPopup("Build tools")) {
-                if (ImGui::MenuItem("Wall")) {
-                    intent = ColonyIntent{
-                        .m_arg = static_cast<u32>(EColonyTool::build_wall), .m_kind = EColonyIntent::select_tool};
-                }
-
-                if (ImGui::MenuItem("Lamp")) {
-                    intent = ColonyIntent{
-                        .m_arg = static_cast<u32>(EColonyTool::build_lamp), .m_kind = EColonyIntent::select_tool};
-                }
-
-                if (ImGui::MenuItem("Demolish")) {
-                    intent = ColonyIntent{
-                        .m_arg = static_cast<u32>(EColonyTool::demolish), .m_kind = EColonyIntent::select_tool};
+                for (const auto &[choice, label]: kBuildChoices) {
+                    if (ImGui::MenuItem(label)) {
+                        intent = ColonyIntent{.m_arg = static_cast<u32>(choice), .m_kind = EColonyIntent::select_tool};
+                    }
                 }
 
                 ImGui::EndPopup();
@@ -2143,8 +2164,6 @@ namespace pP::colony {
 
             ImGui::End();
             ImGui::PopStyleVar();
-            // ImGui can enlarge a narrow rail to its scaled window minimum.
-            return chrome.m_max.x;
         }
 
         /// Reopenable help window: every key row comes from the binding
@@ -2373,12 +2392,13 @@ namespace pP::colony {
         PPR_ASSERT(view.m_colony != nullptr);
         const ColonyPresentation &colony = *view.m_colony;
         const float bar_height = drawTopBar_(view, shortcuts, intent, state);
-        const float rail_width = drawToolRail_(view, shortcuts, state, intent, bar_height, frame.m_tool_chrome[0]);
-        drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail_width, frame.m_tool_chrome[1]);
+        drawToolRail_(view, shortcuts, state, intent, bar_height, frame.m_tool_chrome[0]);
+        const auto rail = frame.m_tool_chrome[0].m_max;
+        drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail, frame.m_tool_chrome[1]);
         drawPerformanceWindow_(view, state, bar_height, intent);
         drawHelpWindow_(shortcuts, state, intent);
         drawDisplayWindow_(display, state, intent);
-        drawNotice_(state.m_notice, intent, rail_width, frame.m_tool_chrome[2]);
+        drawNotice_(state.m_notice, intent, rail.x, frame.m_tool_chrome[2]);
         // Drawn last so the cursor read-out stays on top of the other panels;
         // it is input-transparent, so stacking above them costs no interaction.
         drawInspectorWindow_(colony, view, state);

@@ -1163,6 +1163,7 @@ namespace pP::game::tests::detail::presentation {
 
             const float button_height = terrain->m_max.y - terrain->m_min.y;
             const float button_width = terrain->m_max.x - terrain->m_min.x;
+            PPR_TEST_ASSERT(extent.x == 1280.0f ? button_width > button_height : button_width == button_height);
             PPR_TEST_ASSERT(button_height > 0.0f and rail->Pos.y + rail->Size.y <= extent.y);
             PPR_TEST_ASSERT(not rail->ScrollbarY and rail->ScrollMax.y == 0.0f and rail->Scroll.y == 0.0f);
 
@@ -1209,12 +1210,12 @@ namespace pP::game::tests::detail::presentation {
                 const ImVec2 button_minimum{
                     rail->DC.CursorStartPos.x,
                     rail->DC.CursorStartPos.y + static_cast<float>(row) * (button_height + gap)};
-                const ImVec2 centre{button_minimum.x + button_width * 0.5f, button_minimum.y + button_height * 0.5f};
+                const ImVec2 centre{button_minimum.x + button_height * 0.5f, button_minimum.y + button_height * 0.5f};
                 PPR_TEST_ASSERT(std::abs((minimum.x + maximum.x) * 0.5f - centre.x) <= 1.0f);
                 PPR_TEST_ASSERT(std::abs((minimum.y + maximum.y) * 0.5f - centre.y) <= 1.0f);
                 PPR_TEST_ASSERT(minimum.x >= button_minimum.x and minimum.y >= button_minimum.y);
                 PPR_TEST_ASSERT(
-                    maximum.x <= button_minimum.x + button_width and maximum.y <= button_minimum.y + button_height);
+                    maximum.x <= button_minimum.x + button_height and maximum.y <= button_minimum.y + button_height);
             }
 
             for (std::size_t index = 0u; index < tools.size(); ++index) {
@@ -1242,6 +1243,20 @@ namespace pP::game::tests::detail::presentation {
                 std::ignore = frame();
                 PPR_TEST_ASSERT(rail->Size.x == original_size.x and rail->Size.y == original_size.y);
                 PPR_TEST_ASSERT(not rail->ScrollbarY and rail->ScrollMax.y == 0.0f and rail->Scroll.y == 0.0f);
+            }
+
+            if (extent.x == 640.0f) {
+                // Keep the particle panel open as the rail gains its labels.
+                io.DisplaySize = {1280.0f, 720.0f};
+                const auto expanded = frame();
+                const auto &chrome = expanded.m_tool_chrome;
+                PPR_TEST_ASSERT(chrome[0].m_max.x > original_size.x);
+                PPR_TEST_ASSERT(chrome[1].m_min.x >= chrome[0].m_max.x);
+
+                ImGui::SetWindowPos("Tool context###colony_summary", {510.0f, 120.0f});
+                const auto moved = frame();
+                PPR_TEST_ASSERT(moved.m_tool_chrome[1].m_min.x == 510.0f);
+                PPR_TEST_ASSERT(moved.m_tool_chrome[1].m_min.y == 120.0f);
             }
         }
     };

@@ -344,8 +344,9 @@ export namespace pP::colony {
         bool m_gpu_validation{false};
     };
 
-    /// Advisory dimensions in cells. A nonempty reason prevents release.
+    /// Advisory dimensions and world binding. Placement still settles through the session.
     struct ColonyPreviewView final {
+        std::string_view m_material{};
         const char *m_reason{""};
         u32 m_width{};
         u32 m_height{};

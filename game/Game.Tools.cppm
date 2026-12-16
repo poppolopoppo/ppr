@@ -150,7 +150,7 @@ export namespace pP::game {
             m_build.track(cell);
         }
 
-        [[nodiscard]] colony::ColonyPreviewView buildPreview() const noexcept;
+        [[nodiscard]] colony::ColonyPreviewView buildPreview(const colony::ColonyDriver &driver) const noexcept;
         [[nodiscard]] std::optional<colony::BuildOrder> releaseBuild(
             u64 world, std::optional<sim::GlobalCellPos> cell) noexcept;
         void reportBuild(
