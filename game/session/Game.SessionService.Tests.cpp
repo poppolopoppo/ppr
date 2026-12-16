@@ -1335,7 +1335,7 @@ namespace pP::game::tests::detail {
     PPR_UNIT_TEST (blocked_tool_retries_do_not_make_fresh_service_immediately_due) {
         SessionService service;
         const SessionBuildOrder order{
-            7u, {.m_min = {1u, 2u}, .m_width = 1u, .m_height = 1u}, colony::EColonyTool::demolish};
+            7u, {.m_min = {1u, 2u}, .m_width = 1u, .m_height = 1u}, colony::EBuildAction::demolish};
         PPR_TEST_ASSERT(not service.deferTool(order, kToolServiceTime));
         PPR_TEST_ASSERT(service.retriesPending() and not service.pending());
         PPR_TEST_ASSERT(not service.post(SessionColonyIntent{7u, {.m_kind = colony::EColonyIntent::pause_toggle}}));
@@ -1424,8 +1424,7 @@ namespace pP::game::tests::detail {
         const auto dug = driver.digTotal();
 
         const SessionBuildOrder build{
-            19u, {.m_min = {32u, 32u}, .m_width = 1u, .m_height = 1u, .m_element = 1u},
-            colony::EColonyTool::build_wall};
+            19u, {.m_min = {32u, 32u}, .m_width = 1u, .m_height = 1u, .m_element = 1u}, colony::EBuildAction::wall};
         const SessionDigOrder dig{19u, {{32u, 32u}, 1u, 1u}};
         const auto stale_build = applySessionBuildOrder(driver, build, 20u);
         const auto stale_dig = applySessionDigOrder(driver, dig, 20u);
@@ -1630,6 +1629,30 @@ namespace pP::game::tests::detail {
         return {};
     }
 
+    PPR_UNIT_TEST (build_retries_coalesce_only_matching_actions_and_materials) {
+        SessionService service;
+        const SessionBuildOrder wall{
+            7u, {.m_min = {3u, 4u}, .m_width = 1u, .m_height = 1u, .m_element = 1u}, colony::EBuildAction::wall};
+        auto lamp = wall;
+        lamp.m_action = colony::EBuildAction::lamp;
+        auto other_wall = wall;
+        other_wall.m_footprint.m_element = 2u;
+
+        for (const auto &order: {wall, lamp, wall, other_wall}) {
+            PPR_TEST_ASSERT(not service.deferTool(order, kToolServiceTime));
+        }
+
+        const auto batch = service.beginService(kToolServiceTime);
+        PPR_TEST_ASSERT(batch and batch->m_deliveries.size() == 3u);
+        PPR_TEST_ASSERT(std::get<SessionBuildOrder>(batch->m_deliveries[0u]) == wall);
+        PPR_TEST_ASSERT(std::get<SessionBuildOrder>(batch->m_deliveries[1u]) == lamp);
+        PPR_TEST_ASSERT(std::get<SessionBuildOrder>(batch->m_deliveries[2u]) == other_wall);
+        service.endService();
+
+        PPR_TEST_ASSERT(not service.retriesPending());
+        PPR_TEST_ASSERT(not service.close());
+    };
+
     PPR_UNIT_TEST (permanently_rejected_build_order_is_not_retained) {
         colony::test_fixture::AuthoredFixture authored;
         colony::ColonyDriver driver;
@@ -1650,7 +1673,7 @@ namespace pP::game::tests::detail {
             {print->m_min.m_x + 1u, print->m_min.m_y + 1u}, {driver.boundaryMaterial(), 300.0f}));
 
         SessionService service;
-        const SessionBuildOrder order{world, *print, colony::EColonyTool::build_wall};
+        const SessionBuildOrder order{world, *print, colony::EBuildAction::wall};
         PPR_TEST_ASSERT(not service.post(order));
         const auto errands = driver.errandCount();
 
@@ -1710,7 +1733,7 @@ namespace pP::game::tests::detail {
         *pose = {static_cast<float>(print->m_min.m_x) / 3.0f + 5.0f, pose->m_y};
 
         SessionService service;
-        const SessionBuildOrder order{world, *print, colony::EColonyTool::build_wall};
+        const SessionBuildOrder order{world, *print, colony::EBuildAction::wall};
         const auto errands = driver.errandCount();
         const auto placed = applySessionBuildOrder(driver, order, world);
         PPR_TEST_ASSERT(placed and placed->has_value());
@@ -1761,7 +1784,7 @@ namespace pP::game::tests::detail {
 
         // A click-sized lamp is one raw cell, not a metre-aligned tile.
         const colony::Footprint print{.m_min = tile->m_min, .m_width = 1u, .m_height = 1u};
-        const SessionBuildOrder order{world, print, colony::EColonyTool::build_lamp};
+        const SessionBuildOrder order{world, print, colony::EBuildAction::lamp};
         const auto errands = driver.errandCount();
         const auto placed = applySessionBuildOrder(driver, order, world);
         PPR_TEST_ASSERT(placed and placed->has_value());
@@ -1801,7 +1824,7 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not driver.grid().setCell(tile->m_min, {driver.boundaryMaterial(), 300.0f}));
 
         const colony::Footprint print{.m_min = tile->m_min, .m_width = 1u, .m_height = 1u};
-        const SessionBuildOrder order{world, print, colony::EColonyTool::build_lamp};
+        const SessionBuildOrder order{world, print, colony::EBuildAction::lamp};
         const auto errands = driver.errandCount();
         const auto placed = applySessionBuildOrder(driver, order, world);
         PPR_TEST_ASSERT(not placed);
@@ -1868,7 +1891,7 @@ namespace pP::game::tests::detail {
         // non-busy rejection that records nothing and never defers a terrain
         // edit on a later frame.
         const SessionBuildOrder lamp_order{
-            world, {.m_min = seed.m_cell, .m_width = 1u, .m_height = 1u}, colony::EColonyTool::build_lamp};
+            world, {.m_min = seed.m_cell, .m_width = 1u, .m_height = 1u}, colony::EBuildAction::lamp};
         const auto lamp = applySessionBuildOrder(driver, lamp_order, world);
         PPR_TEST_ASSERT(not lamp and lamp.error() == std::errc::file_exists);
         PPR_TEST_ASSERT(driver.errandCount() == errands);
@@ -1884,7 +1907,7 @@ namespace pP::game::tests::detail {
         // Walls share the clearance rule.
         const SessionBuildOrder wall_order{
             world, {.m_min = seed.m_tile, .m_width = 3u, .m_height = 3u, .m_element = driver.boundaryMaterial()},
-            colony::EColonyTool::build_wall};
+            colony::EBuildAction::wall};
         const auto wall = applySessionBuildOrder(driver, wall_order, world);
         PPR_TEST_ASSERT(not wall and wall.error() == std::errc::file_exists);
         PPR_TEST_ASSERT(driver.errandCount() == errands);
@@ -1911,7 +1934,7 @@ namespace pP::game::tests::detail {
         const auto errands = driver.errandCount();
 
         SessionService service;
-        const SessionBuildOrder order{world, *print, colony::EColonyTool::build_wall};
+        const SessionBuildOrder order{world, *print, colony::EBuildAction::wall};
         const auto blocked = applySessionBuildOrder(driver, order, world);
         PPR_TEST_ASSERT(not blocked and blocked.error() == std::errc::device_or_resource_busy);
         PPR_TEST_ASSERT(not service.deferTool(order, kToolServiceTime));
@@ -1976,7 +1999,7 @@ namespace pP::game::tests::detail {
         const auto errands = driver.errandCount();
 
         SessionService service;
-        const SessionBuildOrder order{world, *print, colony::EColonyTool::build_wall};
+        const SessionBuildOrder order{world, *print, colony::EBuildAction::wall};
         const auto blocked = applySessionBuildOrder(driver, order, world);
         PPR_TEST_ASSERT(not blocked and blocked.error() == std::errc::device_or_resource_busy);
         PPR_TEST_ASSERT(not service.deferTool(order, kToolServiceTime));
@@ -2039,6 +2062,7 @@ namespace pP::game::tests {
             detail::stale_build_and_dig_orders_never_touch_replacement_driver,
             detail::particle_orders_ignore_stale_and_hidden_worlds_and_report_unavailable_runtime,
             detail::particle_orders_keep_owned_parameters_through_delivery_and_retry,
+            detail::build_retries_coalesce_only_matching_actions_and_materials,
             detail::permanently_rejected_build_order_is_not_retained,
             detail::valid_build_order_still_places_once,
             detail::lamp_build_order_resolves_the_authored_material_and_progresses,

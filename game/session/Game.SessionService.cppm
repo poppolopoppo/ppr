@@ -27,11 +27,7 @@ export namespace pP::game {
         colony::ColonyIntent m_intent{};
     };
 
-    struct SessionBuildOrder {
-        u64 m_world{};
-        colony::Footprint m_footprint{};
-        colony::EColonyTool m_tool{};
-    };
+    using SessionBuildOrder = colony::BuildOrder;
 
     struct SessionDigOrder {
         u64 m_world{};

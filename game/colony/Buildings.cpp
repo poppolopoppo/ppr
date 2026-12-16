@@ -109,6 +109,64 @@ namespace pP::colony {
     }
 
     // ------------------------------------------------------------------
+    // construction gesture
+    // ------------------------------------------------------------------
+
+    void BuildGesture::begin(
+        const u64 world, const EBuildAction action, const u16 material,
+        const std::optional<sim::GlobalCellPos> cell) noexcept {
+        *this = {};
+        m_order = {world, {.m_element = material}, action};
+        if (not cell) {
+            m_state = State::missed;
+            return;
+        }
+
+        m_anchor = *cell;
+        m_state = State::inside;
+        track(cell);
+    }
+
+    void BuildGesture::track(const std::optional<sim::GlobalCellPos> cell) noexcept {
+        if (not anchored()) {
+            return;
+        }
+
+        if (not cell) {
+            m_state = State::outside;
+            return;
+        }
+
+        // Inclusive span, keeping the press end fixed in either direction.
+        const auto axis = [](const u32 start, const u32 end, u32 &low, u32 &size) {
+            const u32 distance = std::max(start, end) - std::min(start, end);
+            const u32 span = std::min(distance, kMaxFootprintEdge - 1u);
+
+            low = end < start ? start - span : start;
+            size = span + 1u;
+            return span != distance;
+        };
+
+        auto &rect = m_order.m_footprint;
+        m_state = State::inside;
+        m_clamped_x = axis(m_anchor.m_x, cell->m_x, rect.m_min.m_x, rect.m_width);
+        m_clamped_y = axis(m_anchor.m_y, cell->m_y, rect.m_min.m_y, rect.m_height);
+    }
+
+    std::optional<BuildOrder> BuildGesture::release(const u64 world) noexcept {
+        const auto finished = std::exchange(*this, {});
+        if (not finished.inside() or finished.m_order.m_world != world) {
+            return std::nullopt;
+        }
+
+        return finished.m_order;
+    }
+
+    void BuildGesture::cancel() noexcept {
+        *this = {};
+    }
+
+    // ------------------------------------------------------------------
     // footprint validation
     // ------------------------------------------------------------------
 

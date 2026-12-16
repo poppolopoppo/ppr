@@ -145,18 +145,18 @@ namespace pP::game {
     /// capped sides, invalid broken with corner gaps). The reason stays
     /// text in the tool strip, never drawn into the world.
     static void overlayFootprintPreview_(
-        Array<game::ui::FeedbackRect> &marks, const game::ScreenMap &map, const BuildPreview &preview,
-        const float scale, const bool anchored) {
-        const bool committable = preview.m_reason[0] == '\0';
-        if (not committable and not anchored) {
+        Array<game::ui::FeedbackRect> &marks, const game::ScreenMap &map, const colony::BuildGesture &preview,
+        const float scale) {
+        const auto &rect = preview.footprint();
+        if (not preview.anchored()) {
             return;
         }
 
         const float cell_metres = 1.0f / static_cast<float>(map.m_cells_per_metre);
-        const float x0 = static_cast<float>(preview.m_min.m_x) * cell_metres;
-        const float y0 = static_cast<float>(preview.m_min.m_y) * cell_metres;
-        const float x1 = (static_cast<float>(preview.m_max.m_x) + 1.0f) * cell_metres;
-        const float y1 = (static_cast<float>(preview.m_max.m_y) + 1.0f) * cell_metres;
+        const float x0 = static_cast<float>(rect.m_min.m_x) * cell_metres;
+        const float y0 = static_cast<float>(rect.m_min.m_y) * cell_metres;
+        const float x1 = static_cast<float>(rect.m_min.m_x + rect.m_width) * cell_metres;
+        const float y1 = static_cast<float>(rect.m_min.m_y + rect.m_height) * cell_metres;
         const float cx = (x0 + x1) * 0.5f;
         const float cy = (y0 + y1) * 0.5f;
         const float w = x1 - x0;
@@ -165,7 +165,7 @@ namespace pP::game {
         const float band = std::clamp(scale * 1.5f, 0.25f, 0.75f);
         const float gap = std::clamp(scale * 1.0f, 0.10f, 0.50f);
 
-        if (not committable) {
+        if (not preview.inside()) {
             // Broken outline: each side at 62% length leaves visible
             // gaps at the corners, and the thinner band sits below the
             // solid weight without ever vanishing at any zoom.
@@ -223,9 +223,6 @@ namespace pP::game {
         }
 
         game::ToolOverlay::rectBorder(marks, map, cx, cy, w * 0.5f, h * 0.5f, band, kFeedbackOrange);
-        if (not preview.m_clamped) {
-            return;
-        }
 
         // Clamp badges: a 1.8x stroke laid one gap outside each cap
         // edge (outside = the direction the drag kept wanting to go),
@@ -235,8 +232,8 @@ namespace pP::game {
         // the badged side is the one away from the anchored corner -
         // the side the clamp gave back. The strip reports the same cap
         // in words, so the badge never carries the meaning alone.
-        const bool cap_x = preview.m_clamped_x;
-        const bool cap_y = preview.m_clamped_y;
+        const bool cap_x = preview.clampedX();
+        const bool cap_y = preview.clampedY();
         if (not cap_x and not cap_y) {
             return;
         }
@@ -244,7 +241,7 @@ namespace pP::game {
         const float badge = band * 1.8f;
         const float offset = band * 0.5f + gap + badge * 0.5f;
         if (cap_x) {
-            const bool cut_max_x = preview.m_anchor.m_x < preview.m_min.m_x + 3u;
+            const bool cut_max_x = preview.anchor().m_x == rect.m_min.m_x;
             const float edge = cut_max_x ? x1 : x0;
             const float dir = cut_max_x ? offset : -offset;
             float2 min{};
@@ -257,7 +254,7 @@ namespace pP::game {
             }
         }
         if (cap_y) {
-            const bool cut_max_y = preview.m_anchor.m_y < preview.m_min.m_y + 3u;
+            const bool cut_max_y = preview.anchor().m_y == rect.m_min.m_y;
             const float edge = cut_max_y ? y1 : y0;
             const float dir = cut_max_y ? offset : -offset;
             float2 min{};
@@ -277,8 +274,8 @@ namespace pP::game {
 
     std::optional<std::span<const ui::FeedbackRect>> ToolFeedback::project(
         const ScreenMap &map, const GamePresentation &presentation, const std::span<const colony::AgentSummary> agents,
-        const colony::ColonyUiState &state, const colony::ColonyHover &hover, const BuildPreview &preview,
-        const std::optional<u64> selected, const std::optional<u64> hovered, const float scale, const bool anchored) {
+        const colony::ColonyUiState &state, const colony::ColonyHover &hover, const colony::BuildGesture &preview,
+        const std::optional<u64> selected, const std::optional<u64> hovered, const float scale) {
         const hal::ProfileScope scope{"Game.UI.ProjectFeedback"};
         if (m_marks.capacity() < 2u * agents.size() + 48u) {
             return std::nullopt;
@@ -329,14 +326,11 @@ namespace pP::game {
         // drag never hides the pin; while dig is armed, the cell a
         // click would dig draws (cyan when diggable, agent orange
         // when it would not land); otherwise the pinned cell draws.
-        const bool footprint_tool = state.m_tool == colony::EColonyTool::build_wall or
-                                    state.m_tool == colony::EColonyTool::build_lamp or
-                                    state.m_tool == colony::EColonyTool::demolish;
-        if (preview.m_active and footprint_tool) {
+        if (preview.active()) {
             if (state.m_pinned.has_value()) {
                 game::ToolOverlay::cellBorder(marks, map, *state.m_pinned, kFeedbackCyan);
             }
-            overlayFootprintPreview_(marks, map, preview, scale, anchored);
+            overlayFootprintPreview_(marks, map, preview, scale);
         } else if (hover.m_world and (state.m_tool == colony::EColonyTool::push or
                                          state.m_tool == colony::EColonyTool::pull or
                                          state.m_tool == colony::EColonyTool::spawn or
@@ -427,6 +421,42 @@ namespace pP::game {
     // ------------------------------------------------------------------
     // Tool gestures, inspection and selection
     // ------------------------------------------------------------------
+
+    std::optional<colony::EBuildAction> GameTools::buildAction() const noexcept {
+        switch (m_ui_state.m_tool) {
+            case colony::EColonyTool::build_wall: return colony::EBuildAction::wall;
+            case colony::EColonyTool::build_lamp: return colony::EBuildAction::lamp;
+            case colony::EColonyTool::demolish: return colony::EBuildAction::demolish;
+            default: return std::nullopt;
+        }
+    }
+
+    colony::ColonyPreviewView GameTools::buildPreview() const noexcept {
+        const auto &build = m_tool.m_build;
+        const auto &rect = build.footprint();
+        return {
+            .m_active = build.active(),
+            .m_clamped = build.clampedX() or build.clampedY(),
+            .m_width = build.inside() ? rect.m_width : 0u,
+            .m_height = build.inside() ? rect.m_height : 0u,
+            .m_max_edge = colony::kMaxFootprintEdge,
+            .m_reason = not build.active() or build.inside() ? ""
+                        : not build.anchored()               ? "Start inside the world."
+                                                             : "Move back into the world before releasing.",
+            .m_clamped_x = build.clampedX(),
+            .m_clamped_y = build.clampedY()};
+    }
+
+    std::optional<colony::BuildOrder> GameTools::releaseBuild(
+        const u64 world, const std::optional<sim::GlobalCellPos> cell) noexcept {
+        auto &build = m_tool.m_build;
+        build.track(cell);
+        if (build.active() and not build.inside()) {
+            postNotice(buildPreview().m_reason, std::errc::invalid_argument);
+        }
+
+        return build.release(world);
+    }
 
     void GameTools::setStatus(const char *const text) noexcept {
         try {

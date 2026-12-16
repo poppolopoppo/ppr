@@ -236,11 +236,11 @@ namespace pP::game {
         }
 
         Expected<sim::Entity> placed{std::unexpect, std::make_error_code(std::errc::invalid_argument)};
-        if (order.m_tool == colony::EColonyTool::build_wall) {
+        if (order.m_action == colony::EBuildAction::wall) {
             placed = driver.buildWall(order.m_footprint);
-        } else if (order.m_tool == colony::EColonyTool::build_lamp) {
+        } else if (order.m_action == colony::EBuildAction::lamp) {
             placed = driver.buildLamp(order.m_footprint);
-        } else if (order.m_tool == colony::EColonyTool::demolish) {
+        } else if (order.m_action == colony::EBuildAction::demolish) {
             const auto &rect = order.m_footprint;
             placed = driver.demolish(rect.m_min, rect.m_width, rect.m_height);
         }
@@ -345,9 +345,7 @@ namespace pP::game {
                     if constexpr (not std::is_same_v<L, R>) {
                         return false;
                     } else if constexpr (std::is_same_v<L, SessionBuildOrder>) {
-                        return lhs.m_world == rhs.m_world and
-                               lhs.m_footprint == rhs.m_footprint and
-                               lhs.m_tool == rhs.m_tool;
+                        return lhs == rhs;
                     } else if constexpr (std::is_same_v<L, SessionDigOrder>) {
                         return lhs.m_world == rhs.m_world and lhs.m_rect == rhs.m_rect;
                     } else {

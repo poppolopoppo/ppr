@@ -4,6 +4,7 @@ export module game.application:tools;
 
 import :presentation;
 import game.colony.panel;
+import game.colony.buildings;
 import game.colony.driver;
 import game.colony.agents;
 import engine.app;
@@ -55,14 +56,6 @@ export namespace pP::game {
     // Screen-space tool and agent feedback
     // ------------------------------------------------------------------
 
-
-    /// Inclusive normalized cell rectangle. An empty reason permits commit.
-    struct BuildPreview {
-        const char *m_reason{""};
-        sim::GlobalCellPos m_anchor{}, m_min{}, m_max{};
-        bool m_active{}, m_clamped{}, m_clamped_x{}, m_clamped_y{};
-    };
-
     class ToolFeedback {
         Array<ui::FeedbackRect> m_marks{};
 
@@ -74,8 +67,8 @@ export namespace pP::game {
         [[nodiscard]] std::optional<std::span<const ui::FeedbackRect>> project(
             const ScreenMap &map, const GamePresentation &presentation,
             const std::span<const colony::AgentSummary> agents, const colony::ColonyUiState &state,
-            const colony::ColonyHover &hover, const BuildPreview &preview, const std::optional<u64> selected,
-            const std::optional<u64> hovered, const float scale, const bool anchored);
+            const colony::ColonyHover &hover, const colony::BuildGesture &preview, const std::optional<u64> selected,
+            const std::optional<u64> hovered, float scale);
     };
 
     // ------------------------------------------------------------------
@@ -101,7 +94,7 @@ export namespace pP::game {
 
         struct ToolGesture {
             std::optional<colony::TerrainStrokeCommand> m_terrain{};
-            std::optional<sim::GlobalCellPos> m_footprint_anchor{};
+            colony::BuildGesture m_build{};
             u64 m_world_generation{};
             float2 m_cursor_client{zero_v};
             EMouseButton m_button{EMouseButton::left};
@@ -132,7 +125,6 @@ export namespace pP::game {
         std::array<colony::ColonyToolChrome, 2u> m_terrain_chrome{};
         ToolGesture m_tool{};
         u64 m_next_terrain_stroke{}, m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
-        game::BuildPreview m_build_preview{};
         colony::ColonyPresentation m_ui_presentation{};
         Array<colony::AgentSummary> m_panel_agents{};
         u64 m_panel_agent_world{}, m_panel_agent_revision{};
@@ -151,6 +143,10 @@ export namespace pP::game {
         bool m_show_highlight{true};
         bool m_show_grid{false};
 
+        [[nodiscard]] std::optional<colony::EBuildAction> buildAction() const noexcept;
+        [[nodiscard]] colony::ColonyPreviewView buildPreview() const noexcept;
+        [[nodiscard]] std::optional<colony::BuildOrder> releaseBuild(
+            u64 world, std::optional<sim::GlobalCellPos> cell) noexcept;
         void setStatus(const char *const text) noexcept;
         void postNotice(const char *const text, const std::errc error) noexcept;
         [[nodiscard]] std::optional<colony::AgentSummary> findAgent(

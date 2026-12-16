@@ -36,6 +36,70 @@ export namespace pP::colony {
         [[nodiscard]] constexpr bool operator==(const Footprint &) const noexcept = default;
     };
 
+    enum class EBuildAction : u8 {
+        wall,
+        lamp,
+        demolish,
+    };
+
+    struct BuildOrder {
+        u64 m_world{};
+        Footprint m_footprint{};
+        EBuildAction m_action{};
+
+        [[nodiscard]] constexpr bool operator==(const BuildOrder &) const noexcept = default;
+    };
+
+    /// Picks are already bounded by the displayed world. Keep the last valid
+    /// rectangle for feedback while outside, but never release it from there.
+    class BuildGesture {
+        enum class State : u8 {
+            idle,
+            missed,
+            inside,
+            outside,
+        };
+
+        BuildOrder m_order{};
+        sim::GlobalCellPos m_anchor{};
+        State m_state{};
+        bool m_clamped_x{}, m_clamped_y{};
+
+    public:
+        void begin(u64 world, EBuildAction action, u16 material, std::optional<sim::GlobalCellPos> cell) noexcept;
+        void track(std::optional<sim::GlobalCellPos> cell) noexcept;
+        [[nodiscard]] std::optional<BuildOrder> release(u64 world) noexcept;
+        void cancel() noexcept;
+
+        [[nodiscard]] bool active() const noexcept {
+            return m_state != State::idle;
+        }
+
+        [[nodiscard]] bool inside() const noexcept {
+            return m_state == State::inside;
+        }
+
+        [[nodiscard]] bool anchored() const noexcept {
+            return inside() or m_state == State::outside;
+        }
+
+        [[nodiscard]] const Footprint &footprint() const noexcept {
+            return m_order.m_footprint;
+        }
+
+        [[nodiscard]] sim::GlobalCellPos anchor() const noexcept {
+            return m_anchor;
+        }
+
+        [[nodiscard]] bool clampedX() const noexcept {
+            return m_clamped_x;
+        }
+
+        [[nodiscard]] bool clampedY() const noexcept {
+            return m_clamped_y;
+        }
+    };
+
     /// One validated placement. Cells apply progressively in row-major order;
     /// `m_progress == m_total` is a done record kept for counts and debugging.
     struct BuildErrand {

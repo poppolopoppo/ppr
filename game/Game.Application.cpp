@@ -536,8 +536,7 @@ namespace demo {
             }
             m_tools.m_tool.m_owner = game::GameTools::EToolGestureOwner::none;
             m_tools.m_tool.m_held = false;
-            m_tools.m_tool.m_footprint_anchor.reset();
-            m_tools.m_build_preview = game::BuildPreview{};
+            m_tools.m_tool.m_build.cancel();
         }
 
         [[nodiscard]] std::string_view terrainUnavailable_() const noexcept {
@@ -650,14 +649,12 @@ namespace demo {
                     return;
                 }
 
-                const bool footprint_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::build_wall or
-                                            m_tools.m_ui_state.m_tool == colony::EColonyTool::build_lamp or
-                                            m_tools.m_ui_state.m_tool == colony::EColonyTool::demolish;
+                const auto build = m_tools.buildAction();
                 const bool simulation_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::push or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::pull or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::spawn or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::destroy;
-                const bool armed = (terrain_tool or footprint_tool or simulation_tool) and
+                const bool armed = (terrain_tool or build or simulation_tool) and
                                    not m_tools.m_tool.m_held and
                                    not m_tools.m_input_error;
                 if (not armed) {
@@ -696,16 +693,9 @@ namespace demo {
                     return;
                 }
 
-                m_tools.m_tool.m_footprint_anchor = pickCell_(m_tools.m_tool.m_cursor_client);
-                m_tools.m_build_preview = game::BuildPreview{};
-                m_tools.m_build_preview.m_active = true;
-                if (not m_tools.m_tool.m_footprint_anchor.has_value()) {
-                    m_tools.m_build_preview.m_reason = "press outside the world";
-                    return;
-                }
-                m_tools.m_build_preview.m_anchor = *m_tools.m_tool.m_footprint_anchor;
-                m_tools.m_build_preview.m_min = *m_tools.m_tool.m_footprint_anchor;
-                m_tools.m_build_preview.m_max = *m_tools.m_tool.m_footprint_anchor;
+                m_tools.m_tool.m_build.begin(
+                    m_tools.m_tool.m_world_generation, *build, m_session.driver()->boundaryMaterial(),
+                    pickCell_(m_tools.m_tool.m_cursor_client));
             } catch (...) {
                 m_tools.m_notices.retainError(game::GameNotices::currentException());
                 cancelToolGesture_();
@@ -731,109 +721,12 @@ namespace demo {
                     return;
                 }
 
-                if (m_tools.m_build_preview.m_active) {
-                    updateBuildPreview_();
+                if (m_tools.m_tool.m_build.active()) {
+                    m_tools.m_tool.m_build.track(pickCell_(cursor_absolute));
                 }
             } catch (...) {
                 m_tools.m_notices.retainError(game::GameNotices::currentException());
                 cancelToolGesture_();
-            }
-        }
-
-        /// Preview update for every rect tool: press cell to cursor cell,
-        /// inclusive, normalized to min/max, then clamped per-axis to
-        /// kMaxFootprintEdge with the press cell held fixed (the cursor side
-        /// gives). Wall, lamp and demolish share this cell-exact rectangle, so
-        /// no tool floors to construction tiles. A nullopt anchor or cursor
-        /// pick marks the preview invalid with a reason; release then posts
-        /// that reason instead of committing.
-        void updateBuildPreview_() noexcept {
-            if (not m_tools.m_build_preview.m_active) {
-                return;
-            }
-            if (not m_tools.m_tool.m_footprint_anchor.has_value()) {
-                m_tools.m_build_preview.m_reason = "press outside the world";
-                return;
-            }
-            const std::optional<sim::GlobalCellPos> cell = pickCell_(m_tools.m_tool.m_cursor_client);
-            if (not cell.has_value()) {
-                m_tools.m_build_preview.m_reason = "drag outside the world";
-                return;
-            }
-
-            const i64 anchor_x = static_cast<i64>(m_tools.m_tool.m_footprint_anchor->m_x);
-            const i64 anchor_y = static_cast<i64>(m_tools.m_tool.m_footprint_anchor->m_y);
-            const i64 cursor_x = static_cast<i64>(cell->m_x);
-            const i64 cursor_y = static_cast<i64>(cell->m_y);
-            i64 lo_x = anchor_x < cursor_x ? anchor_x : cursor_x;
-            i64 hi_x = anchor_x < cursor_x ? cursor_x : anchor_x;
-            i64 lo_y = anchor_y < cursor_y ? anchor_y : cursor_y;
-            i64 hi_y = anchor_y < cursor_y ? cursor_y : anchor_y;
-            const i64 max_edge = static_cast<i64>(colony::kMaxFootprintEdge);
-            bool clamped_x = false;
-            bool clamped_y = false;
-            if (hi_x - lo_x >= max_edge) {
-                clamped_x = true;
-                if (cursor_x >= anchor_x) {
-                    hi_x = anchor_x + max_edge - 1;
-                } else {
-                    lo_x = anchor_x - max_edge + 1;
-                }
-            }
-            if (hi_y - lo_y >= max_edge) {
-                clamped_y = true;
-                if (cursor_y >= anchor_y) {
-                    hi_y = anchor_y + max_edge - 1;
-                } else {
-                    lo_y = anchor_y - max_edge + 1;
-                }
-            }
-
-            m_tools.m_build_preview.m_anchor = *m_tools.m_tool.m_footprint_anchor;
-            m_tools.m_build_preview.m_min = sim::GlobalCellPos{static_cast<u32>(lo_x), static_cast<u32>(lo_y)};
-            m_tools.m_build_preview.m_max = sim::GlobalCellPos{static_cast<u32>(hi_x), static_cast<u32>(hi_y)};
-            m_tools.m_build_preview.m_clamped = clamped_x or clamped_y;
-            m_tools.m_build_preview.m_clamped_x = clamped_x;
-            m_tools.m_build_preview.m_clamped_y = clamped_y;
-            m_tools.m_build_preview.m_reason = "";
-        }
-
-        /// Release captures one owned, world-tagged order for main service,
-        /// never through the dig FIFO. Invalid previews post
-        /// their reason; driver rejections post with the driver error code;
-        /// success names the rect and its queue state. No cells mutate on any
-        /// failure path; the caller always clears the gesture after this.
-        void commitBuildGesture_() noexcept {
-            if (not m_tools.m_build_preview.m_active) {
-                return;
-            }
-            const bool is_wall = m_tools.m_ui_state.m_tool == colony::EColonyTool::build_wall;
-            const bool is_lamp = m_tools.m_ui_state.m_tool == colony::EColonyTool::build_lamp;
-            if (m_tools.m_build_preview.m_reason[0] != '\0' or not m_tools.m_tool.m_footprint_anchor.has_value()) {
-                m_tools.postNotice(
-                    m_tools.m_build_preview.m_reason[0] != '\0' ? m_tools.m_build_preview.m_reason
-                                                                : "no placement to commit",
-                    std::errc::invalid_argument);
-                return;
-            }
-
-            const sim::GlobalCellPos min = m_tools.m_build_preview.m_min;
-            const u32 width = m_tools.m_build_preview.m_max.m_x - min.m_x + 1u;
-            const u32 height = m_tools.m_build_preview.m_max.m_y - min.m_y + 1u;
-            try {
-                postSessionDelivery_(
-                    game::SessionBuildOrder{
-                        m_tools.m_tool.m_world_generation,
-                        colony::Footprint{
-                            .m_min = min,
-                            .m_width = width,
-                            .m_height = height,
-                            .m_element = m_session.driver()->boundaryMaterial()},
-                        is_wall   ? colony::EColonyTool::build_wall
-                        : is_lamp ? colony::EColonyTool::build_lamp
-                                  : colony::EColonyTool::demolish});
-            } catch (...) {
-                m_tools.m_notices.retainError(game::GameNotices::currentException());
             }
         }
 
@@ -853,8 +746,8 @@ namespace demo {
                 return; // This order belongs to a stale or undisplayed world.
             }
 
-            const bool is_wall = order.m_tool == colony::EColonyTool::build_wall;
-            const bool is_lamp = order.m_tool == colony::EColonyTool::build_lamp;
+            const bool is_wall = order.m_action == colony::EBuildAction::wall;
+            const bool is_lamp = order.m_action == colony::EBuildAction::lamp;
             const u32 width = order.m_footprint.m_width, height = order.m_footprint.m_height;
             if (not placed) {
                 const std::error_code error = placed.error();
@@ -907,11 +800,15 @@ namespace demo {
                 return;
             }
             endTerrainGesture_(game::ESessionTerrainInput::release);
-            if (m_tools.m_ui_state.m_tool == colony::EColonyTool::build_wall or
-                m_tools.m_ui_state.m_tool == colony::EColonyTool::build_lamp or
-                m_tools.m_ui_state.m_tool == colony::EColonyTool::demolish) {
-                updateBuildPreview_();
-                commitBuildGesture_();
+            if (m_tools.m_tool.m_build.active() and m_session.driver()) {
+                try {
+                    if (const auto order = m_tools.releaseBuild(
+                            m_session.driver()->worldGeneration(), pickCell_(m_tools.m_tool.m_cursor_client))) {
+                        postSessionDelivery_(*order);
+                    }
+                } catch (...) {
+                    m_tools.m_notices.retainError(game::GameNotices::currentException());
+                }
             }
             clearToolGesture_();
         }
@@ -2007,18 +1904,6 @@ namespace demo {
             const auto &world = m_tools.m_panel_world;
             const bool following = m_tools.m_pan_controller and m_tools.m_pan_controller->getFollowTarget().has_value();
 
-            // Slice 5 preview read-out for the tool strip: only a rect that
-            // would actually commit reports a size - a press outside the
-            // world never produced one, and its stored corners are a
-            // placeholder that would lie about the footprint.
-            const bool preview_rect = m_tools.m_build_preview.m_active and m_tools.m_build_preview.m_reason[0] == '\0';
-            const u32 preview_w = preview_rect
-                                      ? m_tools.m_build_preview.m_max.m_x - m_tools.m_build_preview.m_min.m_x + 1u
-                                      : 0u;
-            const u32 preview_h = preview_rect
-                                      ? m_tools.m_build_preview.m_max.m_y - m_tools.m_build_preview.m_min.m_y + 1u
-                                      : 0u;
-
             const u64 tick_count = world.m_tick;
             const double sim_ms = world.m_sim_ms;
             const u32 requested_hz = m_session.driver()->tickHz() * m_session.driver()->speed() / 2u;
@@ -2157,17 +2042,7 @@ namespace demo {
                         .m_dig_pending_est = dig_pending_est,
                         .m_gpu_validation = IRhiService::get()->isGpuAssistedValidationEnabled(),
                     },
-                .m_preview =
-                    colony::ColonyPreviewView{
-                        .m_active = m_tools.m_build_preview.m_active,
-                        .m_clamped = m_tools.m_build_preview.m_clamped,
-                        .m_width = preview_w,
-                        .m_height = preview_h,
-                        .m_max_edge = colony::kMaxFootprintEdge,
-                        .m_reason = m_tools.m_build_preview.m_reason,
-                        .m_clamped_x = m_tools.m_build_preview.m_clamped_x,
-                        .m_clamped_y = m_tools.m_build_preview.m_clamped_y,
-                    },
+                .m_preview = m_tools.buildPreview(),
                 .m_selected_agent = m_tools.m_selected_agent,
                 .m_hovered_agent = m_tools.m_hovered_agent,
                 .m_following = following,
@@ -2216,8 +2091,8 @@ namespace demo {
             if (map.m_valid) {
                 const auto marks = m_tools.m_ui_feedback.project(
                     map, m_presentation, m_tools.m_ui_presentation.m_agents, m_tools.m_ui_state, m_tools.m_hover,
-                    m_tools.m_build_preview, m_tools.m_selected_agent, m_tools.m_hovered_agent,
-                    logicalMetresPerPixel_(), m_tools.m_tool.m_footprint_anchor.has_value());
+                    m_tools.m_tool.m_build, m_tools.m_selected_agent, m_tools.m_hovered_agent,
+                    logicalMetresPerPixel_());
                 if (not marks) {
                     deferClientFrame();
                 } else {
@@ -3451,9 +3326,9 @@ namespace demo {
                 [](const auto &value) -> std::string_view {
                     using T = std::remove_cvref_t<decltype(value)>;
                     if constexpr (std::is_same_v<T, game::SessionBuildOrder>) {
-                        return value.m_tool == colony::EColonyTool::build_wall   ? "wall order expired"
-                               : value.m_tool == colony::EColonyTool::build_lamp ? "lamp order expired"
-                                                                                 : "demolish order expired";
+                        return value.m_action == colony::EBuildAction::wall   ? "wall order expired"
+                               : value.m_action == colony::EBuildAction::lamp ? "lamp order expired"
+                                                                              : "demolish order expired";
                     } else if constexpr (std::is_same_v<T, game::SessionDigOrder>) {
                         return "dig order expired";
                     } else {
