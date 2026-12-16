@@ -1,8 +1,22 @@
 # PPR engineering campaign · decision record · 2026-12-15
 
+**Closed 2026-12-16 · implementation complete, integrated qualification PARTIAL.**
+Production `61002eeb`, closing record `afc3c312`. The bounded architecture review
+passed. Linux clean Dev/Release builds and 80/80 routine entries passed; GPU
+validation passed 15/16, then the failed settlement entry passed in isolation.
+The unexplained failure remains open. Windows/MSVC and applicable merge gates
+are outstanding. The controlled comparison did not reproduce the historical
+pacing gap. See [final qualification](#final-qualification-and-stop-point)
+before resuming any work. The original plan and interim scores below are history.
+
+Evidence note: the M3 display replay recorded 102 passing cases, but its
+`source_identity` is configure-time `567b3eb6`, not proof of the final binary.
+For delivery, replay with the staged executable hash recorded alongside the
+report. Logs under `out/` are local and are not part of a branch push.
+
 **Approved completion scope · 2026-12-16.** This supersedes broader remaining gameplay and optimization scope below. Retain accepted work, mandatory gates, Astra Medium single-writer ownership and independent review. **M1** finish construction, placement and regression evidence. **M2** address only essential shared tool ownership, capture/release, isolation, world invalidation, continuous strokes, delivery feedback and demonstrated accessibility defects. **M3** remove superseded paths and duplicate decisions across source and receiving owners. **M4** prioritize a controlled, identically matched Lighting Lab comparison of preserved revisions; isolate and correct a reproducible regression or keep it explicitly open. **M5** reuse applicable evidence, run integrated qualification, refresh metrics and surface comparisons against `97488e57`, obtain independent architectural and correctness review and report separate correctness, architecture, performance, platform and validation verdicts. Defer comprehensive secondary UX redesign, speculative optimization and major hotspot rewrites. Record residual debt and stop at completion or documented external blockers.
 
-**Status: approved 2026-12-15; execution underway.** Scope: C, F, K and conditional E, T0–T4 and N0–N4, subject to the gates below. Delete unjustified behavior first, then reduce the decisions, mutable state and dependencies required to change retained behavior. No size quotas. Passing tests cannot close a missing ownership boundary. Paths are checkout-relative.
+**Original scope approved 2026-12-15.** Scope: C, F, K and conditional E, T0–T4 and N0–N4, subject to the gates below. Delete unjustified behavior first, then reduce the decisions, mutable state and dependencies required to change retained behavior. No size quotas. Passing tests cannot close a missing ownership boundary. Paths are checkout-relative.
 
 **History:** `refactor/engineering-simplification` starts at `97488e57`. Only the principal stages campaign-owned changes and makes validated atomic local commits. Keep tests with behavior and separate mechanical moves. Preserve unrelated work. No push, merge or history rewriting. A local checkpoint is not phase acceptance.
 
@@ -239,7 +253,7 @@ DeepSeek Flash Low or High is optional, bounded and read-only: evidence, symbols
 
 **Final independent integrated review (Astra Medium): READY FOR PLAN APPROVAL.** Initial blockers on net simplification, capture settlement and UI-independent tools were resolved in §4 and rechecked by the same reviewer. Sequencing and workload-specific evidence requirements accepted. No remaining planning blocker. This supersedes earlier conditional planning verdicts. User approval received; execution evidence remains outstanding.
 
-**Scorecard:** local correctness and deletion work PARTIAL. Integrated architecture, complexity improvement, performance and validation PENDING. At each phase mark each PASSED/BLOCKED/PARTIAL/PENDING/NOT APPLICABLE; record residuals and next owner. Track deleted vs relocated vs introduced cost across production, fixtures and tools. Scope deltas with `metrics diff` and fresh class/field refs; refresh repository baseline only at milestones (Git-object baseline excludes uncommitted changes). No claim that all dead templates, shader variants, assets, external consumers or platform-only paths are resolved. Escalate new behavior changes, ICE or unsupported design rather than force a workaround.
+**Initial scorecard (historical):** local correctness and deletion work PARTIAL. Integrated architecture, complexity improvement, performance and validation PENDING. At each phase mark each PASSED/BLOCKED/PARTIAL/PENDING/NOT APPLICABLE; record residuals and next owner. Track deleted vs relocated vs introduced cost across production, fixtures and tools. Scope deltas with `metrics diff` and fresh class/field refs; refresh repository baseline only at milestones (Git-object baseline excludes uncommitted changes). No claim that all dead templates, shader variants, assets, external consumers or platform-only paths are resolved. Escalate new behavior changes, ICE or unsupported design rather than force a workaround.
 
 ### Execution record
 
