@@ -534,8 +534,7 @@ namespace demo {
             if (m_tools.m_actions[game::GameTools::kToolCursorAction]) {
                 m_tools.m_actions[game::GameTools::kToolCursorAction]->setConsumeInput(false);
             }
-            m_tools.m_tool.m_owner = game::GameTools::EToolGestureOwner::none;
-            m_tools.m_tool.m_held = false;
+            m_tools.m_tool.m_button.reset();
             m_tools.m_tool.m_build.cancel();
         }
 
@@ -649,13 +648,13 @@ namespace demo {
                     return;
                 }
 
-                const auto build = m_tools.buildAction();
+                const auto build = colony::buildAction(m_tools.m_ui_state.m_tool);
                 const bool simulation_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::push or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::pull or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::spawn or
                                              m_tools.m_ui_state.m_tool == colony::EColonyTool::destroy;
                 const bool armed = (terrain_tool or build or simulation_tool) and
-                                   not m_tools.m_tool.m_held and
+                                   not m_tools.m_tool.m_button and
                                    not m_tools.m_input_error;
                 if (not armed) {
                     return;
@@ -668,8 +667,6 @@ namespace demo {
                     return;
                 }
 
-                m_tools.m_tool.m_held = true;
-                m_tools.m_tool.m_owner = game::GameTools::EToolGestureOwner::world;
                 m_tools.m_tool.m_button = button;
                 m_tools.m_tool.m_world_generation = m_session.driver()->worldGeneration();
                 m_tools
@@ -707,12 +704,9 @@ namespace demo {
                 m_tools.m_tool.m_cursor_client = cursor_absolute;
 
                 // World-origin drags stay world-owned across panels (no UI
-                // re-check here); UI-origin drags never set held, so this gate
+                // re-check here); UI-origin drags never acquire a button, so this gate
                 // also stops them becoming world-owned mid-gesture.
-                const bool track_drag = m_tools.m_tool.m_held and
-                                        m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world and
-                                        not m_tools.m_input_error;
-                if (not track_drag) {
+                if (not m_tools.m_tool.m_button or m_tools.m_input_error) {
                     return;
                 }
 
@@ -746,57 +740,12 @@ namespace demo {
                 return; // This order belongs to a stale or undisplayed world.
             }
 
-            const bool is_wall = order.m_action == colony::EBuildAction::wall;
-            const bool is_lamp = order.m_action == colony::EBuildAction::lamp;
-            const u32 width = order.m_footprint.m_width, height = order.m_footprint.m_height;
-            if (not placed) {
-                const std::error_code error = placed.error();
-                PPR_LOG(
-                    Demo, warning, "build order rejected",
-                    {
-                        {"w", width},
-                        {"h", height},
-                        {"error", error.value()},
-                        {"category", error.category().name()},
-                    });
-                m_tools.m_notices.notice(
-                    is_wall   ? "Wall order rejected"
-                    : is_lamp ? "Lamp order rejected"
-                              : "Demolish order rejected",
-                    error);
-                return;
-            }
-
-            // Success carries no error code: name the rect and whether it
-            // waits on Step/Resume (paused) or progresses on its own.
-            // Progress after this is driver-side; this never polls errands.
-            try {
-                m_tools.m_status_scratch = std::string(
-                                               is_wall   ? "Wall "
-                                               : is_lamp ? "Lamp "
-                                                         : "Demolish ") +
-                                           std::to_string(width) +
-                                           "x" +
-                                           std::to_string(height) +
-                                           (m_session.driver()->paused()
-                                                   ? " queued (paused - Step or Resume to progress)"
-                                                   : " queued - progressing");
-                m_tools.m_ui_state.m_notice.m_text = m_tools.m_status_scratch;
-                m_tools.m_ui_state.m_notice.m_error = std::error_code{};
-                m_tools.m_ui_state.m_notice.m_seconds_left = colony::kNoticeSeconds;
-            } catch (...) {
-                m_tools.m_notices.retainError(game::GameNotices::currentException());
-                m_tools.m_ui_state.m_notice.m_text.clear();
-                m_tools.m_ui_state.m_notice.m_seconds_left = 0.0f;
-            }
+            m_tools.reportBuild(order, placed ? std::error_code{} : placed.error(), m_session.driver()->paused());
         }
 
         void completeToolGesture_(const EMouseButton button) noexcept {
             // An owned release finalizes exactly once; stray releases no-op.
-            const bool owned = m_tools.m_tool.m_held and
-                               m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world and
-                               m_tools.m_tool.m_button == button;
-            if (not owned) {
+            if (m_tools.m_tool.m_button != button) {
                 return;
             }
             endTerrainGesture_(game::ESessionTerrainInput::release);
@@ -984,7 +933,7 @@ namespace demo {
                     .m_key = InputKey::escape,
                     .m_description = "ColonyCancelGesture",
                     .m_label = "Esc",
-                    .m_tip = "Stop following, or cancel the gesture, tool, pin, or Help"},
+                    .m_tip = "Cancel the gesture, stop following, or clear the tool, pin, or Help"},
                 {.m_kind = colony::EColonyIntent::select_tool,
                     .m_arg = static_cast<u32>(colony::EColonyTool::inspect),
                     .m_key = InputKey::i,
@@ -1147,11 +1096,17 @@ namespace demo {
         /// way the old R binding did (sticky, aborting at the next frame's
         /// error check before any further driver use).
         void dispatchIntent_(const colony::ColonyIntent intent) {
-            if (intent.m_kind == colony::EColonyIntent::cancel and
-                m_tools.m_tool.m_terrain and
-                not (m_tools.m_pan_controller and m_tools.m_pan_controller->getFollowTarget())) {
-                cancelToolGesture_();
-                return;
+            if (intent.m_kind == colony::EColonyIntent::cancel) {
+                // A popup can own Escape without taking keyboard capture.
+                if (m_tools.m_ui_state.m_popup_visible_last_frame) {
+                    return;
+                }
+
+                // Consume before a later release in this same input batch can submit.
+                if (m_tools.m_tool.m_button) {
+                    cancelToolGesture_();
+                    return;
+                }
             }
 
             if (m_session.driver()) {
@@ -1242,18 +1197,7 @@ namespace demo {
                     m_tools.m_show_grid = not m_tools.m_show_grid;
                     break;
 
-                case colony::EColonyIntent::cancel:
-                    // While a popup stood open last frame, Esc belongs to it
-                    // (ImGui's NavUpdateCancelRequest closes non-modal
-                    // popups; the modal handles its own). A non-modal popup
-                    // does NOT raise WantCaptureKeyboard (only an active
-                    // widget or a modal does), so without this gate the chain
-                    // would also advance - clearing a pin the player never
-                    // touched - on the very Esc that just dismissed the menu.
-                    if (not m_tools.m_ui_state.m_popup_visible_last_frame) {
-                        cancelIntent_();
-                    }
-                    break;
+                case colony::EColonyIntent::cancel: cancelIntent_(); break;
 
                 case colony::EColonyIntent::focus_selection:
                     // Two-step from a colonist row's Focus button: the
@@ -1369,7 +1313,7 @@ namespace demo {
                 .m_cursor = m_tools.m_tool.m_cursor_client,
                 .m_stroke = m_tools.m_tool.m_terrain ? std::optional{m_tools.m_tool.m_terrain->m_stroke} : std::nullopt,
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
-                .m_held = m_tools.m_tool.m_held,
+                .m_held = m_tools.m_tool.m_button.has_value(),
                 .m_driver_ready = m_session.driverReady(),
                 .m_world_frame_presented = m_world.visible(),
                 .m_workshop_open = m_world.m_workshop_open,
@@ -1519,7 +1463,7 @@ namespace demo {
                 m_tools.m_ui_state.m_terrain_tool = tool;
             }
 
-            if (m_tools.m_tool.m_held) {
+            if (m_tools.m_tool.m_button) {
                 cancelToolGesture_();
             }
 
@@ -1540,35 +1484,23 @@ namespace demo {
                 case colony::EColonyTool::terrain_delete: m_tools.setStatus("Terrain: Delete"); break;
                 case colony::EColonyTool::terrain_heat: m_tools.setStatus("Terrain: Heat"); break;
                 case colony::EColonyTool::build_wall:
-                    m_tools.setStatus("Wall: press and drag a rect, release to order.");
-                    break;
                 case colony::EColonyTool::build_lamp:
-                    m_tools.setStatus("Lamp: click or drag a rect, release to order.");
-                    break;
-                case colony::EColonyTool::demolish:
-                    m_tools.setStatus("Demolish: press and drag a rect, release to order.");
-                    break;
+                case colony::EColonyTool::demolish: m_tools.setStatus("Click or drag to queue. Esc cancels."); break;
                 case colony::EColonyTool::none: m_tools.setStatus("Select a tool from the rail."); break;
                 case colony::EColonyTool::inspect:
                 default: m_tools.setStatus("Inspect: click a cell to pin it in the Inspector."); break;
             }
         }
 
-        /// Esc chain - one honest action per press: stop follow first
-        /// (hands the camera back before touching tools or selection),
-        /// then a held world gesture, an active non-Inspect tool, the cell
-        /// pin, the agent selection, Help, the Inspect tool, and otherwise
-        /// no transient state.
+        /// A held gesture must not commit on release after Escape.
         void cancelIntent_() noexcept {
-            if (m_tools.m_pan_controller and m_tools.m_pan_controller->getFollowTarget().has_value()) {
-                m_tools.stopFollow();
+            if (m_tools.m_tool.m_button) {
+                cancelToolGesture_();
                 return;
             }
 
-            const bool holding_world = m_tools.m_tool.m_held and
-                                       m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world;
-            if (holding_world) {
-                cancelToolGesture_();
+            if (m_tools.m_pan_controller and m_tools.m_pan_controller->getFollowTarget().has_value()) {
+                m_tools.stopFollow();
                 return;
             }
 
@@ -1691,10 +1623,8 @@ namespace demo {
             // never mirrors a marker the pointer is no longer on.
             m_tools.m_hovered_agent.reset();
 
-            const bool world_drag = m_tools.m_tool.m_held and
-                                    m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world;
             const safe_ptr<IUIService> ui = getServices().tryGet<IUIService>();
-            m_tools.m_hover.m_over_ui = not world_drag and ui and ui->hasMouseCaptureUnlessPopupClose();
+            m_tools.m_hover.m_over_ui = not m_tools.m_tool.m_button and ui and ui->hasMouseCaptureUnlessPopupClose();
             if (m_tools.m_hover.m_over_ui) {
                 m_tools.m_hover.m_reason = "pointer over the panel";
                 return;
@@ -1801,22 +1731,6 @@ namespace demo {
                     m_tools.m_ui_state.m_terrain.m_material = m_tools.m_ui_terrain_materials.empty()
                                                                   ? std::string_view{}
                                                                   : m_tools.m_ui_terrain_materials.front().m_key;
-                }
-            }
-        }
-
-        /// Per-frame UI observation: the bounded notice countdown plus
-        /// honest inter-frame timing (dt between update() calls) for the
-        /// Performance section - never GPU time, labelled as such there.
-        /// A notice keeps its remaining time while the tool panel is hidden,
-        /// so it is still available (and dismissible) when the panel opens.
-        void advanceNotice_(const TimeSpan dt) noexcept {
-            const float seconds = std::chrono::duration<float>(dt).count();
-            if (colony::colonyContextPanelVisible(m_tools.m_ui_state) and
-                m_tools.m_ui_state.m_notice.m_seconds_left > 0.0f) {
-                m_tools.m_ui_state.m_notice.m_seconds_left -= seconds;
-                if (m_tools.m_ui_state.m_notice.m_seconds_left < 0.0f) {
-                    m_tools.m_ui_state.m_notice.m_seconds_left = 0.0f;
                 }
             }
         }
@@ -3322,21 +3236,14 @@ namespace demo {
         /// ran out. Like a one-shot rejection this stays a visible outcome: one
         /// warning and one bounded notice name the tool, and nothing is retained.
         void reportExpiredToolOrder_(const game::SessionToolOrder &order) noexcept {
-            const std::string_view label = std::visit(
-                [](const auto &value) -> std::string_view {
-                    using T = std::remove_cvref_t<decltype(value)>;
-                    if constexpr (std::is_same_v<T, game::SessionBuildOrder>) {
-                        return value.m_action == colony::EBuildAction::wall   ? "wall order expired"
-                               : value.m_action == colony::EBuildAction::lamp ? "lamp order expired"
-                                                                              : "demolish order expired";
-                    } else if constexpr (std::is_same_v<T, game::SessionDigOrder>) {
-                        return "dig order expired";
-                    } else {
-                        return "particle stroke expired";
-                    }
-                },
-                order);
+            if (const auto *build = std::get_if<game::SessionBuildOrder>(&order)) {
+                m_tools.reportBuild(*build, std::make_error_code(std::errc::timed_out), false);
+                return;
+            }
 
+            const std::string_view label = std::holds_alternative<game::SessionDigOrder>(order)
+                                               ? "dig order expired"
+                                               : "particle stroke expired";
             PPR_LOG(Demo, warning, "tool order retry expired", {{"tool", label}});
             m_tools.m_notices.notice(label, std::make_error_code(std::errc::timed_out));
         }
@@ -3651,8 +3558,7 @@ namespace demo {
             const bool radial_tool = m_tools.m_ui_state.m_tool == colony::EColonyTool::push or
                                      m_tools.m_ui_state.m_tool == colony::EColonyTool::pull;
             if (radial_tool and
-                m_tools.m_tool.m_held and
-                m_tools.m_tool.m_owner == game::GameTools::EToolGestureOwner::world and
+                m_tools.m_tool.m_button and
                 m_tools.m_tool.m_world_generation == m_session.driver()->worldGeneration() and
                 m_world.playable()) {
                 if (const auto cell = pickCell_(m_tools.m_tool.m_cursor_client)) {
@@ -3817,7 +3723,7 @@ namespace demo {
 
             // Notices use client time. Frame statistics use successful surface returns.
             tick_phase.emplace(m_observation_clock, tick_phases[0]);
-            advanceNotice_(dt);
+            m_tools.m_ui_state.m_notice.advance(dt);
             tick_phase.reset();
 
             // Phase: selection/input. Validate the agent key and refresh an

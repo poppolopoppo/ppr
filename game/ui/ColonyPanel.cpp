@@ -548,24 +548,6 @@ namespace pP::colony {
                 return;
             }
 
-            if (state.m_notice.visible()) {
-                ImGui::SeparatorText(toolName(state.m_tool));
-                const bool failed = static_cast<bool>(state.m_notice.m_error);
-                ImGui::PushStyleColor(ImGuiCol_Text, failed ? kRed : kGreen);
-                ImGui::TextWrapped("%s%s", failed ? "" : "[ok] ", state.m_notice.m_text.c_str());
-                ImGui::PopStyleColor();
-                if (failed) {
-                    ImGui::TextDisabled(
-                        "%s #%d", state.m_notice.m_error.category().name(), state.m_notice.m_error.value());
-                }
-
-                if (ImGui::SmallButton("Dismiss")) {
-                    intent = ColonyIntent{.m_kind = EColonyIntent::dismiss_notice};
-                }
-
-                return;
-            }
-
             if (state.m_tool == EColonyTool::inspect or state.m_tool == EColonyTool::none) {
                 return;
             }
@@ -616,16 +598,7 @@ namespace pP::colony {
                 }
             }
 
-            if (view.m_preview.m_active) {
-                const auto &preview = view.m_preview;
-                if (preview.m_reason[0] != '\0') {
-                    ImGui::TextWrapped("Will not commit: %s", preview.m_reason);
-                } else {
-                    ImGui::Text(
-                        "Footprint %u × %u%s", preview.m_width, preview.m_height,
-                        preview.m_clamped ? " · clamped" : "");
-                }
-            } else if (colony.m_has_hover) {
+            if (colony.m_has_hover) {
                 drawCellLine(colony.m_hover);
             }
         }
@@ -1355,9 +1328,7 @@ namespace pP::colony {
             }
             shortcutTip(shortcuts, EColonyIntent::find_next, 0u);
 
-            // Stop following: shown only while the camera actually follows,
-            // and it dispatches the same cancel Esc uses - which stops a
-            // follow first, so the label says exactly what the press does.
+            // A held edit owns Escape until release or cancellation.
             if (view.m_following) {
                 tools.place(framedWidth("Stop following"));
                 if (ImGui::Button("Stop following")) {
@@ -1689,14 +1660,97 @@ namespace pP::colony {
         }
 
         // ------------------------------------------------------------------
-        // independent information windows and supported tool rail
+        // Construction and action feedback
         // ------------------------------------------------------------------
 
-        /// The Colony/Tool context window exists only while a tool is selected.
-        /// Inspect without the management view is represented by its cursor
-        /// read-out instead. Notices are rendered here when it is open but
-        /// never make it visible. Closing it also clears the selected tool, so
-        /// the close control, rail deselect and Esc all return to no tool.
+        void drawBuildContext_(
+            const ColonyPresentation &colony, const ColonyPreviewView &preview, const EColonyTool tool,
+            std::optional<ColonyIntent> &intent, const bool compact) {
+            const auto select = [&](const char *label, const EColonyTool choice) {
+                if (ImGui::RadioButton(label, choice == tool)) {
+                    intent = ColonyIntent{.m_arg = static_cast<u32>(choice), .m_kind = EColonyIntent::select_tool};
+                }
+
+                ImGui::SetItemTooltip("%s", gestureText(choice));
+            };
+
+            if (not compact or not preview.m_active) {
+                select("Wall", EColonyTool::build_wall);
+                ImGui::SameLine();
+                select("Lamp", EColonyTool::build_lamp);
+                ImGui::SameLine();
+                select("Demolish", EColonyTool::demolish);
+                if (compact) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("X##close_build")) {
+                        intent = ColonyIntent{
+                            .m_arg = static_cast<u32>(EColonyTool::none), .m_kind = EColonyIntent::select_tool};
+                    }
+
+                    return;
+                }
+            }
+
+            if (preview.m_active) {
+                if (preview.m_reason[0] != '\0') {
+                    ImGui::TextColored(kAmber, "%s", preview.m_reason);
+                    return;
+                }
+
+                ImGui::Text("Release to queue %u × %u", preview.m_width, preview.m_height);
+                if (preview.m_clamped_x or preview.m_clamped_y) {
+                    ImGui::TextColored(
+                        kAmber, "Clipped to %u cells on %s", kMaxFootprintEdge,
+                        preview.m_clamped_x and preview.m_clamped_y ? "both axes"
+                        : preview.m_clamped_x                       ? "X"
+                                                                    : "Y");
+                }
+            } else {
+                ImGui::TextUnformatted(
+                    tool == EColonyTool::demolish ? "Drag to remove cells. Esc cancels."
+                                                  : "Click or drag to queue. Esc cancels.");
+                if (colony.m_has_hover) {
+                    drawCellLine(colony.m_hover);
+                }
+            }
+        }
+
+        void drawNotice_(
+            const ColonyNotice &notice, std::optional<ColonyIntent> &intent, const float rail,
+            ColonyToolChrome &chrome) {
+            if (not notice.visible()) {
+                return;
+            }
+
+            const auto size = ImGui::GetIO().DisplaySize;
+            const float fs = ImGui::GetFontSize();
+            const float width = std::min(fs * 31.0f, std::max(1.0f, size.x - rail - fs));
+            ImGui::SetNextWindowPos({size.x - fs * 0.5f, size.y - fs * 0.5f}, ImGuiCond_Always, {1.0f, 1.0f});
+            ImGui::SetNextWindowSize({width, 0.0f});
+            ImGui::SetNextWindowBgAlpha(0.96f);
+            if (ImGui::Begin("##action_result", nullptr, kChromeFlags | ImGuiWindowFlags_AlwaysAutoResize)) {
+                chrome = currentToolChrome_();
+                ImGui::TextColored(notice.m_error ? kRed : kGreen, "%s", notice.m_error ? "Not applied" : "Result");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Dismiss")) {
+                    intent = ColonyIntent{.m_kind = EColonyIntent::dismiss_notice};
+                }
+
+                if (notice.m_error) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s #%d", notice.m_error.category().name(), notice.m_error.value());
+                }
+
+                ImGui::TextWrapped("%s", notice.m_text.c_str());
+            }
+
+            ImGui::End();
+        }
+
+        // ------------------------------------------------------------------
+        // Selected tool and colony management
+        // ------------------------------------------------------------------
+
         void drawColonySummary_(
             const ColonyPresentation &colony, const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts,
             ColonyUiState &state, std::optional<ColonyIntent> &intent, const float top, const float rail,
@@ -1706,18 +1760,35 @@ namespace pP::colony {
             }
 
             const bool management = state.m_tool == EColonyTool::inspect and state.m_colony_open;
+            const bool building = buildAction(state.m_tool).has_value();
             const auto &io = ImGui::GetIO();
             const float fs = ImGui::GetFontSize();
             const float width = std::min(fs * 22.0f, std::max(fs * 8.0f, io.DisplaySize.x - rail - fs));
             const float maximum_height = std::max(1.0f, io.DisplaySize.y - top - fs);
-            ImGui::SetNextWindowPos(ImVec2{rail + fs * 0.5f, top + fs * 0.5f}, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize(ImVec2{width, maximum_height * 0.75f}, ImGuiCond_FirstUseEver);
+            const bool compact = building and maximum_height < fs * 20.0f;
+            const auto condition = building ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+            ImGui::SetNextWindowPos({rail + fs * 0.5f, compact ? top : top + fs * 0.5f}, condition);
+            ImGui::SetNextWindowSize({width, building ? 0.0f : maximum_height * 0.75f}, condition);
             ImGui::SetNextWindowSizeConstraints(
-                ImVec2{fs * 12.0f, fs * 8.0f}, ImVec2{io.DisplaySize.x, maximum_height});
-            const auto flags = ImGuiWindowFlags_NoFocusOnAppearing |
-                               ImGuiWindowFlags_NoCollapse |
-                               ImGuiWindowFlags_NoDocking;
-            const char *const title = management                    ? "Colony###colony_summary"
+                ImVec2{fs * 12.0f, building ? 0.0f : fs * 8.0f}, ImVec2{io.DisplaySize.x, maximum_height});
+
+            ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing |
+                                     ImGuiWindowFlags_NoCollapse |
+                                     ImGuiWindowFlags_NoDocking;
+            if (building) {
+                flags |= ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_AlwaysAutoResize;
+            }
+
+            if (compact) {
+                flags |= ImGuiWindowFlags_NoTitleBar;
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{fs * 0.5f, fs * 0.15f});
+            }
+
+            const char *const title = building                      ? "Build###build_context"
+                                      : management                  ? "Colony###colony_summary"
                                       : isTerrainTool(state.m_tool) ? "Terrain###colony_summary"
                                                                     : "Tool context###colony_summary";
             ImGui::SetNextWindowBgAlpha(ui::theme::kFloatingPanelAlpha);
@@ -1727,8 +1798,14 @@ namespace pP::colony {
             bool panel_open = true;
             const bool visible = ImGui::Begin(title, &panel_open, flags);
             title_font.close();
+            if (compact) {
+                ImGui::PopStyleVar();
+            }
+
             chrome = currentToolChrome_();
-            if (visible) {
+            if (visible and building) {
+                drawBuildContext_(colony, view.m_preview, state.m_tool, intent, compact);
+            } else if (visible) {
                 drawToolFeedback_(colony, view, state, intent);
                 if (management) {
                     drawColonySection_(colony, view, shortcuts, state, intent);
@@ -2065,7 +2142,8 @@ namespace pP::colony {
 
             ImGui::End();
             ImGui::PopStyleVar();
-            return width;
+            // ImGui can enlarge a narrow rail to its scaled window minimum.
+            return chrome.m_max.x;
         }
 
         /// Reopenable help window: every key row comes from the binding
@@ -2256,8 +2334,21 @@ namespace pP::colony {
     } // namespace
 
     // ------------------------------------------------------------------
-    // panel visibility
+    // action feedback and panel visibility
     // ------------------------------------------------------------------
+
+    void ColonyNotice::advance(const TimeSpan dt) noexcept {
+        m_seconds_left = std::max(0.0f, m_seconds_left - std::chrono::duration<float>(dt).count());
+    }
+
+    std::optional<EBuildAction> buildAction(const EColonyTool tool) noexcept {
+        switch (tool) {
+            case EColonyTool::build_wall: return EBuildAction::wall;
+            case EColonyTool::build_lamp: return EBuildAction::lamp;
+            case EColonyTool::demolish: return EBuildAction::demolish;
+            default: return std::nullopt;
+        }
+    }
 
     bool colonyContextPanelVisible(const ColonyUiState &state) noexcept {
         if (state.m_tool == EColonyTool::none) {
@@ -2286,6 +2377,7 @@ namespace pP::colony {
         drawPerformanceWindow_(view, state, bar_height, intent);
         drawHelpWindow_(shortcuts, state, intent);
         drawDisplayWindow_(display, state, intent);
+        drawNotice_(state.m_notice, intent, rail_width, frame.m_tool_chrome[2]);
         // Drawn last so the cursor read-out stays on top of the other panels;
         // it is input-transparent, so stacking above them costs no interaction.
         drawInspectorWindow_(colony, view, state);
@@ -2303,6 +2395,7 @@ namespace pP::colony {
         // itself and the regenerate modal handles its own Escape in
         // drawTopBar_; no cancel intent is emitted there.
         if (not popup_open and
+            not state.m_popup_visible_last_frame and
             not intent.has_value() and
             ImGui::GetIO().WantCaptureKeyboard and
             ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {

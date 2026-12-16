@@ -422,27 +422,16 @@ namespace pP::game {
     // Tool gestures, inspection and selection
     // ------------------------------------------------------------------
 
-    std::optional<colony::EBuildAction> GameTools::buildAction() const noexcept {
-        switch (m_ui_state.m_tool) {
-            case colony::EColonyTool::build_wall: return colony::EBuildAction::wall;
-            case colony::EColonyTool::build_lamp: return colony::EBuildAction::lamp;
-            case colony::EColonyTool::demolish: return colony::EBuildAction::demolish;
-            default: return std::nullopt;
-        }
-    }
-
     colony::ColonyPreviewView GameTools::buildPreview() const noexcept {
         const auto &build = m_tool.m_build;
         const auto &rect = build.footprint();
         return {
-            .m_active = build.active(),
-            .m_clamped = build.clampedX() or build.clampedY(),
-            .m_width = build.inside() ? rect.m_width : 0u,
-            .m_height = build.inside() ? rect.m_height : 0u,
-            .m_max_edge = colony::kMaxFootprintEdge,
             .m_reason = not build.active() or build.inside() ? ""
                         : not build.anchored()               ? "Start inside the world."
                                                              : "Move back into the world before releasing.",
+            .m_width = build.inside() ? rect.m_width : 0u,
+            .m_height = build.inside() ? rect.m_height : 0u,
+            .m_active = build.active(),
             .m_clamped_x = build.clampedX(),
             .m_clamped_y = build.clampedY()};
     }
@@ -456,6 +445,30 @@ namespace pP::game {
         }
 
         return build.release(world);
+    }
+
+    void GameTools::reportBuild(
+        const colony::BuildOrder &order, const std::error_code error, const bool paused) noexcept {
+        const auto action = order.m_action == colony::EBuildAction::wall   ? "Wall"
+                            : order.m_action == colony::EBuildAction::lamp ? "Lamp"
+                                                                           : "Demolish";
+        const auto &rect = order.m_footprint;
+        const char *result = paused ? "queued. Step or Resume to start." : "queued.";
+        if (error == std::errc::file_exists) {
+            result = "blocked. Choose empty cells or clear the area.";
+        } else if (error == std::errc::timed_out) {
+            result = "expired. Wait for the area to clear and retry.";
+        } else if (error == std::errc::no_such_file_or_directory or error == std::errc::permission_denied) {
+            result = "unavailable in this world. Choose another tool.";
+        } else if (error) {
+            result = "rejected. Check the target and try again.";
+        }
+
+        try {
+            m_notices.notice(std::format("{} {}×{} {}", action, rect.m_width, rect.m_height, result), error);
+        } catch (...) {
+            m_notices.retainError(GameNotices::currentException());
+        }
     }
 
     void GameTools::setStatus(const char *const text) noexcept {

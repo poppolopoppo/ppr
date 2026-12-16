@@ -688,6 +688,10 @@ namespace pP::game::tests::detail::presentation {
         std::ignore = frame();
         PPR_TEST_ASSERT(not active("Colony###colony_summary") and not active("Tool context###colony_summary"));
         PPR_TEST_ASSERT(state.m_notice.visible());
+        PPR_TEST_ASSERT(active("##action_result"));
+        state.m_notice.advance(std::chrono::seconds{7});
+        std::ignore = frame();
+        PPR_TEST_ASSERT(not state.m_notice.visible() and not active("##action_result"));
 
         // Inspect alone uses its cursor read-out; the management view is the
         // explicit Menu > Colony destination.
@@ -1026,6 +1030,43 @@ namespace pP::game::tests::detail::presentation {
         // lamp is active and pressing it reopens the menu instead of toggling
         // the lamp off.
         state.m_tool = colony::EColonyTool::build_lamp;
+        std::ignore = frame();
+        auto *const construction = ImGui::FindWindowByName("Build###build_context");
+        PPR_TEST_ASSERT(construction and construction->Active);
+        const auto demolish = click(itemCenter(construction, construction->GetID("Demolish")));
+        PPR_TEST_ASSERT(demolish.m_intent and demolish.m_intent->m_kind == colony::EColonyIntent::select_tool);
+        PPR_TEST_ASSERT(demolish.m_intent->m_arg == static_cast<u32>(colony::EColonyTool::demolish));
+
+        io.DisplaySize = {480.0f, 320.0f};
+        const auto min_size = ImGui::GetStyle().WindowMinSize;
+        ImGui::GetStyle().WindowMinSize = {48.0f, 48.0f};
+        const auto compact = frame();
+        std::ignore = frame();
+        PPR_TEST_ASSERT(construction->Pos.x >= rail->Pos.x + rail->Size.x);
+        PPR_TEST_ASSERT(construction->Pos.y >= compact.m_chrome_top);
+        PPR_TEST_ASSERT(construction->Pos.x + construction->Size.x <= io.DisplaySize.x);
+        PPR_TEST_ASSERT(construction->Pos.y + construction->Size.y < io.DisplaySize.y * 0.5f);
+
+        state.m_notice.m_text = "Wall blocked. Choose empty cells.";
+        state.m_notice.m_error = std::make_error_code(std::errc::file_exists);
+        state.m_notice.m_seconds_left = colony::kNoticeSeconds;
+        view.m_preview = {.m_width = 4u, .m_height = 2u, .m_active = true};
+        std::ignore = frame();
+        std::ignore = frame();
+        auto *const result = ImGui::FindWindowByName("##action_result");
+        PPR_TEST_ASSERT(result and result->Active and construction->Active);
+        PPR_TEST_ASSERT(result->Pos.x >= rail->Pos.x + rail->Size.x);
+        PPR_TEST_ASSERT(result->Pos.y >= construction->Pos.y + construction->Size.y);
+
+        const auto dismiss = itemCenter(result, result->GetID("Dismiss"));
+        const auto feedback = click(dismiss);
+        PPR_TEST_ASSERT(feedback.m_tool_chrome[2].contains(float2{dismiss.x, dismiss.y}));
+        PPR_TEST_ASSERT(feedback.m_intent and feedback.m_intent->m_kind == colony::EColonyIntent::dismiss_notice);
+        state.m_notice = {};
+        view.m_preview = {};
+        ImGui::GetStyle().WindowMinSize = min_size;
+
+        io.DisplaySize = {1280.0f, 720.0f};
         std::ignore = frame();
         const auto build_again = click(itemCenter(rail, rail->GetID("###tool2")));
         PPR_TEST_ASSERT(

@@ -87,19 +87,13 @@ export namespace pP::game {
         static constexpr std::size_t kToolCursorAction = kColonyKeyActions + 1u;
         static constexpr std::size_t kToolSecondaryAction = kColonyKeyActions + 2u;
 
-        enum class EToolGestureOwner : u8 {
-            none = 0,
-            world,
-        };
-
         struct ToolGesture {
             std::optional<colony::TerrainStrokeCommand> m_terrain{};
             colony::BuildGesture m_build{};
             u64 m_world_generation{};
             float2 m_cursor_client{zero_v};
-            EMouseButton m_button{EMouseButton::left};
-            EToolGestureOwner m_owner{EToolGestureOwner::none};
-            bool m_held{false};
+            // Only a world press acquires a button. Its matching release consumes it.
+            std::optional<EMouseButton> m_button{};
             bool m_terrain_continuous{};
         };
 
@@ -122,7 +116,7 @@ export namespace pP::game {
         std::array<std::unique_ptr<InputAction>, 4u> m_control_actions{};
         std::array<colony::ColonyShortcut, kColonyKeyActions> m_shortcut_rows{};
         game::ui::ChromeBounds m_ui_chrome{};
-        std::array<colony::ColonyToolChrome, 2u> m_terrain_chrome{};
+        decltype(colony::ColonyUiFrame::m_tool_chrome) m_terrain_chrome{};
         ToolGesture m_tool{};
         u64 m_next_terrain_stroke{}, m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
         colony::ColonyPresentation m_ui_presentation{};
@@ -143,10 +137,10 @@ export namespace pP::game {
         bool m_show_highlight{true};
         bool m_show_grid{false};
 
-        [[nodiscard]] std::optional<colony::EBuildAction> buildAction() const noexcept;
         [[nodiscard]] colony::ColonyPreviewView buildPreview() const noexcept;
         [[nodiscard]] std::optional<colony::BuildOrder> releaseBuild(
             u64 world, std::optional<sim::GlobalCellPos> cell) noexcept;
+        void reportBuild(const colony::BuildOrder &order, std::error_code error, bool paused) noexcept;
         void setStatus(const char *const text) noexcept;
         void postNotice(const char *const text, const std::errc error) noexcept;
         [[nodiscard]] std::optional<colony::AgentSummary> findAgent(

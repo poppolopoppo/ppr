@@ -8,6 +8,7 @@ import engine.core;
 import engine.math;
 import engine.sim;
 import game.colony.agents;
+import game.colony.buildings;
 import game.colony.tools;
 import game.colony.metric;
 import game.config;
@@ -53,6 +54,8 @@ export namespace pP::colony {
         terrain_heat,
     };
 
+    [[nodiscard]] std::optional<EBuildAction> buildAction(EColonyTool tool) noexcept;
+
     [[nodiscard]] constexpr bool isTerrainTool(const EColonyTool tool) noexcept {
         return tool == EColonyTool::terrain_add or
                tool == EColonyTool::terrain_delete or
@@ -80,7 +83,7 @@ export namespace pP::colony {
         select_tool, // m_arg = EColonyTool
         toggle_edit_highlight, // H: flip the edit-chunk highlight
         toggle_grid_overlay, // V: flip the chunk grid overlay (flag only; the debug submission draws it)
-        cancel, // Esc chain: follow, held gesture, tool, pin, help
+        cancel, // Esc chain: held gesture, follow, tool, pin, help
         focus_selection, // jump to the selection and follow it (no argument)
         find_next, // F: select the next colonist in stable-key order
         toggle_performance, // F3: toggle only the independent Performance window
@@ -128,18 +131,16 @@ export namespace pP::colony {
         const char *m_tip{}; // "Pause or resume the simulation"
     };
 
-    /// How long a posted notice stays in the tool context (seconds).
+    /// How long a posted notice stays visible (seconds).
     inline constexpr float kNoticeSeconds = 6.0f;
 
-    /// Bounded, short-lived, dismissible status notice. Its countdown runs
-    /// only while the tool context panel is open, so a notice raised with no
-    /// tool selected is retained for the next open. Keeps the originating
-    /// error code for the muted suffix; never routes through the per-frame
-    /// frame-message channel (which is cleared every frame).
+    /// Dismissible action result, independent of the currently selected tool.
     struct ColonyNotice final {
         std::string m_text{};
         std::error_code m_error{};
         float m_seconds_left{};
+
+        void advance(TimeSpan dt) noexcept;
 
         [[nodiscard]] bool visible() const noexcept {
             return m_seconds_left > 0.0f and not m_text.empty();
@@ -335,22 +336,12 @@ export namespace pP::colony {
         bool m_gpu_validation{false};
     };
 
-    /// Slice 5 footprint preview read-out for the tool strip: one live
-    /// snapshot the caller assembles while a build_wall/demolish press is
-    /// held. `m_reason` is the caller's own stable string literal ("" while
-    /// the rect would commit on release), so the panel reports it verbatim
-    /// and never owns it; width/height are inclusive cells and mean nothing
-    /// while the preview is inactive or the reason is set.
+    /// Advisory dimensions in cells. A nonempty reason prevents release.
     struct ColonyPreviewView final {
-        bool m_active{};
-        bool m_clamped{};
+        const char *m_reason{""};
         u32 m_width{};
         u32 m_height{};
-        u32 m_max_edge{}; // footprint cap, for the strip's "max N"/"Clamped"
-        const char *m_reason{""};
-        // Per-axis clamp flags beside m_clamped (trailing fields only, so
-        // the aggregate order above is untouched): m_clamped stays the OR
-        // of the two for existing readers.
+        bool m_active{};
         bool m_clamped_x{false};
         bool m_clamped_y{false};
     };
@@ -522,7 +513,7 @@ export namespace pP::colony {
     /// native input capture and cover background feedback with opaque surfaces.
     struct ColonyUiFrame final {
         std::optional<ColonyIntent> m_intent{};
-        std::array<ColonyToolChrome, 2u> m_tool_chrome{};
+        std::array<ColonyToolChrome, 3u> m_tool_chrome{};
         float m_chrome_top{};
         float m_chrome_bottom{};
         float m_chrome_right{};
