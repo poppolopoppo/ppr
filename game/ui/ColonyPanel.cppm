@@ -138,6 +138,7 @@ export namespace pP::colony {
     struct ColonyNotice final {
         std::string m_text{};
         std::error_code m_error{};
+        u64 m_pending_world{}, m_pending_interaction{};
         float m_seconds_left{};
 
         void advance(TimeSpan dt) noexcept;

@@ -46,7 +46,10 @@ namespace pP::game {
     void GameNotices::notice(const std::string_view text, const std::error_code error) noexcept {
         // A rejected user action leaves the game usable. Operational failures
         // that prevent further updates are retained explicitly by the caller.
-        m_ui_state.m_notice.m_error = error;
+        auto &notice = m_ui_state.m_notice;
+        notice.m_pending_world = 0u;
+        notice.m_pending_interaction = 0u;
+        notice.m_error = error;
         if (error) {
             try {
                 PPR_LOG(
@@ -62,12 +65,11 @@ namespace pP::game {
             }
         }
         try {
-            m_ui_state.m_notice.m_text = text;
-            m_ui_state.m_notice.m_seconds_left = colony::kNoticeSeconds;
+            notice.m_text = text;
+            notice.m_seconds_left = colony::kNoticeSeconds;
         } catch (...) {
             retainError(currentException());
-            m_ui_state.m_notice.m_text.clear();
-            m_ui_state.m_notice.m_seconds_left = 0.0f;
+            notice = {};
         }
     }
 

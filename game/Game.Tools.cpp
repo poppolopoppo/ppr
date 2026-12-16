@@ -436,6 +436,16 @@ namespace pP::game {
             .m_clamped_y = build.clampedY()};
     }
 
+    [[nodiscard]] static const char *buildLabel_(const colony::EBuildAction action) noexcept {
+        switch (action) {
+            case colony::EBuildAction::wall: return "Wall";
+            case colony::EBuildAction::lamp: return "Lamp";
+            case colony::EBuildAction::demolish: return "Demolish";
+        }
+
+        std::unreachable();
+    }
+
     std::optional<colony::BuildOrder> GameTools::releaseBuild(
         const u64 world, const std::optional<sim::GlobalCellPos> cell) noexcept {
         auto &build = m_tool.m_build;
@@ -444,14 +454,32 @@ namespace pP::game {
             postNotice(buildPreview().m_reason, std::errc::invalid_argument);
         }
 
-        return build.release(world);
+        auto order = build.release(world);
+        if (order) {
+            order->m_interaction = ++m_next_build_interaction;
+            m_notices.notice(buildLabel_(order->m_action), {});
+            m_ui_state.m_notice.m_pending_world = world;
+            m_ui_state.m_notice.m_pending_interaction = order->m_interaction;
+        }
+
+        return order;
     }
 
     void GameTools::reportBuild(
-        const colony::BuildOrder &order, const std::error_code error, const bool paused) noexcept {
-        const auto action = order.m_action == colony::EBuildAction::wall   ? "Wall"
-                            : order.m_action == colony::EBuildAction::lamp ? "Lamp"
-                                                                           : "Demolish";
+        const colony::BuildOrder &order, const u64 displayed_world, const std::error_code error,
+        const bool paused) noexcept {
+        auto &notice = m_ui_state.m_notice;
+        if (order.m_interaction == 0u or
+            order.m_interaction != notice.m_pending_interaction or
+            order.m_world != notice.m_pending_world) {
+            return;
+        }
+
+        if (displayed_world == 0u or displayed_world != order.m_world or error == std::errc::operation_canceled) {
+            notice = {};
+            return;
+        }
+
         const auto &rect = order.m_footprint;
         const char *result = paused ? "queued. Step or Resume to start." : "queued.";
         if (error == std::errc::file_exists) {
@@ -465,7 +493,8 @@ namespace pP::game {
         }
 
         try {
-            m_notices.notice(std::format("{} {}×{} {}", action, rect.m_width, rect.m_height, result), error);
+            m_notices.notice(
+                std::format("{} {}×{} {}", buildLabel_(order.m_action), rect.m_width, rect.m_height, result), error);
         } catch (...) {
             m_notices.retainError(GameNotices::currentException());
         }

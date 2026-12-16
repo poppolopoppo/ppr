@@ -46,6 +46,8 @@ export namespace pP::colony {
         u64 m_world{};
         Footprint m_footprint{};
         EBuildAction m_action{};
+        // Assigned once on delivery. Repeated placements can have identical footprints.
+        u64 m_interaction{};
 
         [[nodiscard]] constexpr bool operator==(const BuildOrder &) const noexcept = default;
     };

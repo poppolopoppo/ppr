@@ -724,12 +724,17 @@ namespace demo {
             }
         }
 
+        [[nodiscard]] u64 displayedToolWorld_() const noexcept {
+            return m_session.driverReady() ? m_world.displayedGeneration(*m_session.driver()) : 0u;
+        }
+
         void applyBuildOrder_(const game::SessionBuildOrder &order, const TimePoint now) {
-            if (not m_session.driverReady()) {
+            const auto displayed_world = displayedToolWorld_();
+            if (not displayed_world) {
+                m_tools.reportBuild(order, displayed_world, std::make_error_code(std::errc::operation_canceled));
                 return;
             }
 
-            const auto displayed_world = m_world.displayedGeneration(*m_session.driver());
             const auto placed = game::applySessionBuildOrder(*m_session.driver(), order, displayed_world);
             if (not placed and placed.error() == std::errc::device_or_resource_busy) {
                 deferSessionTool_(order, now);
@@ -737,10 +742,12 @@ namespace demo {
             }
 
             if (placed and not placed->has_value()) {
-                return; // This order belongs to a stale or undisplayed world.
+                m_tools.reportBuild(order, displayed_world, std::make_error_code(std::errc::operation_canceled));
+                return;
             }
 
-            m_tools.reportBuild(order, placed ? std::error_code{} : placed.error(), m_session.driver()->paused());
+            m_tools.reportBuild(
+                order, displayed_world, placed ? std::error_code{} : placed.error(), m_session.driver()->paused());
         }
 
         void completeToolGesture_(const EMouseButton button) noexcept {
@@ -2988,9 +2995,7 @@ namespace demo {
                 m_session.m_service.endService();
             };
 
-            // A retry the service abandoned for exceeding its budget stays a
-            // visible outcome: one warning and one bounded notice, exactly like
-            // the permanent one-shot rejection above.
+            // Report expired retries without replacing a newer interaction's result.
             for (const auto &expired: m_session.m_service.takeExpiredTools()) {
                 reportExpiredToolOrder_(expired);
             }
@@ -3232,12 +3237,12 @@ namespace demo {
             }
         }
 
-        /// The service abandoned a genuinely transient order because its budget
-        /// ran out. Like a one-shot rejection this stays a visible outcome: one
-        /// warning and one bounded notice name the tool, and nothing is retained.
         void reportExpiredToolOrder_(const game::SessionToolOrder &order) noexcept {
             if (const auto *build = std::get_if<game::SessionBuildOrder>(&order)) {
-                m_tools.reportBuild(*build, std::make_error_code(std::errc::timed_out), false);
+                PPR_LOG(
+                    Demo, warning, "build order retry expired",
+                    {{"world", build->m_world}, {"interaction", build->m_interaction}});
+                m_tools.reportBuild(*build, displayedToolWorld_(), std::make_error_code(std::errc::timed_out));
                 return;
             }
 

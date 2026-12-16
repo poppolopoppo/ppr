@@ -1730,7 +1730,11 @@ namespace pP::colony {
             ImGui::SetNextWindowBgAlpha(0.96f);
             if (ImGui::Begin("##action_result", nullptr, kChromeFlags | ImGuiWindowFlags_AlwaysAutoResize)) {
                 chrome = currentToolChrome_();
-                ImGui::TextColored(notice.m_error ? kRed : kGreen, "%s", notice.m_error ? "Not applied" : "Result");
+                if (notice.m_pending_interaction) {
+                    ImGui::TextColored(kAmber, "Pending");
+                } else {
+                    ImGui::TextColored(notice.m_error ? kRed : kGreen, "%s", notice.m_error ? "Not applied" : "Result");
+                }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Dismiss")) {
                     intent = ColonyIntent{.m_kind = EColonyIntent::dismiss_notice};

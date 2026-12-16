@@ -140,7 +140,8 @@ export namespace pP::game {
         [[nodiscard]] colony::ColonyPreviewView buildPreview() const noexcept;
         [[nodiscard]] std::optional<colony::BuildOrder> releaseBuild(
             u64 world, std::optional<sim::GlobalCellPos> cell) noexcept;
-        void reportBuild(const colony::BuildOrder &order, std::error_code error, bool paused) noexcept;
+        void reportBuild(
+            const colony::BuildOrder &order, u64 displayed_world, std::error_code error, bool paused = false) noexcept;
         void setStatus(const char *const text) noexcept;
         void postNotice(const char *const text, const std::errc error) noexcept;
         [[nodiscard]] std::optional<colony::AgentSummary> findAgent(
@@ -165,6 +166,7 @@ export namespace pP::game {
         [[nodiscard]] std::error_code applyControlInput(colony::ColonyDriver &driver, bool modal) noexcept;
 
     private:
+        u64 m_next_build_interaction{};
         std::array<bool, 4u> m_control_held{};
         bool m_control_enabled{};
     };

@@ -1653,6 +1653,60 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not service.close());
     };
 
+    PPR_UNIT_TEST (identical_build_gestures_keep_independent_deadlines_and_results) {
+        GameTools tools;
+        SessionService service;
+        const auto place = [&] {
+            constexpr sim::GlobalCellPos cell{3u, 4u};
+            tools.m_tool.m_build.begin(7u, colony::EBuildAction::wall, 1u, cell);
+            return tools.releaseBuild(7u, cell);
+        };
+
+        const auto first = place();
+        PPR_TEST_ASSERT(first and not service.deferTool(*first, kToolServiceTime));
+
+        const auto second = place();
+        const auto later = kToolServiceTime + kToolRetryExpiry;
+        PPR_TEST_ASSERT(second and not service.deferTool(*second, later));
+        PPR_TEST_ASSERT(not service.deferTool(*first, later));
+
+        const auto batch = service.beginService(later + std::chrono::milliseconds{1});
+        const auto expired = service.takeExpiredTools();
+        PPR_TEST_ASSERT(batch and batch->m_deliveries.size() == 1u and expired.size() == 1u);
+        PPR_TEST_ASSERT(std::get<SessionBuildOrder>(expired.front()) == *first);
+        PPR_TEST_ASSERT(std::get<SessionBuildOrder>(batch->m_deliveries.front()) == *second);
+        PPR_TEST_ASSERT(*first != *second);
+
+        const auto &notice = tools.m_ui_state.m_notice;
+        PPR_TEST_ASSERT(notice.visible() and notice.m_pending_interaction == second->m_interaction);
+
+        auto foreign = *second;
+        ++foreign.m_world;
+        tools.reportBuild(foreign, 7u, std::make_error_code(std::errc::file_exists));
+        tools.reportBuild(*first, 7u, std::make_error_code(std::errc::timed_out));
+        PPR_TEST_ASSERT(not notice.m_error and notice.m_pending_interaction == second->m_interaction);
+
+        tools.reportBuild(*second, 7u, {}, true);
+        PPR_TEST_ASSERT(not notice.m_error and notice.m_text.contains("queued"));
+        const auto accepted = notice.m_text;
+
+        tools.reportBuild(*first, 7u, std::make_error_code(std::errc::timed_out));
+        PPR_TEST_ASSERT(not notice.m_error and notice.m_text == accepted);
+        tools.reportBuild(*second, 7u, std::make_error_code(std::errc::file_exists));
+        PPR_TEST_ASSERT(not notice.m_error and notice.m_text == accepted);
+
+        service.endService();
+        PPR_TEST_ASSERT(not service.retriesPending() and not service.close());
+
+        for (const auto world: {0u, 7u, 8u}) {
+            const auto pending = place();
+            PPR_TEST_ASSERT(pending and notice.visible());
+            const auto outcome = world == 7u ? std::errc::operation_canceled : std::errc::timed_out;
+            tools.reportBuild(*pending, world, std::make_error_code(outcome));
+            PPR_TEST_ASSERT(not notice.visible() and not notice.m_error);
+        }
+    };
+
     PPR_UNIT_TEST (permanently_rejected_build_order_is_not_retained) {
         colony::test_fixture::AuthoredFixture authored;
         colony::ColonyDriver driver;
@@ -2063,6 +2117,7 @@ namespace pP::game::tests {
             detail::particle_orders_ignore_stale_and_hidden_worlds_and_report_unavailable_runtime,
             detail::particle_orders_keep_owned_parameters_through_delivery_and_retry,
             detail::build_retries_coalesce_only_matching_actions_and_materials,
+            detail::identical_build_gestures_keep_independent_deadlines_and_results,
             detail::permanently_rejected_build_order_is_not_retained,
             detail::valid_build_order_still_places_once,
             detail::lamp_build_order_resolves_the_authored_material_and_progresses,
