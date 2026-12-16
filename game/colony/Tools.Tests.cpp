@@ -63,6 +63,49 @@ namespace pP::game::tests::detail::tools {
     };
 
     // ------------------------------------------------------------------
+    // Terrain stroke continuity
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (continuous_strokes_split_at_chrome_without_replaying_or_bridging) {
+        TerrainGesture gesture;
+        TerrainStrokeCommand brush{
+            .m_world = 12u,
+            .m_first_wave = 1u,
+            .m_point = {2.5, 3.5},
+            .m_radius = 4.0,
+            .m_kelvin = -10.0,
+            .m_tool = ETerrainBrush::heat};
+        const auto first = gesture.begin(brush, true);
+        PPR_TEST_ASSERT(first.m_kind == ETerrainInput::begin and first.m_command.m_stroke != 0u);
+        PPR_TEST_ASSERT(not gesture.track(brush.m_point));
+
+        brush.m_kelvin = 100.0;
+        const TerrainBrushPoint bend{3.5, 4.0};
+        const auto move = gesture.track(bend);
+        PPR_TEST_ASSERT(move and move->m_kind == ETerrainInput::move);
+        PPR_TEST_ASSERT(move->m_command.m_stroke == first.m_command.m_stroke and move->m_command.m_kelvin == -10.0);
+
+        const auto release = gesture.track(std::nullopt);
+        PPR_TEST_ASSERT(release and release->m_kind == ETerrainInput::release);
+        PPR_TEST_ASSERT(release->m_command.m_point == bend and not gesture.track(std::nullopt));
+
+        const auto resumed = gesture.track(bend);
+        PPR_TEST_ASSERT(resumed and resumed->m_kind == ETerrainInput::begin);
+        PPR_TEST_ASSERT(resumed->m_command.m_stroke > first.m_command.m_stroke);
+        PPR_TEST_ASSERT(resumed->m_command.m_world == 12u and resumed->m_command.m_kelvin == -10.0);
+
+        const auto final = gesture.finish();
+        PPR_TEST_ASSERT(final and final->m_stroke == resumed->m_command.m_stroke);
+        PPR_TEST_ASSERT(not gesture.finish() and not gesture.track(bend));
+
+        const auto stamp = gesture.begin(brush, false);
+        PPR_TEST_ASSERT(stamp.m_command.m_stroke > final->m_stroke and stamp.m_command.m_kelvin == 100.0);
+        PPR_TEST_ASSERT(not gesture.track(bend) and not gesture.track(std::nullopt));
+        const auto end = gesture.finish();
+        PPR_TEST_ASSERT(end and end->m_point == brush.m_point);
+    };
+
+    // ------------------------------------------------------------------
     // physical brush settings and lifecycle admission
     // ------------------------------------------------------------------
 
@@ -117,6 +160,7 @@ namespace pP::game::tests {
         _.recurse({
             detail::tools::construction_keeps_the_press_corner_and_consumes_one_order,
             detail::tools::construction_requires_a_valid_press_release_and_world,
+            detail::tools::continuous_strokes_split_at_chrome_without_replaying_or_bridging,
             detail::tools::settings_domains_and_disabled_driver_cleanup,
         });
     };

@@ -28,4 +28,52 @@ namespace pP::colony {
 
         return {};
     }
+
+    // ------------------------------------------------------------------
+    // Terrain stroke continuity
+    // ------------------------------------------------------------------
+
+    TerrainInput TerrainGesture::begin(TerrainStrokeCommand command, const bool continuous) noexcept {
+        PPR_ASSERT(not m_command);
+        command.m_stroke = ++m_next;
+        m_command = command;
+        m_continuous = continuous;
+        return {command, ETerrainInput::begin};
+    }
+
+    std::optional<TerrainInput> TerrainGesture::track(const std::optional<TerrainBrushPoint> point) noexcept {
+        if (not m_continuous) {
+            return {};
+        }
+
+        auto &command = *m_command;
+        if (not point) {
+            if (not command.m_stroke) {
+                return {};
+            }
+
+            // End the segment, retaining the captured brush for re-entry.
+            const TerrainInput release{command, ETerrainInput::release};
+            command.m_stroke = 0u;
+            return release;
+        }
+
+        if (command.m_stroke and command.m_point == *point) {
+            return {};
+        }
+
+        command.m_point = *point;
+        if (not command.m_stroke) {
+            command.m_stroke = ++m_next;
+            return TerrainInput{command, ETerrainInput::begin};
+        }
+
+        return TerrainInput{command, ETerrainInput::move};
+    }
+
+    std::optional<TerrainStrokeCommand> TerrainGesture::finish() noexcept {
+        m_continuous = false;
+        const auto command = std::exchange(m_command, std::nullopt);
+        return command and command->m_stroke ? command : std::nullopt;
+    }
 }

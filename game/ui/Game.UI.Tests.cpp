@@ -188,6 +188,21 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(clicked.m_intent->m_kind == colony::EColonyIntent::select_tool);
         PPR_TEST_ASSERT(clicked.m_intent->m_arg == static_cast<u32>(tools[0u]));
 
+        // A persisted short panel must expose the material picker without a scroll.
+        state.m_tool = static_cast<colony::EColonyTool>(clicked.m_intent->m_arg);
+        const std::array choices{colony::ToolMaterialChoice{"stone", "Stone"}};
+        view.m_terrain_materials = choices;
+        ImGui::SetWindowSize("Terrain###colony_summary", {480.0f, 252.0f});
+        std::ignore = frame();
+        std::ignore = frame();
+        const auto picker = std::ranges::find(observed.m_items, "terrain_material", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(picker != observed.m_items.end() and picker->m_enabled);
+        const auto target_material = (picker->m_min + picker->m_max) * 0.5f;
+        io.AddMousePosEvent(target_material.x, target_material.y);
+        std::ignore = frame();
+        const auto material = std::ranges::find(observed.m_items, "terrain_material", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(material != observed.m_items.end() and material->m_hovered);
+
         view.m_terrain_unavailable = "Wait for the game.";
         std::ignore = frame();
         for (std::size_t index = 0u; index < names.size(); ++index) {

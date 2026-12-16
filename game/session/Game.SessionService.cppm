@@ -39,20 +39,6 @@ export namespace pP::game {
         colony::ParticleToolCommand m_command{};
     };
 
-    enum class ESessionTerrainInput : u8 {
-        begin,
-        move,
-        release,
-        cancel
-    };
-
-    /// Ordered, captured input. A refused bend terminates its stroke; terrain
-    /// input never enters the deferred tool retry queue.
-    struct SessionTerrainInput {
-        colony::TerrainStrokeCommand m_command{};
-        ESessionTerrainInput m_kind{};
-    };
-
     struct SessionWorldAction {
         u64 m_job{};
         ui::EWorldAction m_action{};
@@ -60,7 +46,7 @@ export namespace pP::game {
 
     using SessionDelivery = std::variant<
         RenderFrameResult, GridWorldResult, SessionColonyIntent, colony::WorkshopIntent, SessionWorldAction,
-        ui::EUnsavedAction, SessionBuildOrder, SessionDigOrder, SessionParticleOrder, SessionTerrainInput>;
+        ui::EUnsavedAction, SessionBuildOrder, SessionDigOrder, SessionParticleOrder, colony::TerrainInput>;
     using SessionToolOrder = std::variant<SessionBuildOrder, SessionDigOrder, SessionParticleOrder>;
 
     /// Stale displayed-world orders are expected absence. A busy live driver
@@ -76,7 +62,7 @@ export namespace pP::game {
         colony::ColonyDriver &driver, const SessionParticleOrder &order, u64 displayed_world);
 
     [[nodiscard]] Expected<bool> applySessionTerrainInput(
-        colony::ColonyDriver &driver, const SessionTerrainInput &input, u64 displayed_world);
+        colony::ColonyDriver &driver, const colony::TerrainInput &input, u64 displayed_world);
 
     struct SessionServiceBatch {
         Array<SessionDelivery> m_deliveries{};

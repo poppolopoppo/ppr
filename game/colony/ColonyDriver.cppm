@@ -43,33 +43,8 @@ export namespace pP::colony {
     };
 
     // ------------------------------------------------------------------
-    // terrain brush input and observations
+    // terrain brush observations
     // ------------------------------------------------------------------
-
-    enum class ETerrainBrush : u8 {
-        add,
-        paint,
-        erase,
-        erode,
-        heat
-    };
-
-    /// Unjittered front-plane pick, in native cells before flooring.
-    struct TerrainBrushPoint {
-        double m_x{}, m_y{};
-    };
-
-    struct TerrainStrokeCommand {
-        u64 m_world{}, m_stroke{}, m_first_wave{};
-        TerrainBrushPoint m_point{};
-        double m_radius{};
-        /// Signed peak temperature delta at the capsule axis; positive heats.
-        double m_kelvin{};
-        u16 m_element{};
-        ETerrainBrush m_tool{ETerrainBrush::erase};
-        /// Erosion-only policy; Delete and dig orders always retain debris.
-        bool m_spawn_debris{true};
-    };
 
     struct TerrainEditSlice {
         u32 m_visits{}, m_writes{}, m_owners{};

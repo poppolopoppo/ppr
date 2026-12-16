@@ -108,8 +108,8 @@ export namespace pP::game {
         game::ui::ChromeBounds m_ui_chrome{};
         decltype(colony::ColonyUiFrame::m_tool_chrome) m_terrain_chrome{};
         float2 m_cursor_client{zero_v};
-        std::optional<colony::TerrainStrokeCommand> m_terrain{};
-        u64 m_next_terrain_stroke{}, m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
+        colony::TerrainGesture m_terrain{};
+        u64 m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
         colony::ColonyPresentation m_ui_presentation{};
         Array<colony::AgentSummary> m_panel_agents{};
         u64 m_panel_agent_world{}, m_panel_agent_revision{};
@@ -127,12 +127,14 @@ export namespace pP::game {
         bool m_window_focused{true};
         bool m_show_highlight{true};
         bool m_show_grid{false};
-        bool m_terrain_continuous{};
 
         [[nodiscard]] bool beginGesture(
             EMouseButton button, u64 world, u16 material, std::optional<sim::GlobalCellPos> cell,
             bool terrain_available) noexcept;
         void clearGesture() noexcept;
+
+        [[nodiscard]] std::optional<colony::TerrainInput> beginTerrain(
+            const colony::ColonyDriver &driver, colony::TerrainBrushPoint point);
 
         [[nodiscard]] std::optional<EMouseButton> heldButton() const noexcept {
             return m_button;

@@ -184,7 +184,7 @@ namespace demo {
             m_tools.clearControlInput();
             // Checkpoint drain owns the accepted bends, including a cursor
             // that cannot advance. End input without discarding that work.
-            endTerrainGesture_(game::ESessionTerrainInput::release);
+            endTerrainGesture_(colony::ETerrainInput::release);
             clearToolGesture_();
 
             const auto generation = m_session.driver()->worldGeneration();
@@ -492,14 +492,14 @@ namespace demo {
             m_tools.m_colony_mapping->mapInputKey(SharedInputAction(m_tools.m_actions[index].get()), key);
         }
 
-        void endTerrainGesture_(const game::ESessionTerrainInput kind) noexcept {
-            auto command = std::exchange(m_tools.m_terrain, std::nullopt);
-            if (not command or command->m_stroke == 0u) {
+        void endTerrainGesture_(const colony::ETerrainInput kind) noexcept {
+            const auto command = m_tools.m_terrain.finish();
+            if (not command) {
                 return;
             }
 
             try {
-                const game::SessionTerrainInput input{*command, kind};
+                const colony::TerrainInput input{*command, kind};
                 if (m_session.m_service.active()) {
                     // Finish the old world's gesture before the exclusive
                     // service can detach or transfer its driver.
@@ -513,7 +513,7 @@ namespace demo {
         }
 
         void cancelToolGesture_() noexcept {
-            endTerrainGesture_(game::ESessionTerrainInput::cancel);
+            endTerrainGesture_(colony::ETerrainInput::cancel);
             clearToolGesture_();
         }
 
@@ -544,83 +544,20 @@ namespace demo {
             return {};
         }
 
-        void captureTerrainGesture_() {
-            const auto &brush = m_tools.m_ui_state.m_terrain;
-            const auto tool = m_tools.m_ui_state.m_tool;
-            colony::TerrainStrokeCommand command{
-                .m_world = m_session.driver()->terrainBrushObservation().m_world,
-                .m_first_wave = 1u,
-                .m_radius = static_cast<double>(brush.m_radius_cells),
-                .m_kelvin = static_cast<double>(brush.m_kelvin),
-                .m_spawn_debris = brush.m_spawn_debris};
-            switch (tool) {
-                case colony::EColonyTool::terrain_add: {
-                    if (m_tools.heldButton() == EMouseButton::right) {
-                        command.m_tool = colony::ETerrainBrush::erode;
-                        break;
-                    }
-
-                    const auto *const catalog = m_session.driver()->contentCatalog();
-                    const auto *const material = catalog ? catalog->findMaterial(brush.m_material) : nullptr;
-                    if (not material) {
-                        m_tools.m_ui_state.m_terrain_refusal = "Choose a solid terrain material.";
-                        return;
-                    }
-
-                    command.m_element = material->m_numeric_id;
-                    // The writer's paint mode fills eligible vacuum and
-                    // replaces editable solid IDs while retaining Kelvin.
-                    command.m_tool = colony::ETerrainBrush::paint;
-                    break;
-                }
-                case colony::EColonyTool::terrain_delete: command.m_tool = colony::ETerrainBrush::erase; break;
-                case colony::EColonyTool::terrain_heat:
-                    command.m_tool = colony::ETerrainBrush::heat;
-                    if (m_tools.heldButton() == EMouseButton::right) {
-                        command.m_kelvin = -command.m_kelvin;
-                    }
-                    break;
-                default: return;
-            }
-
-            m_tools.m_terrain = command;
-            m_tools.m_terrain_continuous = brush.m_continuous;
-            trackTerrainStroke_(m_tools.m_cursor_client);
-            if (m_tools.m_terrain->m_stroke == 0u) {
-                m_tools.m_terrain.reset();
-            }
-        }
-
-        void trackTerrainStroke_(const float2 cursor) {
-            auto &command = *m_tools.m_terrain;
+        void trackTerrainStroke_() {
+            const auto cursor = m_tools.m_cursor_client;
             const auto point = pickTerrainPoint_(cursor);
-            if (m_automation.m_display_exercise and command.m_stroke == 0u) {
-                // Observe the actual production begin pick without changing
-                // its result, gesture ownership, or command admission.
+            const auto stroke = m_tools.m_terrain.stroke();
+            if (m_automation.m_display_exercise and not stroke.value_or(0u)) {
                 m_automation.m_terrain_exercise.notePress(cursor, point);
             }
 
-            if (not point) {
-                if (command.m_stroke != 0u) {
-                    postSessionDelivery_(game::SessionTerrainInput{command, game::ESessionTerrainInput::release});
-                    command.m_stroke = 0u;
-                }
-
-                return;
+            const auto input = stroke  ? m_tools.m_terrain.track(point)
+                               : point ? m_tools.beginTerrain(*m_session.driver(), *point)
+                                       : std::nullopt;
+            if (input) {
+                postSessionDelivery_(*input);
             }
-
-            if (command.m_stroke != 0u and command.m_point.m_x == point->m_x and command.m_point.m_y == point->m_y) {
-                return;
-            }
-
-            const auto kind = command.m_stroke == 0u ? game::ESessionTerrainInput::begin
-                                                     : game::ESessionTerrainInput::move;
-            if (kind == game::ESessionTerrainInput::begin) {
-                command.m_stroke = ++m_tools.m_next_terrain_stroke;
-            }
-
-            command.m_point = *point;
-            postSessionDelivery_(game::SessionTerrainInput{command, kind});
         }
 
         void acquireToolGesture_(const EMouseButton button) noexcept {
@@ -647,7 +584,7 @@ namespace demo {
                 }
 
                 if (terrain) {
-                    captureTerrainGesture_();
+                    trackTerrainStroke_();
                 } else if (tool == colony::EColonyTool::spawn or tool == colony::EColonyTool::destroy) {
                     queueParticleGesture_();
                 }
@@ -668,8 +605,8 @@ namespace demo {
                     return;
                 }
 
-                if (m_tools.m_terrain and m_tools.m_terrain_continuous) {
-                    trackTerrainStroke_(cursor_absolute);
+                if (m_tools.m_terrain.continuous()) {
+                    trackTerrainStroke_();
                     return;
                 }
 
@@ -713,7 +650,7 @@ namespace demo {
             if (m_tools.heldButton() != button) {
                 return;
             }
-            endTerrainGesture_(game::ESessionTerrainInput::release);
+            endTerrainGesture_(colony::ETerrainInput::release);
             if (m_tools.build().active() and m_session.driver()) {
                 try {
                     if (const auto order = m_tools.releaseBuild(
@@ -1276,7 +1213,7 @@ namespace demo {
                 .m_materials = m_tools.m_ui_terrain_materials,
                 .m_presented_world = m_automation.m_evidence.m_presented_world,
                 .m_cursor = m_tools.m_cursor_client,
-                .m_stroke = m_tools.m_terrain ? std::optional{m_tools.m_terrain->m_stroke} : std::nullopt,
+                .m_stroke = m_tools.m_terrain.stroke(),
                 .m_mouse_capture = ui ? std::optional{ui->hasMouseCaptureUnlessPopupClose()} : std::nullopt,
                 .m_held = m_tools.heldButton().has_value(),
                 .m_driver_ready = m_session.driverReady(),
@@ -1666,11 +1603,9 @@ namespace demo {
                     prepared->generated().m_geometry.m_instances.size());
             }
 
-            if (m_tools.m_panel_profile != m_session.driver()->profileKey()) {
+            if (m_tools.m_panel_profile != m_session.driver()->profileKey() or
+                m_session.driver()->contentCatalog() != m_tools.m_panel_catalog.get()) {
                 m_tools.m_panel_profile = m_session.driver()->profileKey();
-            }
-
-            if ((prepared ? &prepared->catalog() : nullptr) != m_tools.m_panel_catalog.get()) {
                 m_tools.m_ui_tool_materials.clear();
                 m_tools.m_ui_terrain_materials.clear();
                 m_tools.m_panel_catalog = prepared ? prepared->catalogOwner() : nullptr;
@@ -3144,7 +3079,7 @@ namespace demo {
                                   PPR_RETURN_ERROR_ON_FAIL(Demo, applyDigOrder_(value, now));
                               } else if constexpr (std::is_same_v<T, game::SessionParticleOrder>) {
                                   PPR_RETURN_ERROR_ON_FAIL(Demo, applyParticleOrder_(value, now));
-                              } else if constexpr (std::is_same_v<T, game::SessionTerrainInput>) {
+                              } else if constexpr (std::is_same_v<T, colony::TerrainInput>) {
                                   applyTerrainInput_(value);
                               } else {
                                   const auto view = worldProgress_();
@@ -3577,12 +3512,12 @@ namespace demo {
             }
         }
 
-        void applyTerrainInput_(const game::SessionTerrainInput &input) {
+        void applyTerrainInput_(const colony::TerrainInput &input) {
             if (not m_session.driverReady()) {
                 return;
             }
 
-            if (input.m_kind == game::ESessionTerrainInput::move and
+            if (input.m_kind == colony::ETerrainInput::move and
                 input.m_command.m_stroke == m_tools.m_refused_terrain_stroke) {
                 return;
             }

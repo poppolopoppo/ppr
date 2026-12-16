@@ -45,4 +45,68 @@ export namespace pP::colony {
     };
 
     [[nodiscard]] std::error_code validateToolSettings(const ToolSettings &settings);
+
+    // ------------------------------------------------------------------
+    // Terrain brush input
+    // ------------------------------------------------------------------
+
+    enum class ETerrainBrush : u8 {
+        add,
+        paint,
+        erase,
+        erode,
+        heat
+    };
+
+    /// Unjittered front-plane pick, in native cells before flooring.
+    struct TerrainBrushPoint {
+        double m_x{}, m_y{};
+
+        [[nodiscard]] constexpr bool operator==(const TerrainBrushPoint &) const noexcept = default;
+    };
+
+    struct TerrainStrokeCommand {
+        u64 m_world{}, m_stroke{}, m_first_wave{};
+        TerrainBrushPoint m_point{};
+        double m_radius{};
+        /// Signed peak temperature delta at the capsule axis; positive heats.
+        double m_kelvin{};
+        u16 m_element{};
+        ETerrainBrush m_tool{ETerrainBrush::erase};
+        /// Erosion-only policy; Delete and dig orders always retain debris.
+        bool m_spawn_debris{true};
+    };
+
+    enum class ETerrainInput : u8 {
+        begin,
+        move,
+        release,
+        cancel
+    };
+
+    /// Ordered captured input. A refused bend terminates its stroke.
+    struct TerrainInput {
+        TerrainStrokeCommand m_command{};
+        ETerrainInput m_kind{};
+    };
+
+    class TerrainGesture final {
+    public:
+        [[nodiscard]] TerrainInput begin(TerrainStrokeCommand command, bool continuous) noexcept;
+        [[nodiscard]] std::optional<TerrainInput> track(std::optional<TerrainBrushPoint> point) noexcept;
+        [[nodiscard]] std::optional<TerrainStrokeCommand> finish() noexcept;
+
+        [[nodiscard]] bool continuous() const noexcept {
+            return m_continuous;
+        }
+
+        [[nodiscard]] std::optional<u64> stroke() const noexcept {
+            return m_command ? std::optional{m_command->m_stroke} : std::nullopt;
+        }
+
+    private:
+        std::optional<TerrainStrokeCommand> m_command{};
+        u64 m_next{};
+        bool m_continuous{};
+    };
 }

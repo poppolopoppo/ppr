@@ -468,6 +468,57 @@ namespace pP::game {
         m_build.cancel();
     }
 
+    // ------------------------------------------------------------------
+    // Terrain brush capture
+    // ------------------------------------------------------------------
+
+    std::optional<colony::TerrainInput> GameTools::beginTerrain(
+        const colony::ColonyDriver &driver, const colony::TerrainBrushPoint point) {
+        const auto &brush = m_ui_state.m_terrain;
+        const bool secondary = m_button == EMouseButton::right;
+        colony::TerrainStrokeCommand command{
+            .m_world = driver.terrainBrushObservation().m_world,
+            .m_first_wave = 1u,
+            .m_point = point,
+            .m_radius = static_cast<double>(brush.m_radius_cells),
+            .m_kelvin = static_cast<double>(brush.m_kelvin),
+            .m_spawn_debris = brush.m_spawn_debris};
+
+        switch (m_ui_state.m_tool) {
+            case colony::EColonyTool::terrain_add: {
+                if (secondary) {
+                    command.m_tool = colony::ETerrainBrush::erode;
+                    break;
+                }
+
+                const auto *const catalog = driver.contentCatalog();
+                const auto *const material = catalog ? catalog->findMaterial(brush.m_material) : nullptr;
+                if (not material) {
+                    m_ui_state.m_terrain_refusal = "Choose a solid terrain material.";
+                    return {};
+                }
+
+                command.m_element = material->m_numeric_id;
+                command.m_tool = colony::ETerrainBrush::paint;
+                break;
+            }
+            case colony::EColonyTool::terrain_delete: command.m_tool = colony::ETerrainBrush::erase; break;
+            case colony::EColonyTool::terrain_heat:
+                command.m_tool = colony::ETerrainBrush::heat;
+                if (secondary) {
+                    command.m_kelvin = -command.m_kelvin;
+                }
+                break;
+            default: return {};
+        }
+
+        return m_terrain.begin(command, brush.m_continuous);
+    }
+
+    // ------------------------------------------------------------------
+    // Construction preview and settlement
+    // ------------------------------------------------------------------
+
     [[nodiscard]] static const char *outsideBuildHint_(const colony::BuildGesture &build) noexcept {
         return build.anchored() ? "Move back into the world before releasing." : "Start inside the world.";
     }

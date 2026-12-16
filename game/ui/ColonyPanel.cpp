@@ -423,10 +423,12 @@ namespace pP::colony {
                 std::pair{EColonyTool::terrain_add, ui::icons::kPaintbrushLabel},
                 std::pair{EColonyTool::terrain_delete, ui::icons::kEraserLabel},
                 std::pair{EColonyTool::terrain_heat, ui::icons::kFireLabel}};
-            const auto select_action = [&](const auto &action) {
-                const auto &[tool, label] = action;
+            BarFlow flow{ImGui::GetContentRegionAvail().x, ImGui::GetStyle().ItemSpacing.x};
+            ImGui::BeginDisabled(not view.m_terrain_unavailable.empty());
+            for (const auto &[tool, label]: actions) {
+                flow.place(framedWidth(label.data()));
                 const bool selected = state.m_tool == tool;
-                if (toolButton_(label.data(), {ImGui::GetContentRegionAvail().x, 0.0f}, selected)) {
+                if (toolButton_(label.data(), {}, selected)) {
                     intent = ColonyIntent{.m_arg = static_cast<u32>(tool), .m_kind = EColonyIntent::select_tool};
                 }
 
@@ -435,14 +437,7 @@ namespace pP::colony {
                     observeUiExerciseItem(
                         view.m_exercise, widget.substr(widget.find("###") + 3u), view.m_terrain_unavailable, selected);
                 }
-            };
-
-            ImGui::BeginDisabled(not view.m_terrain_unavailable.empty());
-            for (const auto &action: actions) {
-                select_action(action);
             }
-
-            ImGui::TextWrapped("%s", gestureText(state.m_tool));
 
             auto &brush = state.m_terrain;
             ImGui::Separator();
@@ -528,6 +523,7 @@ namespace pP::colony {
             }
 
             ImGui::EndDisabled();
+            ImGui::TextWrapped("%s", gestureText(state.m_tool));
 
             if (not view.m_terrain_unavailable.empty()) {
                 ImGui::TextWrapped(

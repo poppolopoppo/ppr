@@ -270,20 +270,20 @@ namespace pP::game {
     }
 
     Expected<bool> applySessionTerrainInput(
-        colony::ColonyDriver &driver, const SessionTerrainInput &input, const u64 displayed_world) {
+        colony::ColonyDriver &driver, const colony::TerrainInput &input, const u64 displayed_world) {
         const auto &command = input.m_command;
         if (command.m_world != driver.terrainBrushObservation().m_world) {
             return false;
         }
 
         switch (input.m_kind) {
-            case ESessionTerrainInput::begin:
-            case ESessionTerrainInput::move:
+            case colony::ETerrainInput::begin:
+            case colony::ETerrainInput::move:
                 if (command.m_world != displayed_world) {
                     return false;
                 }
 
-                if (input.m_kind == ESessionTerrainInput::begin) {
+                if (input.m_kind == colony::ETerrainInput::begin) {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, driver.beginTerrainStroke(command));
                 } else {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -292,8 +292,8 @@ namespace pP::game {
                 }
                 break;
 
-            case ESessionTerrainInput::release: driver.releaseTerrainStroke(command.m_world, command.m_stroke); break;
-            case ESessionTerrainInput::cancel: driver.cancelTerrainStroke(command.m_world, command.m_stroke); break;
+            case colony::ETerrainInput::release: driver.releaseTerrainStroke(command.m_world, command.m_stroke); break;
+            case colony::ETerrainInput::cancel: driver.cancelTerrainStroke(command.m_world, command.m_stroke); break;
         }
 
         return true;
